@@ -2,29 +2,45 @@ import React, { useEffect, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { copyTextSafely } from '../../clipboard.mjs'
-import { renderComparisonPosterDataUrl } from '../../sharePoster.mjs'
+
+async function sourceToPngBlob(src) {
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.src = src
+  await img.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = img.naturalWidth || 1024
+  canvas.height = img.naturalHeight || 1024
+  canvas.getContext('2d').drawImage(img, 0, 0)
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('图片编码失败'))), 'image/png')
+  })
+}
 
 export default function ShareDialog({
   projectId = '',
   projectName = 'Image Studio',
   brandName = 'Image Studio',
-  accentColor = '#2563EB',
   workflowLabel = 'AI 视觉创作',
   beforeUrl = '',
   afterUrl = '',
   promptExcerpt = '',
-  modelLabel = '',
   width = 1024,
   height = 1024,
   onClose,
 }) {
+  const [activeTarget, setActiveTarget] = useState('after') // 'after' | 'before'
   const [ttlHours, setTtlHours] = useState(168)
   const [busy, setBusy] = useState(false)
+  const [copyImgState, setCopyImgState] = useState('')
+  const [copyLinkMsg, setCopyLinkMsg] = useState('')
   const [error, setError] = useState('')
   const [createdShare, setCreatedShare] = useState(null)
   const [shares, setShares] = useState([])
-  const [posterUrl, setPosterUrl] = useState('')
-  const [copyMsg, setCopyMsg] = useState('')
+
+  const targetUrl = activeTarget === 'before' && beforeUrl ? beforeUrl : afterUrl
+  const targetLabel = activeTarget === 'before' && beforeUrl ? '原始图片' : '生成作品'
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
   async function loadShares() {
     try {
@@ -38,18 +54,54 @@ export default function ShareDialog({
 
   useEffect(() => {
     loadShares()
-    if (afterUrl) {
-      renderComparisonPosterDataUrl({
-        title: projectName || `${brandName} 作品对比`,
-        brandName,
-        accentColor,
-        workflowLabel,
-        beforeUrl,
-        afterUrl,
-        modelLabel,
-      }).then(setPosterUrl).catch(() => {})
+  }, [])
+
+  async function handleCopyImageToClipboard() {
+    if (!targetUrl) return
+    setError('')
+    setCopyImgState('copying')
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+        throw new Error('当前非 HTTPS 浏览器限制写入图片剪贴板，请直接右键/长按左侧大图复制或点击下载。')
+      }
+      const pngBlob = await sourceToPngBlob(targetUrl)
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+      apiFetch('/api/telemetry/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'wechat_direct', actionName: 'copy_image_clipboard', savedSecondsEst: 30 }),
+      }).catch(() => {})
+      setCopyImgState('copied')
+      setTimeout(() => setCopyImgState(''), 2800)
+    } catch (err) {
+      setCopyImgState('')
+      setError(err.message || '复制图片未成功，请点击下载高清原图后发送。')
     }
-  }, [accentColor, afterUrl, beforeUrl, brandName, modelLabel, projectName, workflowLabel])
+  }
+
+  async function handleNativeShare() {
+    if (!targetUrl || !canNativeShare) return
+    setError('')
+    try {
+      const pngBlob = await sourceToPngBlob(targetUrl)
+      const file = new File([pngBlob], `${projectName || brandName}-${activeTarget}.png`, { type: 'image/png' })
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: projectName || brandName, files: [file] })
+      } else if (createdShare?.shareUrl) {
+        await navigator.share({ title: projectName || brandName, url: createdShare.shareUrl })
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') setError('调用系统分享面板未完成')
+    }
+  }
+
+  function handleDownloadCleanImage() {
+    if (!targetUrl) return
+    const a = document.createElement('a')
+    a.href = targetUrl
+    a.download = `${projectName || brandName}-${activeTarget === 'before' ? '原图' : '结果'}.png`
+    a.click()
+  }
 
   async function handleCreateLink() {
     if (!afterUrl) return
@@ -61,7 +113,7 @@ export default function ShareDialog({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId,
-          title: projectName || 'Image Studio 作品',
+          title: projectName || `${brandName} 作品`,
           workflowLabel,
           promptExcerpt,
           beforeDataUrl: beforeUrl,
@@ -76,16 +128,16 @@ export default function ShareDialog({
       setCreatedShare(data)
       await loadShares()
     } catch (err) {
-      setError(err.message || '分享失败')
+      setError(err.message || '生成链接失败')
     } finally {
       setBusy(false)
     }
   }
 
-  async function handleCopy(url) {
+  async function handleCopyLink(url) {
     const result = await copyTextSafely(url)
-    setCopyMsg(result.ok ? '✓ 已复制链接' : (result.error || '请手动复制'))
-    if (result.ok) setTimeout(() => setCopyMsg(''), 2400)
+    setCopyLinkMsg(result.ok ? '✓ 已复制链接' : (result.error || '请手动复制'))
+    if (result.ok) setTimeout(() => setCopyLinkMsg(''), 2400)
   }
 
   async function handleRevoke(token) {
@@ -103,68 +155,95 @@ export default function ShareDialog({
     }
   }
 
-  function downloadPoster() {
-    if (!posterUrl) return
-    apiFetch('/api/telemetry/event', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel: 'wechat_poster', actionName: 'download_poster', savedSecondsEst: 45 }),
-    }).catch(() => {})
-    const a = document.createElement('a')
-    a.href = posterUrl
-    a.download = `${projectName || 'Image-Studio'}-对比海报.png`
-    a.click()
-  }
-
   return (
-    <WorkflowModal label="微信分享与对比海报" onClose={onClose}>
-      <section className="workflow-dialog share-dialog">
-        <header>
+    <WorkflowModal label="快速发送微信与只读分享" onClose={onClose}>
+      <section className="workflow-dialog share-clean-dialog">
+        <header className="td-modal-header">
           <div>
-            <h2>只读短链与长按对比海报</h2>
-            <p>生成高熵只读分享页（附微信 OG 卡片，可随时撤回），或保存竖版前后对比海报发至微信。</p>
+            <h2>发送高清图片与微信审阅短链</h2>
+            <p>支持一键复制纯净原尺寸大图（切到微信直接 ⌘V 粘贴发送）、手机系统原生转发，或生成可随时撤回的只读审稿链接。</p>
           </div>
-          <button type="button" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
         </header>
 
-        <div className="share-body-grid">
-          <div className="share-poster-pane">
-            <strong>竖版对比长图海报（手机端可直接长按图片保存）</strong>
-            {posterUrl ? (
-              <>
-                <img src={posterUrl} alt="前后对比分享海报" className="share-poster-img" />
-                <button type="button" className="primary-btn slim-btn" onClick={downloadPoster}>
-                  下载高清对比海报 PNG
-                </button>
-              </>
-            ) : (
-              <small className="workflow-muted">正在合成对比海报…</small>
-            )}
-          </div>
-
-          <div className="share-link-pane">
-            <div className="share-create-row">
-              <label>
-                有效期
-                <select value={ttlHours} onChange={(e) => setTtlHours(Number(e.target.value))}>
-                  <option value={24}>24 小时</option>
-                  <option value={168}>7 天</option>
-                  <option value={720}>30 天</option>
-                </select>
-              </label>
-              <button type="button" className="primary-btn" disabled={busy || !afterUrl} onClick={handleCreateLink}>
-                {busy ? '生成中…' : '生成只读分享短链'}
-              </button>
+        <div className="share-clean-grid">
+          <div className="share-clean-preview-card">
+            <div className="share-clean-head">
+              {beforeUrl ? (
+                <div className="mode-switch-bar" style={{ marginBottom: 0 }}>
+                  <button
+                    type="button"
+                    className={`mode-pill ${activeTarget === 'after' ? 'active' : ''}`}
+                    onClick={() => setActiveTarget('after')}
+                  >
+                    生成结果图
+                  </button>
+                  <button
+                    type="button"
+                    className={`mode-pill ${activeTarget === 'before' ? 'active' : ''}`}
+                    onClick={() => setActiveTarget('before')}
+                  >
+                    原始底图
+                  </button>
+                </div>
+              ) : (
+                <strong>当前生成作品（手机端可直接长按图片保存转发）</strong>
+              )}
+              <small className="workflow-muted">{width} × {height}</small>
             </div>
 
-            {error && <p className="project-save-error" role="alert">{error}</p>}
+            <div className="share-clean-img-well">
+              {targetUrl && <img src={targetUrl} alt={targetLabel} />}
+            </div>
+
+            <div className="share-direct-actions">
+              <button
+                type="button"
+                className={`primary-btn ${copyImgState === 'copied' ? 'btn-success-state' : ''}`}
+                disabled={!targetUrl || copyImgState === 'copying'}
+                onClick={handleCopyImageToClipboard}
+              >
+                {copyImgState === 'copying'
+                  ? '正在复制…'
+                  : copyImgState === 'copied'
+                    ? `✓ 已复制${targetLabel}！去微信 ⌘V 粘贴`
+                    : `复制${targetLabel}（去微信直接粘贴）`}
+              </button>
+              <button type="button" className="secondary-btn" disabled={!targetUrl} onClick={handleDownloadCleanImage}>
+                下载{targetLabel}
+              </button>
+              {canNativeShare && (
+                <button type="button" className="secondary-btn" onClick={handleNativeShare}>
+                  手机系统转发…
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="share-clean-link-card">
+            <strong>只读审阅短链（发客户/群聊免传原文件）</strong>
+            <p className="workflow-muted">对方在微信点开即可查看高清大图（含前后切换）并长按保存，支持随时一键撤回。</p>
+
+            <div className="share-create-row">
+              <label className="td-field">
+                <span>链接有效期</span>
+                <select value={ttlHours} onChange={(e) => setTtlHours(Number(e.target.value))}>
+                  <option value={24}>24 小时自动失效</option>
+                  <option value={168}>7 天有效</option>
+                  <option value={720}>30 天有效</option>
+                </select>
+              </label>
+              <button type="button" className="secondary-btn" disabled={busy || !afterUrl} onClick={handleCreateLink}>
+                {busy ? '生成中…' : '生成只读短链'}
+              </button>
+            </div>
 
             {createdShare && (
               <div className="share-active-box">
                 <code>{createdShare.shareUrl}</code>
                 <div className="workflow-toolbar">
-                  <button type="button" onClick={() => handleCopy(createdShare.shareUrl)}>
-                    {copyMsg || '复制链接'}
+                  <button type="button" className="primary-btn" onClick={() => handleCopyLink(createdShare.shareUrl)}>
+                    {copyLinkMsg || '复制短链'}
                   </button>
                   <button type="button" className="danger" onClick={() => handleRevoke(createdShare.token)}>
                     立即撤回
@@ -174,18 +253,20 @@ export default function ShareDialog({
             )}
 
             {shares.filter((s) => !s.revoked_at).length > 0 && (
-              <div className="share-history-list">
-                <small className="workflow-muted">有效分享链接（公开页零后台死链、零配置泄露）</small>
-                {shares.filter((s) => !s.revoked_at).slice(0, 6).map((item) => (
-                  <div key={item.token} className="share-history-row">
-                    <span>{item.title} · 浏览 {item.view_count || 0} 次</span>
-                    <button type="button" onClick={() => handleRevoke(item.token)}>撤回</button>
+              <div className="td-list" style={{ marginTop: 8 }}>
+                <small className="workflow-muted">生效中的分享链接</small>
+                {shares.filter((s) => !s.revoked_at).slice(0, 5).map((item) => (
+                  <div key={item.token} className="td-list-row">
+                    <span>{item.title} · 已读 {item.view_count || 0} 次</span>
+                    <button type="button" className="danger" onClick={() => handleRevoke(item.token)}>撤回</button>
                   </div>
                 ))}
               </div>
             )}
           </div>
         </div>
+
+        {error && <div className="td-alert error" role="alert" style={{ marginTop: 10, marginBottom: 0 }}>{error}</div>}
       </section>
     </WorkflowModal>
   )

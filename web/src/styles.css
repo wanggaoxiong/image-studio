@@ -10,9 +10,9 @@
   --line-strong: rgba(15, 23, 42, 0.16);
   --text: #111827;
   --muted: #6B7280;
-  --accent: var(--brand-accent, #2563EB);
-  --accent-deep: var(--brand-accent-deep, #1D4ED8);
-  --accent-soft: var(--brand-accent-soft, rgba(37, 99, 235, 0.10));
+  --accent: var(--brand-accent, #4B7BF5);
+  --accent-deep: var(--brand-accent-deep, #345FD6);
+  --accent-soft: var(--brand-accent-soft, rgba(75, 123, 245, 0.10));
   --danger: #DC2626;
   --shadow: 0 20px 44px rgba(15, 23, 42, 0.12);
   --panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -1904,6 +1904,7 @@ button.asset-role-chip.reference {
 
 .compare-carousel {
   position: relative;
+  container-type: size;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2918,25 +2919,25 @@ button.asset-role-chip.reference {
 .carousel-nav, .zoom-hint, .result-variant-card { background: var(--panel) !important; border-color: var(--line-strong) !important; color: var(--text) !important; }
 .result-variant-card.active { background: var(--accent-soft) !important; border-color: var(--accent) !important; }
 
-/* Figma Obsidian Dark (#111215) & Swiss Neutral Light Calibration */
+/* Refined Graphite Dark (#14161B / #1C1F27) & Calm Mist-Blue Accent Calibration */
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #111215;
-  --appbar-bg: #141519;
-  --board: #111215;
-  --panel: #18191D;
-  --panel-2: #23252B;
-  --stage-well: #0C0D10;
-  --line: rgba(255, 255, 255, 0.08);
+  --bg: #14161B;
+  --appbar-bg: #181B22;
+  --board: #14161B;
+  --panel: #1C1F27;
+  --panel-2: #252934;
+  --stage-well: #111318;
+  --line: rgba(255, 255, 255, 0.085);
   --line-strong: rgba(255, 255, 255, 0.16);
-  --text: #F3F4F6;
-  --muted: #9CA3AF;
-  --accent: var(--brand-accent, #3B82F6);
+  --text: #F1F5F9;
+  --muted: #94A3B8;
+  --accent: var(--brand-accent, #5E8BFF);
   --accent-deep: var(--brand-accent-deep, #93C5FD);
-  --accent-soft: var(--brand-accent-soft, rgba(59, 130, 246, 0.18));
+  --accent-soft: var(--brand-accent-soft, rgba(94, 139, 255, 0.16));
   --danger: #F87171;
-  --shadow: 0 24px 52px rgba(0, 0, 0, 0.55);
-  --panel-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow: 0 24px 52px rgba(0, 0, 0, 0.50);
+  --panel-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
 [data-theme="dark"] body {
@@ -2950,10 +2951,21 @@ button.asset-role-chip.reference {
   border: 1px solid var(--accent) !important;
   color: #FFFFFF !important;
   font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.08);
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+}
+.primary-btn.slim {
+  min-height: 34px;
+  padding: 6px 14px;
+  font-size: 12.5px;
 }
 .primary-btn:hover:not(:disabled) {
   filter: brightness(1.06);
+}
+.btn-success-state {
+  background: #10B981 !important;
+  border-color: #10B981 !important;
+  color: #FFFFFF !important;
 }
 
 .secondary-btn {
@@ -2961,6 +2973,61 @@ button.asset-role-chip.reference {
   background: var(--panel-2) !important;
   border: 1px solid var(--line) !important;
   color: var(--text) !important;
+  font-weight: 500 !important;
+  font-size: 12.5px;
+}
+.secondary-btn:hover:not(:disabled) {
+  border-color: var(--line-strong) !important;
+}
+
+/* Fix legacy .uploader cream light-bleed & competing solid accent CTA */
+.uploader {
+  background: var(--panel-2) !important;
+  border: 1.5px dashed var(--line-strong) !important;
+  border-radius: 12px !important;
+  min-height: 96px !important;
+  padding: 12px !important;
+}
+.uploader.dragging {
+  border-color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+}
+.uploader .uploader-btn {
+  background: var(--panel) !important;
+  border: 1px solid var(--line-strong) !important;
+  color: var(--text) !important;
+  box-shadow: none !important;
+  font-weight: 500 !important;
+  min-height: 34px !important;
+  font-size: 12.5px !important;
+}
+.uploader .uploader-btn:hover {
+  border-color: var(--accent) !important;
+  color: var(--accent-deep) !important;
+}
+
+.settings-dialog {
+  background: var(--panel) !important;
+  border: 1px solid var(--line-strong) !important;
+  border-radius: 16px !important;
+  padding: 20px !important;
+}
+.settings-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.settings-footer-left,
+.settings-footer-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .control-card,
@@ -3007,13 +3074,25 @@ button.asset-role-chip.reference {
 }
 
 [data-theme="dark"] .stage-tabs,
-[data-theme="dark"] .mode-switch-bar {
+[data-theme="dark"] .mode-switch-bar,
+[data-theme="dark"] .refine-intent-pill {
   background: #111216 !important;
 }
 [data-theme="dark"] .stage-tab.active,
-[data-theme="dark"] .mode-pill.active {
-  background: #272930 !important;
+[data-theme="dark"] .mode-pill.active,
+[data-theme="dark"] .refine-intent-pill button.active {
+  background: #282C37 !important;
   color: #FFFFFF !important;
+}
+[data-theme="dark"] .workflow-dialog .mode-pill:not(.active) {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--muted) !important;
+}
+[data-theme="dark"] .workflow-dialog button.danger {
+  background: rgba(248, 113, 113, 0.12) !important;
+  border-color: rgba(248, 113, 113, 0.32) !important;
+  color: var(--danger) !important;
 }
 
 [data-theme="dark"] input:not([type="checkbox"]):not([type="range"]):not([type="color"]),
@@ -3024,8 +3103,8 @@ button.asset-role-chip.reference {
 [data-theme="dark"] .project-bar input,
 [data-theme="dark"] .project-bar select,
 [data-theme="dark"] .secondary-btn,
-[data-theme="dark"] .workflow-toolbar button:not(.primary-btn),
-[data-theme="dark"] .workflow-dialog button:not(.primary-btn):not(.brand-swatch-dot):not(.td-nav-item):not(.mode-pill):not(.logo-candidate-card):not(.td-ghost-btn):not(.voice-trigger-btn),
+[data-theme="dark"] .workflow-toolbar button:not(.primary-btn):not(.danger),
+[data-theme="dark"] .workflow-dialog button:not(.primary-btn):not(.danger):not(.brand-swatch-dot):not(.td-nav-item):not(.mode-pill):not(.logo-candidate-card):not(.td-ghost-btn):not(.voice-trigger-btn):not(.arena-model-card):not(.rubric-dot-btn),
 [data-theme="dark"] .toolbar-menu-trigger:not(.project-switcher):not(.export-menu),
 [data-theme="dark"] .workbar-actions > button:not(.export-menu) {
   background: var(--panel-2) !important;

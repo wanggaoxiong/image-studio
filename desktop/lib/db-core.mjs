@@ -303,6 +303,9 @@ export function createStudioDatabases(dataDir, options = {}) {
       brandSettings: (() => {
         try { return JSON.parse(getMeta('brand_settings', 'null')) } catch { return null }
       })(),
+      rateOverrides: (() => {
+        try { return JSON.parse(getMeta('model_rate_overrides', '{}')) || {} } catch { return {} }
+      })(),
     }
   }
 
@@ -313,6 +316,17 @@ export function createStudioDatabases(dataDir, options = {}) {
     if (patch.monthlyBudgetMicros !== undefined) setMeta('monthly_budget_micros', Math.max(0, Math.round(Number(patch.monthlyBudgetMicros) || 0)))
     if (patch.defaultUserQuotaMicros !== undefined) setMeta('default_user_quota_micros', Math.max(0, Math.round(Number(patch.defaultUserQuotaMicros) || 0)))
     if (patch.brandSettings !== undefined) setMeta('brand_settings', JSON.stringify(patch.brandSettings))
+    if (patch.rateOverrides !== undefined && patch.rateOverrides && typeof patch.rateOverrides === 'object') {
+      const cleanRates = {}
+      for (const [k, v] of Object.entries(patch.rateOverrides)) {
+        const key = String(k || '').trim().slice(0, 80)
+        const num = Number(v)
+        if (key && Number.isFinite(num) && num >= 0 && num <= 100_000_000) {
+          cleanRates[key] = Math.round(num)
+        }
+      }
+      setMeta('model_rate_overrides', JSON.stringify(cleanRates))
+    }
     return getSystemSettings()
   }
 

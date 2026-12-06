@@ -66,7 +66,8 @@ export default function StudioMaskCanvas({
   const spacePressedRef = useRef(false)
 
   const [naturalSize, setNaturalSize] = useState({ width: 1024, height: 1024 })
-  const [tool, setTool] = useState('brush') // Default to brush so immediate drag paints visibly; 'pin' also 1-click!
+  const [tool, setTool] = useState('brush')
+  const [refineActionMode, setRefineActionMode] = useState('inpaint') // 'inpaint' | 'clean_erase'
   const [brushPx, setBrushPx] = useState(44)
   const [previewMode, setPreviewMode] = useState('tint')
   const [holdingCompare, setHoldingCompare] = useState(false)
@@ -462,74 +463,103 @@ export default function StudioMaskCanvas({
 
           <svg className="studio-mask-vector-hud" viewBox="0 0 1000 1000" preserveAspectRatio="none">
             {draftShape?.type === 'rect' && (
-              <rect
-                x={draftShape.x * 1000}
-                y={draftShape.y * 1000}
-                width={draftShape.w * 1000}
-                height={draftShape.h * 1000}
-                fill="rgba(255,90,54,0.24)"
-                stroke="#FF5A36"
-                strokeWidth="3"
-                strokeDasharray="8 6"
-              />
+              <>
+                <rect
+                  x={draftShape.x * 1000}
+                  y={draftShape.y * 1000}
+                  width={draftShape.w * 1000}
+                  height={draftShape.h * 1000}
+                  fill="rgba(255, 51, 102, 0.28)"
+                  stroke="#FFFFFF"
+                  strokeWidth="5"
+                />
+                <rect
+                  x={draftShape.x * 1000}
+                  y={draftShape.y * 1000}
+                  width={draftShape.w * 1000}
+                  height={draftShape.h * 1000}
+                  fill="none"
+                  stroke="#FF2A55"
+                  strokeWidth="3"
+                  strokeDasharray="10 6"
+                />
+              </>
             )}
             {draftShape?.type === 'lasso' && draftShape.points.length > 1 && (
-              <polygon
-                points={draftShape.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
-                fill="rgba(255,90,54,0.22)"
-                stroke="#FF5A36"
-                strokeWidth="3"
-              />
+              <>
+                <polygon
+                  points={draftShape.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
+                  fill="rgba(255, 51, 102, 0.26)"
+                  stroke="#FFFFFF"
+                  strokeWidth="5"
+                />
+                <polygon
+                  points={draftShape.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
+                  fill="none"
+                  stroke="#FF2A55"
+                  strokeWidth="3"
+                  strokeDasharray="10 6"
+                />
+              </>
             )}
             {draftShape?.type === 'stroke' && draftShape.points.length > 1 && (
               <polyline
                 points={draftShape.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
                 fill="none"
-                stroke={draftShape.mode === 'erase' ? '#38BDF8' : 'rgba(255,90,54,0.82)'}
+                stroke={draftShape.mode === 'erase' ? '#38BDF8' : 'rgba(255, 51, 102, 0.85)'}
                 strokeWidth={Math.max(4, draftShape.radiusNorm * 2000)}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )}
-            {(pins || []).map((pin) => (
-              <circle
-                key={`ring-${pin.id}`}
-                cx={pin.x * 1000}
-                cy={pin.y * 1000}
-                r={(pin.radiusNorm || 0.06) * 1000}
-                fill="rgba(255,90,54,0.16)"
-                stroke="#FF5A36"
-                strokeWidth="2.5"
-                strokeDasharray="6 4"
-              />
-            ))}
+            {(pins || []).map((pin, idx) => {
+              const palette = ['#FF2A55', '#0EA5E9', '#10B981', '#F59E0B', '#A855F7']
+              const pinColor = palette[idx % palette.length]
+              const cx = pin.x * 1000
+              const cy = pin.y * 1000
+              const r = (pin.radiusNorm || 0.06) * 1000
+              return (
+                <g key={`ring-${pin.id}`}>
+                  <circle cx={cx} cy={cy} r={r} fill="none" stroke="#FFFFFF" strokeWidth="4.5" opacity="0.9" />
+                  <circle cx={cx} cy={cy} r={r} fill={`${pinColor}24`} stroke={pinColor} strokeWidth="2.8" strokeDasharray="8 5" />
+                  <line x1={cx - 14} y1={cy} x2={cx + 14} y2={cy} stroke="#FFFFFF" strokeWidth="3.5" />
+                  <line x1={cx} y1={cy - 14} x2={cx} y2={cy + 14} stroke="#FFFFFF" strokeWidth="3.5" />
+                  <line x1={cx - 12} y1={cy} x2={cx + 12} y2={cy} stroke={pinColor} strokeWidth="2" />
+                  <line x1={cx} y1={cy - 12} x2={cx} y2={cy + 12} stroke={pinColor} strokeWidth="2" />
+                </g>
+              )
+            })}
           </svg>
 
-          {(pins || []).map((pin) => (
-            <div
-              key={pin.id}
-              className="spatial-pin-marker"
-              style={{ left: `${pin.x * 100}%`, top: `${pin.y * 100}%` }}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                className="spatial-pin-badge"
-                onClick={() => appendPinTokenToInstruction(`@位置${pin.index}`)}
-                title={`点击引用 @位置${pin.index}`}
+          {(pins || []).map((pin, idx) => {
+            const palette = ['#FF2A55', '#0EA5E9', '#10B981', '#F59E0B', '#A855F7']
+            const pinColor = palette[idx % palette.length]
+            return (
+              <div
+                key={pin.id}
+                className="spatial-pin-marker"
+                style={{ left: `${pin.x * 100}%`, top: `${pin.y * 100}%`, backgroundColor: pinColor }}
+                onPointerDown={(e) => e.stopPropagation()}
               >
-                📍{pin.index}
-              </button>
-              <button
-                type="button"
-                className="spatial-pin-del"
-                aria-label={`移除位置 ${pin.index}`}
-                onClick={() => removePin(pin.id)}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  className="spatial-pin-badge"
+                  onClick={() => appendPinTokenToInstruction(`@位置${pin.index}`)}
+                  title={`点击在下方指令框插入 @位置${pin.index}`}
+                >
+                  @{pin.index}
+                </button>
+                <button
+                  type="button"
+                  className="spatial-pin-del"
+                  aria-label={`移除位置 ${pin.index}`}
+                  onClick={() => removePin(pin.id)}
+                >
+                  ×
+                </button>
+              </div>
+            )
+          })}
 
           {cursorPos && (tool === 'brush' || tool === 'eraser') && (
             <span
@@ -545,10 +575,31 @@ export default function StudioMaskCanvas({
         </div>
       </div>
 
-      {/* Docked Contextual In-Canvas Refine Command Bar (Zero Cross-Screen Eye Jumping!) */}
+      {/* Unified Non-Contradictory In-Canvas Refine Dock: 1 Intent Toggle + 1 Input + 1 Primary Button */}
       <div className="in-canvas-refine-dock" aria-label="原位精修指令舱">
         <div className="refine-dock-input-row">
-          {onAddReferenceClick && (
+          <div className="refine-intent-pill" role="group" aria-label="局部精修方式">
+            <button
+              type="button"
+              aria-pressed={refineActionMode === 'inpaint'}
+              className={refineActionMode === 'inpaint' ? 'active' : ''}
+              onClick={() => setRefineActionMode('inpaint')}
+              title="按您的提示词修改或替换选区内容"
+            >
+              局部重绘
+            </button>
+            <button
+              type="button"
+              aria-pressed={refineActionMode === 'clean_erase'}
+              className={refineActionMode === 'clean_erase' ? 'active' : ''}
+              onClick={() => setRefineActionMode('clean_erase')}
+              title="自动抹除选区内的乱码文字或杂物并还原干净底纹"
+            >
+              无痕消除
+            </button>
+          </div>
+
+          {refineActionMode === 'inpaint' && onAddReferenceClick && (
             <button
               type="button"
               className="refine-ref-btn"
@@ -559,6 +610,7 @@ export default function StudioMaskCanvas({
               + 参考图{referenceCount > 0 ? ` (${referenceCount})` : ''}
             </button>
           )}
+
           <input
             ref={instructionInputRef}
             type="text"
@@ -569,32 +621,29 @@ export default function StudioMaskCanvas({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && !busy && !disabled) {
                 e.preventDefault()
-                onSubmitRefine?.()
+                if (refineActionMode === 'clean_erase') onEraseTextRefine?.()
+                else onSubmitRefine?.()
               }
             }}
             placeholder={
-              hasAnySelection
-                ? '描述已选区域要怎么改（如：把标题改成“智享协同”，或换成木质咖啡杯），按 Enter 直接精修…'
-                : '第 1 步：用上方「画笔 / 框选 / 点选定位」在图上标出要修改的位置…'
+              !hasAnySelection
+                ? '先用上方「画笔 / 框选 / 套索 / 点选定位」标出要处理的区域…'
+                : refineActionMode === 'clean_erase'
+                  ? '选填：可补充底纹细节（不填则自动无痕擦除选区文字/杂物并还原周围背景材质）…'
+                  : '输入修改要求（如：把 @位置1 换成极简陶瓷杯，或把衣服改为浅米色亚麻），回车即修…'
             }
           />
           <VoiceDraftCapsule voice={voice} disabled={disabled || busy} />
           <button
             type="button"
-            className="secondary-btn slim"
-            disabled={disabled || busy || !hasAnySelection}
-            onClick={() => onEraseTextRefine?.()}
-            title="擦除选区内乱码/旧文字并自动生成可双击编辑的矢量文字层"
-          >
-            擦除文字换层
-          </button>
-          <button
-            type="button"
             className="primary-btn refine-submit-btn"
             disabled={disabled || busy || !hasAnySelection}
-            onClick={() => onSubmitRefine?.()}
+            onClick={() => {
+              if (refineActionMode === 'clean_erase') onEraseTextRefine?.()
+              else onSubmitRefine?.()
+            }}
           >
-            {busy ? '精修中…' : '开始精修'}
+            {busy ? '处理中…' : refineActionMode === 'clean_erase' ? '开始消除' : '开始精修'}
           </button>
         </div>
         {voice.recording && (

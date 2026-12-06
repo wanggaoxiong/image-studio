@@ -1,11 +1,25 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
+import { RateCardModal } from './TodayStatusStrip.jsx'
 import { apiFetch } from '../../api.js'
-import { estimateTaskCost, formatUsdFromMicros } from '../../../shared/finops-estimator.mjs'
+import { estimateTaskCost, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
 
-// Multi-Model Parallel Compare Arena (2-4 profiles, Blind Mode, isolated failures, 1-click send to Workbench).
+const GATEWAY_DRAWING_MODELS = [
+  { model: 'gpt-image-2.5-flare', label: 'GPT-Image 2.5 Flare', badge: '高速低耗' },
+  { model: 'gpt-image-2.5-sunburst', label: 'GPT-Image 2.5 Sunburst', badge: '高精光影' },
+  { model: 'gpt-image-2.6', label: 'GPT-Image 2.6', badge: '新一代旗舰' },
+  { model: 'gpt-image-1.5', label: 'GPT-Image 1.5', badge: '经典对照' },
+]
+
+const RUBRIC_DIMS = [
+  { key: 'adherence', label: '指令还原' },
+  { key: 'aesthetics', label: '光影质感' },
+  { key: 'details', label: '细节/文字' },
+]
+
 export default function CompareArenaModal({
   profiles = [],
+  activeProfileId = '',
   initialPrompt = '',
   size = '1024x1024',
   quality = 'auto',
@@ -15,7 +29,78 @@ export default function CompareArenaModal({
   onAdoptWinner,
   onClose,
 }) {
-  const [selectedIds, setSelectedIds] = useState(() => profiles.slice(0, Math.min(3, profiles.length)).map((p) => p.id))
+  const [rateOverrides, setRateOverrides] = useState({})
+  const [rateModalOpen, setRateModalOpen] = useState(false)
+  const [customModels, setCustomModels] = useState([])
+
+  useEffect(() => {
+    apiFetch('/api/finops/rates').then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (d?.rateOverrides) setRateOverrides(d.rateOverrides)
+    }).catch(() => {})
+    apiFetch('/api/providers').then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (d?.customModels) setCustomModels(d.customModels)
+    }).catch(() => {})
+  }, [])
+
+  // Build unified schedulable drawing model matrix from saved environments + current gateway's available models!
+  const candidateTargets = useMemo(() => {
+    const items = []
+    const seenKeys = new Set()
+    const primaryProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null
+
+    for (const prof of profiles) {
+      const key = `${prof.id}::${prof.model}`
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      items.push({
+        id: `prof_${prof.id}`,
+        profileId: prof.id,
+        model: prof.model,
+        capabilityModel: prof.capabilityModel || prof.model,
+        provider: prof.provider || 'azure-openai',
+        label: prof.model,
+        subLabel: prof.name || '已配置环境',
+      })
+    }
+
+    if (primaryProfile) {
+      for (const gm of GATEWAY_DRAWING_MODELS) {
+        if ([...items].some((x) => x.profileId === primaryProfile.id && x.model === gm.model)) continue
+        items.push({
+          id: `gw_${gm.model}`,
+          profileId: primaryProfile.id,
+          model: gm.model,
+          capabilityModel: gm.model,
+          provider: primaryProfile.provider || 'azure-openai',
+          label: gm.label,
+          subLabel: `${gm.badge} · 复用当前网关`,
+        })
+      }
+      for (const cm of customModels) {
+        if ([...items].some((x) => x.model === cm.id)) continue
+        items.push({
+          id: `cm_${cm.id}`,
+          profileId: primaryProfile.id,
+          model: cm.id,
+          capabilityModel: cm.id,
+          provider: cm.provider || 'custom-openai',
+          label: cm.label || cm.id,
+          subLabel: '自定义注册模型',
+        })
+      }
+    }
+    return items
+  }, [activeProfileId, customModels, profiles])
+
+  const [selectedIds, setSelectedIds] = useState(() => candidateTargets.slice(0, Math.min(2, candidateTargets.length)).map((t) => t.id))
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      const valid = prev.filter((id) => candidateTargets.some((t) => t.id === id))
+      if (valid.length >= 2) return valid
+      return candidateTargets.slice(0, Math.min(2, candidateTargets.length)).map((t) => t.id)
+    })
+  }, [candidateTargets])
+
   const [prompt, setPrompt] = useState(initialPrompt)
   const [useInputImage, setUseInputImage] = useState(Boolean(activeImage?.preview))
   const [blindMode, setBlindMode] = useState(true)
@@ -23,9 +108,10 @@ export default function CompareArenaModal({
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
   const [results, setResults] = useState([])
-  const [winnerId, setWinnerId] = useState('')
+  const [scoresMap, setScoresMap] = useState({})
+  const [winnerSlotId, setWinnerSlotId] = useState('')
 
-  const toggleProfile = (id) => {
+  const toggleTarget = (id) => {
     setSelectedIds((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id)
       if (prev.length >= 4) return prev
@@ -33,37 +119,68 @@ export default function CompareArenaModal({
     })
   }
 
-  const preflight = useMemo(() => {
-    const chosen = profiles.filter((p) => selectedIds.includes(p.id))
-    return estimateTaskCost({
-      requests: chosen.map((p) => ({
-        model: p.capabilityModel || p.model,
-        size,
-        quality,
-        count: 1,
-      })),
-    })
-  }, [profiles, quality, selectedIds, size])
+  const chosenTargets = useMemo(
+    () => candidateTargets.filter((t) => selectedIds.includes(t.id)),
+    [candidateTargets, selectedIds],
+  )
+
+  const preflight = useMemo(() => estimateTaskCost({
+    rateOverrides,
+    requests: chosenTargets.map((t) => ({
+      model: t.model,
+      capabilityModel: t.capabilityModel,
+      size,
+      quality,
+      count: 1,
+    })),
+  }), [chosenTargets, quality, rateOverrides, size])
+
+  function setDimScore(slotId, dimKey, val) {
+    setScoresMap((curr) => ({
+      ...curr,
+      [slotId]: {
+        adherence: 4,
+        aesthetics: 4,
+        details: 4,
+        ...(curr[slotId] || {}),
+        [dimKey]: val,
+      },
+    }))
+  }
+
+  function totalScoreFor(slotId) {
+    const s = scoresMap[slotId]
+    if (!s) return null
+    return (s.adherence || 0) + (s.aesthetics || 0) + (s.details || 0)
+  }
 
   async function runArena() {
-    if (selectedIds.length < 2) {
-      setError('请至少勾选 2 个已配置模型环境（最多 4 个）。')
+    if (chosenTargets.length < 2) {
+      setError('请勾选 2 至 4 个画图模型参与横向对比。')
       return
     }
     if (!prompt.trim()) {
-      setError('请输入对比提示词。')
+      setError('请输入用于对比测试的提示词。')
       return
     }
     setRunning(true)
     setError('')
-    setWinnerId('')
+    setWinnerSlotId('')
+    setScoresMap({})
     setRevealed(!blindMode)
     try {
       const response = await apiFetch('/api/images/compare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          profileIds: selectedIds,
+          targets: chosenTargets.map((t) => ({
+            id: t.id,
+            profileId: t.profileId,
+            model: t.model,
+            capabilityModel: t.capabilityModel,
+            provider: t.provider,
+            label: t.label,
+          })),
           prompt: prompt.trim(),
           size,
           quality,
@@ -77,11 +194,10 @@ export default function CompareArenaModal({
         }),
       })
       const data = await response.json()
-      if (!response.ok) throw new Error(data.error || '对比请求失败')
-      // Deterministic shuffle in Blind Mode so order doesn't leak profile list position
+      if (!response.ok) throw new Error(data.error || '并行对比请求失败')
       const list = Array.isArray(data.results) ? data.results : []
       const ordered = blindMode
-        ? [...list].sort((a, b) => String(a.profileId).localeCompare(String(b.profileId)))
+        ? [...list].sort((a, b) => String(a.slotId || a.model).localeCompare(String(b.slotId || b.model)))
         : list
       setResults(ordered)
     } catch (err) {
@@ -92,142 +208,215 @@ export default function CompareArenaModal({
   }
 
   return (
-    <WorkflowModal label="多模型并行对比竞技场" busy={running} onClose={onClose}>
-      <section className="workflow-dialog arena-dialog">
-        <header>
+    <WorkflowModal label="多模型并行对比评测台" busy={running} onClose={onClose}>
+      <section className="workflow-dialog arena-v2-dialog">
+        <header className="td-modal-header">
           <div>
-            <h2>多模型并行对比（Compare Arena）</h2>
-            <p>同一提示词与参考底图并行分发至 2～4 个模型，独立计时、成本精算与盲测评审，胜出结果一键送回工作台精修。</p>
+            <h2>多模型并行对比评测台（Compare Arena）</h2>
+            <p>勾选 2～4 个可调度画图模型同题并行出图，从「耗时、实测/校准单价、指令还原、光影质感、细节文字」五维盲测优选。</p>
           </div>
-          <button type="button" disabled={running} onClick={onClose}>关闭</button>
+          <div className="workflow-toolbar">
+            <button type="button" className="secondary-btn slim" onClick={() => setRateModalOpen(true)}>
+              单价设置
+            </button>
+            <button type="button" className="td-close-btn" disabled={running} onClick={onClose}>关闭</button>
+          </div>
         </header>
 
-        <div className="arena-setup">
-          <div className="arena-profiles" role="group" aria-label="选择对比模型">
-            {profiles.map((prof) => (
-              <label key={prof.id} className={`arena-profile-pill ${selectedIds.includes(prof.id) ? 'selected' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={selectedIds.includes(prof.id)}
+        <div className="arena-v2-setup">
+          <div className="arena-model-matrix" role="group" aria-label="可调度画图模型列表">
+            {candidateTargets.map((item) => {
+              const checked = selectedIds.includes(item.id)
+              const estUnit = singleImageEstimateMicros({
+                model: item.model,
+                capabilityModel: item.capabilityModel,
+                size,
+                quality,
+                rateOverrides,
+              })
+              return (
+                <button
+                  key={item.id}
+                  type="button"
                   disabled={running}
-                  onChange={() => toggleProfile(prof.id)}
-                />
-                <span>{prof.name} · {prof.model}</span>
-              </label>
-            ))}
-            {profiles.length < 2 && (
-              <small className="workflow-muted">当前仅 1 个环境；可在「连接设置 → 另存为新环境」添加 GPT-Image 2.6 / MAI / FLUX / 自定义模型后并行横评。</small>
-            )}
+                  aria-pressed={checked}
+                  className={`arena-model-card ${checked ? 'selected' : ''}`}
+                  onClick={() => toggleTarget(item.id)}
+                >
+                  <div className="arena-model-card-top">
+                    <span className="arena-check-indicator">{checked ? '✓' : '+'}</span>
+                    <strong>{item.label}</strong>
+                  </div>
+                  <div className="arena-model-card-meta">
+                    <small>{item.subLabel}</small>
+                    <span className="arena-price-tag">{formatUsdFromMicros(estUnit)}/张</span>
+                  </div>
+                </button>
+              )
+            })}
           </div>
 
-          <textarea
-            rows={3}
-            aria-label="对比提示词"
-            value={prompt}
-            disabled={running}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="输入用于横向评测的统一提示词…"
-          />
-
-          <div className="arena-toolbar">
-            <div className="workflow-toolbar">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={blindMode}
-                  disabled={running}
-                  onChange={(e) => { setBlindMode(e.target.checked); setRevealed(!e.target.checked) }}
-                />
-                盲测模式（先选图再揭晓模型）
-              </label>
-              {activeImage?.preview && (
-                <label>
+          <div className="arena-prompt-box">
+            <textarea
+              rows={2}
+              aria-label="对比提示词"
+              value={prompt}
+              disabled={running}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder="输入统一的评测提示词（支持检验光影材质、复杂构图或文字拼写能力）…"
+            />
+            <div className="arena-action-bar">
+              <div className="workflow-toolbar">
+                <label className="td-checkbox-inline">
                   <input
                     type="checkbox"
-                    checked={useInputImage}
+                    checked={blindMode}
                     disabled={running}
-                    onChange={(e) => setUseInputImage(e.target.checked)}
+                    onChange={(e) => { setBlindMode(e.target.checked); setRevealed(!e.target.checked) }}
                   />
-                  附带当前工作台底图{activeMask?.touched ? '与蒙版' : ''}
+                  双盲评图（打分后再揭晓模型名）
                 </label>
-              )}
-              {blindMode && results.length > 0 && !revealed && (
-                <button type="button" onClick={() => setRevealed(true)}>👁️ 揭晓模型身份</button>
-              )}
-            </div>
+                {activeImage?.preview && (
+                  <label className="td-checkbox-inline">
+                    <input
+                      type="checkbox"
+                      checked={useInputImage}
+                      disabled={running}
+                      onChange={(e) => setUseInputImage(e.target.checked)}
+                    />
+                    带入当前工作台主图{activeMask?.touched ? '与选区' : ''}
+                  </label>
+                )}
+                {blindMode && results.length > 0 && !revealed && (
+                  <button type="button" className="secondary-btn slim" onClick={() => setRevealed(true)}>
+                    揭晓模型身份
+                  </button>
+                )}
+              </div>
 
-            <div className="arena-submit-cluster">
-              <small>预估 {preflight.callCount} 路共 {preflight.totalFormatted}（峰值 {preflight.singlePeakFormatted}）</small>
-              <button
-                type="button"
-                className="primary-btn"
-                disabled={running || selectedIds.length < 2}
-                onClick={runArena}
-              >
-                {running ? '并行生成中…' : `开始 ${selectedIds.length} 模型对比`}
-              </button>
+              <div className="arena-run-cluster">
+                <span className="arena-estimate-pill">
+                  共 {preflight.callCount} 路 · 预估 {preflight.totalFormatted}
+                </span>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={running || chosenTargets.length < 2}
+                  onClick={runArena}
+                >
+                  {running ? '并行生成中…' : `开始 ${chosenTargets.length} 模型横评`}
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
-        {error && <p className="project-save-error" role="alert">{error}</p>}
+        {error && <div className="td-alert error" role="alert">{error}</div>}
 
         {results.length > 0 && (
-          <div className="arena-grid">
+          <div className="arena-results-grid">
             {results.map((item, idx) => {
+              const sid = item.slotId || `${item.profileId}_${idx}`
               const slotTitle = revealed
-                ? `${item.profileName} · ${item.model}`
-                : `盲测方案 ${String.fromCharCode(65 + idx)}`
-              const isWinner = winnerId === item.profileId
+                ? `${item.model}`
+                : `盲测候选 ${String.fromCharCode(65 + idx)}`
+              const isWinner = winnerSlotId === sid
+              const totalScore = totalScoreFor(sid)
+
               return (
-                <article key={item.profileId} className={`arena-card ${isWinner ? 'winner' : ''}`}>
-                  <div className="arena-card-head">
-                    <strong>{slotTitle}</strong>
-                    <span>
-                      {(item.latencyMs / 1000).toFixed(1)}s
-                      {item.cost ? ` · ${formatUsdFromMicros(item.cost.micros)} (${item.cost.costSource === 'verified_usage' ? '实测' : '估价'})` : ''}
-                    </span>
+                <article key={sid} className={`arena-result-card ${isWinner ? 'winner' : ''}`}>
+                  <div className="arena-result-head">
+                    <div>
+                      <strong>{slotTitle}</strong>
+                      {revealed && <small>{item.profileName}</small>}
+                    </div>
+                    <div className="arena-metrics-badges">
+                      <span>{(item.latencyMs / 1000).toFixed(1)}s</span>
+                      {item.cost && (
+                        <span>
+                          {formatUsdFromMicros(item.cost.micros)}
+                          {item.cost.costSource === 'verified_usage' ? ' 实测' : ''}
+                        </span>
+                      )}
+                      {totalScore !== null && <span className="score-badge">{totalScore}/15 分</span>}
+                    </div>
                   </div>
 
-                  <div className="arena-card-stage">
+                  <div className="arena-result-stage">
                     {item.status === 'succeeded' && item.image?.dataUrl ? (
                       <img src={item.image.dataUrl} alt={slotTitle} />
                     ) : (
-                      <p className="project-save-error">{item.error || '生成未返回结果'}</p>
+                      <p className="td-error-note">{item.error || '该模型在此网关未部署或调用失败'}</p>
                     )}
                   </div>
 
                   {item.status === 'succeeded' && item.image?.dataUrl && (
-                    <div className="workflow-toolbar">
-                      <button
-                        type="button"
-                        aria-pressed={isWinner}
-                        onClick={() => { setWinnerId(item.profileId); if (blindMode) setRevealed(true) }}
-                      >
-                        {isWinner ? '★ 已选胜出' : '☆ 选为胜出'}
-                      </button>
-                      <button
-                        type="button"
-                        className="primary-btn slim-btn"
-                        onClick={() => {
-                          onAdoptWinner?.({
-                            dataUrl: item.image.dataUrl,
-                            prompt,
-                            model: item.model,
-                            profileName: item.profileName,
-                            size: item.size,
-                          })
-                          onClose?.()
-                        }}
-                      >
-                        送入工作台精修
-                      </button>
-                    </div>
+                    <>
+                      <div className="arena-rubric-box" aria-label="三维评测打分">
+                        {RUBRIC_DIMS.map((dim) => {
+                          const currentVal = scoresMap[sid]?.[dim.key] || 0
+                          return (
+                            <div key={dim.key} className="arena-rubric-row">
+                              <span>{dim.label}</span>
+                              <div className="rubric-dots">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    className={`rubric-dot-btn ${currentVal >= n ? 'lit' : ''}`}
+                                    onClick={() => setDimScore(sid, dim.key, n)}
+                                    aria-label={`${dim.label} ${n} 分`}
+                                  >
+                                    {n}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+
+                      <div className="arena-card-foot">
+                        <button
+                          type="button"
+                          className="secondary-btn slim"
+                          aria-pressed={isWinner}
+                          onClick={() => { setWinnerSlotId(sid); if (blindMode) setRevealed(true) }}
+                        >
+                          {isWinner ? '★ 已标最佳' : '标为最佳'}
+                        </button>
+                        <button
+                          type="button"
+                          className="primary-btn slim"
+                          onClick={() => {
+                            onAdoptWinner?.({
+                              dataUrl: item.image.dataUrl,
+                              prompt,
+                              model: item.model,
+                              profileName: item.profileName,
+                              size: item.size,
+                            })
+                            onClose?.()
+                          }}
+                        >
+                          采用并送回工作台
+                        </button>
+                      </div>
+                    </>
                   )}
                 </article>
               )
             })}
           </div>
+        )}
+
+        {rateModalOpen && (
+          <RateCardModal
+            onClose={() => setRateModalOpen(false)}
+            onSaved={(effective) => {
+              setRateOverrides(effective || {})
+            }}
+          />
         )}
       </section>
     </WorkflowModal>

@@ -10,40 +10,45 @@ export const LOGO_GEOMETRIES = Object.freeze([
 ])
 
 export const LOGO_PALETTES = Object.freeze([
-  { id: 'indigo-dark', label: '电光钴蓝', bg: '#111318', primary: '#3B82F6', accent: '#93C5FD', fg: '#F8FAFC', brandAccent: '#2563EB' },
-  { id: 'copper-dark', label: '曜石暖铜', bg: '#18181B', primary: '#E07A43', accent: '#F7C59F', fg: '#FAFAFA', brandAccent: '#D96B38' },
-  { id: 'emerald-studio', label: '翡翠暗青', bg: '#0F1A17', primary: '#10B981', accent: '#6EE7B7', fg: '#F0FDF4', brandAccent: '#0D9488' },
-  { id: 'violet-ink', label: '极光靛紫', bg: '#141122', primary: '#8B5CF6', accent: '#C4B5FD', fg: '#FAF5FF', brandAccent: '#7C3AED' },
+  { id: 'mist-blue', label: '雾霭静蓝', bg: '#1D2230', lightBg: '#EEF3FF', primary: '#4B7BF5', accent: '#8BB2FF', fg: '#F8FAFC', lightFg: '#1E293B', brandAccent: '#4B7BF5' },
+  { id: 'sage-emerald', label: '鼠尾草绿', bg: '#182420', lightBg: '#ECF7F2', primary: '#2F8F6B', accent: '#7AD3B0', fg: '#F0FDF4', lightFg: '#163026', brandAccent: '#2F8F6B' },
+  { id: 'copper-dark', label: '温润琥珀', bg: '#221D1A', lightBg: '#FDF3EC', primary: '#D46B3E', accent: '#F3B391', fg: '#FAFAFA', lightFg: '#2C1D16', brandAccent: '#D46B3E' },
+  { id: 'lavender-ink', label: '静谧鸢尾', bg: '#1E1B2E', lightBg: '#F3F0FF', primary: '#6E5CE6', accent: '#B4A7FA', fg: '#FAF5FF', lightFg: '#221C42', brandAccent: '#6E5CE6' },
 ])
 
 export const BRAND_ACCENT_PRESETS = Object.freeze([
-  { id: 'blue', label: '科技蓝', hex: '#2563EB', darkHex: '#3B82F6' },
-  { id: 'coral', label: '暗房橙', hex: '#DC5A2A', darkHex: '#E87348' },
-  { id: 'teal', label: '松石青', hex: '#0D9488', darkHex: '#14B8A6' },
-  { id: 'violet', label: '极光紫', hex: '#7C3AED', darkHex: '#8B5CF6' },
-  { id: 'slate', label: '极简黑', hex: '#18181B', darkHex: '#6366F1' },
+  { id: 'mist-blue', label: '雾霭蓝（轻盈默认）', hex: '#4B7BF5', darkHex: '#5E8BFF' },
+  { id: 'sage', label: '鼠尾草绿', hex: '#2F8F6B', darkHex: '#3EA880' },
+  { id: 'amber', label: '温润琥珀', hex: '#D46B3E', darkHex: '#E27D52' },
+  { id: 'iris', label: '静谧鸢尾', hex: '#6E5CE6', darkHex: '#8474F2' },
+  { id: 'graphite', label: '高级石墨', hex: '#334155', darkHex: '#64748B' },
 ])
 
-export function renderDefaultStudioMarkSvg(accent = '#2563EB') {
-  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accent || '')) ? accent : '#2563EB'
+export function renderDefaultStudioMarkSvg(accent = '#4B7BF5', variant = 'dark') {
+  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accent || '')) ? accent : '#4B7BF5'
+  const isLight = variant === 'light'
+  const cardBg = isLight ? '#EEF3FC' : '#1E222D'
+  const cardStroke = isLight ? 'rgba(75, 123, 245, 0.20)' : 'rgba(255, 255, 255, 0.14)'
+  const centerHole = isLight ? '#FFFFFF' : '#1E222D'
+  const glint = isLight ? safeAccent : '#FFFFFF'
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Studio Emblem">
   <defs>
-    <linearGradient id="ism" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="ism-${variant}" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="${safeAccent}"/>
-      <stop offset="100%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#7AA7FF"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="#14161B"/>
-  <rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-  <circle cx="32" cy="32" r="18" fill="none" stroke="url(#ism)" stroke-width="4.5"/>
-  <rect x="23" y="23" width="18" height="18" rx="5.5" transform="rotate(15 32 32)" fill="url(#ism)"/>
-  <circle cx="32" cy="32" r="4.8" fill="#14161B"/>
-  <circle cx="42.5" cy="21" r="2.6" fill="#FFFFFF"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="${cardBg}"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="${cardStroke}" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="17.5" fill="none" stroke="url(#ism-${variant})" stroke-width="4.2"/>
+  <rect x="23" y="23" width="18" height="18" rx="5.5" transform="rotate(15 32 32)" fill="url(#ism-${variant})"/>
+  <circle cx="32" cy="32" r="4.6" fill="${centerHole}"/>
+  <circle cx="42.5" cy="21" r="2.4" fill="${glint}"/>
 </svg>`
 }
 
-export function getDefaultBrandLogoUrl(accent = '#2563EB') {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(renderDefaultStudioMarkSvg(accent))}`
+export function getDefaultBrandLogoUrl(accent = '#4B7BF5', variant = 'dark') {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(renderDefaultStudioMarkSvg(accent, variant))}`
 }
 
 /**
@@ -70,27 +75,26 @@ export function sanitizeCustomBrandSvg(rawSvg) {
   return cleaned
 }
 
-export function deriveBrandAccentCssVars(accentHex = '#2563EB', theme = 'light') {
+export function deriveBrandAccentCssVars(accentHex = '#4B7BF5', theme = 'light') {
   const valid = /^#([0-9a-fA-F]{6})$/.exec(String(accentHex || '').trim())
-  const baseHex = valid ? `#${valid[1]}` : '#2563EB'
-  // If user chose pure near-black (#18181B) in light mode, auto-lift to readable indigo in dark mode!
+  const baseHex = valid ? `#${valid[1]}` : '#4B7BF5'
   const r = parseInt(baseHex.slice(1, 3), 16)
   const g = parseInt(baseHex.slice(3, 5), 16)
   const b = parseInt(baseHex.slice(5, 7), 16)
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-  if (theme === 'dark' && lum < 0.22) {
+  if (theme === 'dark' && lum < 0.25) {
     return {
-      '--brand-accent': '#3B82F6',
+      '--brand-accent': '#5E8BFF',
       '--brand-accent-deep': '#93C5FD',
-      '--brand-accent-soft': 'rgba(59, 130, 246, 0.18)',
+      '--brand-accent-soft': 'rgba(94, 139, 255, 0.16)',
     }
   }
-  const deepen = (c) => Math.max(0, Math.min(255, Math.round(c * (theme === 'dark' ? 1.18 : 0.84))))
+  const deepen = (c) => Math.max(0, Math.min(255, Math.round(c * (theme === 'dark' ? 1.15 : 0.86))))
   const deepHex = `#${[deepen(r), deepen(g), deepen(b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`
   return {
     '--brand-accent': baseHex,
     '--brand-accent-deep': deepHex,
-    '--brand-accent-soft': `rgba(${r}, ${g}, ${b}, ${theme === 'dark' ? '0.18' : '0.10'})`,
+    '--brand-accent-soft': `rgba(${r}, ${g}, ${b}, ${theme === 'dark' ? '0.16' : '0.09'})`,
   }
 }
 

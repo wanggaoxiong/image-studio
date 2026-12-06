@@ -118,6 +118,17 @@ export function buildCleanPlateErasePrompt(customHint = '') {
   ].filter(Boolean).join('\n')
 }
 
+export const LAYER_FONT_PRESETS = Object.freeze([
+  { id: 'sans', label: '现代黑体', family: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" },
+  { id: 'serif', label: '人文宋体', family: "'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif" },
+  { id: 'round', label: '亲和圆体', family: "'Yuanti SC', 'YouYuan', 'Hiragino Maru Gothic ProN', 'PingFang SC', sans-serif" },
+  { id: 'display', label: '几何英文/数字', family: "'SF Pro Display', 'Avenir Next', 'Helvetica Neue', 'PingFang SC', sans-serif" },
+])
+
+export function resolveLayerFontFamily(fontId = 'sans') {
+  return LAYER_FONT_PRESETS.find((f) => f.id === fontId)?.family || LAYER_FONT_PRESETS[0].family
+}
+
 export function renderLayersToSvg(layers = [], width = 1024, height = 1024, baseImageHref = '') {
   const w = Math.max(64, Math.round(Number(width) || 1024))
   const h = Math.max(64, Math.round(Number(height) || 1024))
@@ -128,19 +139,24 @@ export function renderLayersToSvg(layers = [], width = 1024, height = 1024, base
     .map((layer) => {
       const px = Math.round(Math.max(0, Math.min(0.96, Number(layer.x) || 0.08)) * w)
       const py = Math.round(Math.max(0.02, Math.min(0.96, Number(layer.y) || 0.2)) * h)
-      const fontSize = Math.max(12, Math.round((Number(layer.fontSize) || 28) * scale))
+      const fontSize = Math.max(12, Math.round((Number(layer.fontSize) || 36) * scale))
       const weight = Number(layer.fontWeight) || 700
-      const color = escapeXml(layer.color || '#18181B')
+      const color = escapeXml(layer.color || '#FFFFFF')
+      const strokeAttr = layer.strokeColor
+        ? ` stroke="${escapeXml(layer.strokeColor)}" stroke-width="${Math.max(2, Math.round(fontSize * 0.12))}" paint-order="stroke fill" stroke-linejoin="round"`
+        : ''
+      const shadowFilter = layer.shadow !== false ? ' filter="url(#lyr-shadow)"' : ''
+      const fontFamily = escapeXml(resolveLayerFontFamily(layer.fontId))
       const lines = String(layer.text || '').split('\n')
 
       if (layer.type === 'badge' || layer.bgColor) {
         const longest = Math.max(...lines.map((l) => l.length), 2)
-        const boxW = Math.round(longest * fontSize * 0.92 + fontSize * 1.4)
+        const boxW = Math.round(longest * fontSize * 0.94 + fontSize * 1.45)
         const boxH = Math.round(lines.length * fontSize * 1.35 + fontSize * 0.65)
         const rx = layer.type === 'badge' ? Math.round(boxH / 2) : Math.round(12 * scale)
-        return `<g transform="translate(${px}, ${py})">
-          <rect x="0" y="0" width="${boxW}" height="${boxH}" rx="${rx}" fill="${escapeXml(layer.bgColor || '#18181B')}"/>
-          <text x="${Math.round(fontSize * 0.7)}" y="${Math.round(fontSize * 1.18)}" fill="${color}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fontSize}" font-weight="${weight}">${escapeXml(lines[0])}</text>
+        return `<g transform="translate(${px}, ${py})"${shadowFilter}>
+          <rect x="0" y="0" width="${boxW}" height="${boxH}" rx="${rx}" fill="${escapeXml(layer.bgColor || 'rgba(20,22,27,0.78)')}"/>
+          <text x="${Math.round(fontSize * 0.72)}" y="${Math.round(fontSize * 1.18)}" fill="${color}" font-family="${fontFamily}" font-size="${fontSize}" font-weight="${weight}">${escapeXml(lines[0])}</text>
         </g>`
       }
 
@@ -148,7 +164,7 @@ export function renderLayersToSvg(layers = [], width = 1024, height = 1024, base
         .map((line, idx) => `<tspan x="${px}" dy="${idx === 0 ? fontSize : Math.round(fontSize * 1.28)}">${escapeXml(line)}</tspan>`)
         .join('')
 
-      return `<text x="${px}" y="${py}" fill="${color}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fontSize}" font-weight="${weight}">${tspans}</text>`
+      return `<text x="${px}" y="${py}" fill="${color}" font-family="${fontFamily}" font-size="${fontSize}" font-weight="${weight}"${strokeAttr}${shadowFilter}>${tspans}</text>`
     })
     .join('\n  ')
 
@@ -157,6 +173,11 @@ export function renderLayersToSvg(layers = [], width = 1024, height = 1024, base
     : ''
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
+  <defs>
+    <filter id="lyr-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="${Math.max(1, Math.round(2 * scale))}" stdDeviation="${Math.max(2, Math.round(4 * scale))}" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+  </defs>
   ${bgLayer}
   ${nodes}
 </svg>`

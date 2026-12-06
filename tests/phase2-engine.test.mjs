@@ -177,6 +177,17 @@ test('FinOps estimator enforces Maximum single-request peak gate and distinguish
   })
   assert.equal(fallback.costSource, 'declared_estimate')
   assert.ok(fallback.settledMicros > 0)
+
+  // Custom Rate Card override takes precedence when upstream usage is absent
+  const customRateSettled = reconcileUsageCost({
+    model: 'gpt-image-2.5-flare',
+    size: '1024x1024',
+    quality: 'auto',
+    count: 1,
+    upstreamUsage: null,
+    rateOverrides: { 'gpt-image-2.5-flare': 15_000 },
+  })
+  assert.equal(customRateSettled.settledMicros, 15_000)
 })
 
 test('Brand Logo SVG Studio & ICO encoder + AES-256-GCM Secret Vault + Orphan Asset GC protection window', async () => {
@@ -200,9 +211,10 @@ test('Brand Logo SVG Studio & ICO encoder + AES-256-GCM Secret Vault + Orphan As
   assert.ok(!cleanSvg.includes('javascript:'))
   assert.ok(!cleanSvg.includes('foreignObject'))
   assert.ok(cleanSvg.includes('<circle'))
-  assert.match(renderDefaultStudioMarkSvg('#2563EB'), /^<svg/)
+  assert.match(renderDefaultStudioMarkSvg('#4B7BF5', 'light'), /#EEF3FC/)
+  assert.match(renderDefaultStudioMarkSvg('#4B7BF5', 'dark'), /#1E222D/)
   const liftedDark = deriveBrandAccentCssVars('#18181B', 'dark')
-  assert.equal(liftedDark['--brand-accent'], '#3B82F6')
+  assert.equal(liftedDark['--brand-accent'], '#5E8BFF')
 
   // 2. AES-256-GCM Secret Envelope Vault
   const masterKey = 'unit-test-master-secret-32-bytes!!'

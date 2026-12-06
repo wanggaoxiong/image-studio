@@ -288,28 +288,54 @@ export function buildMaskRgbaBuffers(selectionAlpha, width, height, previewMode 
   const apiMaskRgba = new Uint8ClampedArray(total * 4)
   const previewRgba = new Uint8ClampedArray(total * 4)
 
-  for (let i = 0; i < total; i += 1) {
-    const sel = selectionAlpha[i]
-    const off = i * 4
-    // API Mask: preserved = opaque black, editable = transparent hole
-    apiMaskRgba[off] = 0
-    apiMaskRgba[off + 1] = 0
-    apiMaskRgba[off + 2] = 0
-    apiMaskRgba[off + 3] = 255 - sel
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * width
+    for (let x = 0; x < width; x += 1) {
+      const i = rowOff + x
+      const sel = selectionAlpha[i]
+      const off = i * 4
+      // API Mask: preserved = opaque black, editable = transparent hole
+      apiMaskRgba[off] = 0
+      apiMaskRgba[off + 1] = 0
+      apiMaskRgba[off + 2] = 0
+      apiMaskRgba[off + 3] = 255 - sel
 
-    if (previewMode === 'alpha') {
-      previewRgba[off] = sel
-      previewRgba[off + 1] = sel
-      previewRgba[off + 2] = sel
-      previewRgba[off + 3] = 255
-    } else if (previewMode === 'compare') {
-      previewRgba[off + 3] = 0
-    } else {
-      // Warm coral-orange Dark Studio mask film (#FF5A36)
-      previewRgba[off] = 255
-      previewRgba[off + 1] = 90
-      previewRgba[off + 2] = 54
-      previewRgba[off + 3] = Math.round(sel * 0.56)
+      if (previewMode === 'alpha') {
+        previewRgba[off] = sel
+        previewRgba[off + 1] = sel
+        previewRgba[off + 2] = sel
+        previewRgba[off + 3] = 255
+      } else if (previewMode === 'compare' || sel === 0) {
+        previewRgba[off + 3] = 0
+      } else {
+        // Detect crisp outer contour so selection is razor-sharp on BOTH bright white and dark backgrounds!
+        const left = x > 0 ? selectionAlpha[i - 1] : 0
+        const right = x + 1 < width ? selectionAlpha[i + 1] : 0
+        const up = y > 0 ? selectionAlpha[i - width] : 0
+        const down = y + 1 < height ? selectionAlpha[i + width] : 0
+        const isHardBoundary = sel >= 28 && (left < 28 || right < 28 || up < 28 || down < 28)
+        const isInnerRing = !isHardBoundary && sel >= 96 && (left < 96 || right < 96 || up < 96 || down < 96)
+
+        if (isHardBoundary) {
+          // Pure bright white outer stroke
+          previewRgba[off] = 255
+          previewRgba[off + 1] = 255
+          previewRgba[off + 2] = 255
+          previewRgba[off + 3] = 245
+        } else if (isInnerRing) {
+          // High-visibility electric crimson inner contour
+          previewRgba[off] = 255
+          previewRgba[off + 1] = 42
+          previewRgba[off + 2] = 85
+          previewRgba[off + 3] = 235
+        } else {
+          // Saturated translucent ruby-magenta mask film (#FF3366)
+          previewRgba[off] = 255
+          previewRgba[off + 1] = 51
+          previewRgba[off + 2] = 102
+          previewRgba[off + 3] = Math.min(205, Math.round(sel * 0.68))
+        }
+      }
     }
   }
 

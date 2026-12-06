@@ -8,7 +8,7 @@ import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
 import BrandLogoModal from './workflow/BrandLogoModal.jsx'
 import OwnerAdminConsole from './workflow/OwnerAdminConsole.jsx'
 import WebAuthGate from './workflow/WebAuthGate.jsx'
-import TodayStatusStrip from './workflow/TodayStatusStrip.jsx'
+import { RateCardModal, TodayStatusBadge } from './workflow/TodayStatusStrip.jsx'
 import { apiFetch, unlockStudioAccess } from '../api.js'
 import { projectStore, libraryStore, embedProjectImages } from '../projectStore.js'
 import { loadHistoryEntries } from '../historyStore.js'
@@ -27,10 +27,14 @@ export default function ProjectWorkspace() {
   const [theme,setTheme]=useState(readInitialTheme)
   const [brandLogo,setBrandLogo]=useState(readInitialLogo)
   const [logoModalOpen,setLogoModalOpen]=useState(false)
+  const [rateModalOpen,setRateModalOpen]=useState(false)
   const [adminOpen,setAdminOpen]=useState(false)
   const [authInfo,setAuthInfo]=useState(null)
   const [todaySummary,setTodaySummary]=useState(null)
   const [pwaPrompt,setPwaPrompt]=useState(null)
+  const [isStandalonePwa,setIsStandalonePwa]=useState(()=>typeof window!=='undefined' && Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches))
+  const syncChannelRef=useRef(null)
+  const tabIdRef=useRef(()=>crypto.randomUUID())
   const [renaming,setRenaming]=useState(false)
   const [renameDraft,setRenameDraft]=useState('')
   const [interrupted,setInterrupted]=useState(0)
@@ -65,7 +69,7 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem('image-studio-theme', theme) } catch {}
-    const accentVars = deriveBrandAccentCssVars(brandLogo?.accentColor || '#2563EB', theme)
+    const accentVars = deriveBrandAccentCssVars(brandLogo?.accentColor || '#4B7BF5', theme)
     for (const [k, v] of Object.entries(accentVars)) {
       document.documentElement.style.setProperty(k, v)
     }
@@ -74,7 +78,9 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     const activeBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
     document.title = name ? `${name} · ${activeBrandName}` : activeBrandName
-    const iconHref = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#2563EB')
+    const iconHref = (theme === 'light' ? brandLogo?.lightSvgDataUrl : brandLogo?.darkSvgDataUrl)
+      || brandLogo?.svgDataUrl
+      || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme)
     let link = document.querySelector("link[rel='icon']")
     if (!link) {
       link = document.createElement('link')
@@ -82,12 +88,17 @@ export default function ProjectWorkspace() {
       document.head.appendChild(link)
     }
     link.href = iconHref
-  }, [brandLogo?.accentColor, brandLogo?.brandName, brandLogo?.svgDataUrl, name])
+  }, [brandLogo?.accentColor, brandLogo?.brandName, brandLogo?.darkSvgDataUrl, brandLogo?.lightSvgDataUrl, brandLogo?.svgDataUrl, name, theme])
 
   useEffect(() => {
     const onBeforeInstall = (e) => { e.preventDefault(); setPwaPrompt(e) }
+    const onAppInstalled = () => { setPwaPrompt(null); setIsStandalonePwa(true) }
     window.addEventListener('beforeinstallprompt', onBeforeInstall)
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+    window.addEventListener('appinstalled', onAppInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      window.removeEventListener('appinstalled', onAppInstalled)
+    }
   }, [])
 
   const refreshTodaySummary = useCallback(() => {
@@ -156,6 +167,13 @@ export default function ProjectWorkspace() {
       setStatus(latest.current.sequence === sequence ? '已保存到本机' : '有更改，等待保存')
       setError('')
       setProjects((items) => [result, ...items.filter((item) => item.id !== id)])
+      try {
+        syncChannelRef.current?.postMessage({
+          tabId: typeof tabIdRef.current === 'function' ? (tabIdRef.current = tabIdRef.current()) : tabIdRef.current,
+          projectId: id,
+          revision: result.revision,
+        })
+      } catch {}
     }).catch((cause) => {
       setError(`项目未保存：${cause.message}`)
       setStatus('保存失败')
@@ -399,8 +417,65 @@ export default function ProjectWorkspace() {
     setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null } : curr))
   }
 
+  // Cross-tab BroadcastChannel sync: idle tabs silently adopt fresh revisions so they never hit stale revision errors!
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const myId = typeof tabIdRef.current === 'function' ? (tabIdRef.current = tabIdRef.current()) : tabIdRef.current
+    const ch = new BroadcastChannel('image-studio-project-sync')
+    syncChannelRef.current = ch
+    ch.onmessage = async (ev) => {
+      const msg = ev.data
+      if (!msg || msg.tabId === myId || !msg.projectId) return
+      if (busyRef.current || operationLock.current) return
+      const cur = latest.current
+      if (!cur || cur.id !== msg.projectId || msg.revision <= cur.revision) return
+      // Only auto-reload silently when this tab has no unsaved local changes
+      const hasUnsaved = cur.sequence > 0 && cur.savedSequence !== cur.sequence
+      if (!hasUnsaved) {
+        try {
+          const fresh = await activeStore().load(msg.projectId)
+          if (!fresh.deletedAt && latest.current?.id === msg.projectId) {
+            apply(fresh, false)
+          }
+        } catch {}
+      }
+    }
+    return () => {
+      syncChannelRef.current = null
+      ch.close()
+    }
+  }, [activeStore, apply])
+
+  async function reloadLatestFromDisk() {
+    if (!latest.current?.id || busyRef.current) return
+    setSwitching(true)
+    try {
+      const fresh = await activeStore().load(latest.current.id)
+      apply(fresh, false)
+      setError('')
+    } catch (cause) {
+      setError(`读取最新版本失败：${cause.message}`)
+    } finally {
+      setSwitching(false)
+    }
+  }
+
+  async function forceOverwriteCurrentSave() {
+    if (!latest.current?.id || busyRef.current || isViewerOnly) return
+    try {
+      const fresh = await activeStore().load(latest.current.id)
+      latest.current.revision = fresh.revision
+      latest.current.sequence += 1
+      await save()
+    } catch (cause) {
+      setError(`覆盖保存未成功：${cause.message}`)
+    }
+  }
+
   const effectiveBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
-  const effectiveLogoUrl = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#2563EB')
+  const effectiveLogoUrl = (theme === 'light' ? (brandLogo?.lightSvgDataUrl || brandLogo?.svgDataUrl) : (brandLogo?.darkSvgDataUrl || brandLogo?.svgDataUrl))
+    || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme)
+  const isRevisionConflict = /已被更新/.test(error)
 
   if (authInfo?.studioMode === 'web' && !authInfo.authenticated && !accessPrompt) {
     return (
@@ -451,12 +526,13 @@ export default function ProjectWorkspace() {
         {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
 
         <div className="appbar-right">
+          <TodayStatusBadge summary={todaySummary} onOpenRateCard={() => setRateModalOpen(true)} />
           <div className="appbar-portal-slot" ref={setHeaderTarget}/>
           <button
             type="button"
             className="appbar-icon-btn"
             aria-label={theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}
-            title={theme === 'dark' ? '切换到瑞士中性灰白主题' : '切换到曜石暗房主题'}
+            title={theme === 'dark' ? '切换到瑞士中性灰白主题' : '切换到石墨暗房主题'}
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           >
             {theme === 'dark' ? (
@@ -468,10 +544,17 @@ export default function ProjectWorkspace() {
 
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
             {close=><>
-              <span className="popover-heading">品牌与系统治理</span>
+              <span className="popover-heading">品牌、单价与系统治理</span>
               {isOwnerRole && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
-              {pwaPrompt && <button onClick={()=>{close();pwaPrompt.prompt();setPwaPrompt(null)}}>安装到桌面 / 主屏幕</button>}
-              <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
+              <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
+              {pwaPrompt ? (
+                <button onClick={()=>{close();pwaPrompt.prompt();setPwaPrompt(null)}}>
+                  安装轻桌面窗口 (PWA)
+                </button>
+              ) : isStandalonePwa ? (
+                <button disabled>✓ 已在轻桌面窗口运行</button>
+              ) : null}
+              <button onClick={()=>{close();setVersionOpen(true)}}>版本与原生安装包编译</button>
               {isOwnerRole && <button onClick={()=>{close();setAdminOpen(true)}}>系统治理与对账台</button>}
               {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.username} · {authInfo?.user?.role}）</button></>}
             </>}
@@ -479,8 +562,31 @@ export default function ProjectWorkspace() {
         </div>
       </header>
 
-      <TodayStatusStrip summary={todaySummary} interruptedCount={0} />
-      {error && <div className="project-error-banner" role="alert"><span>{error}</span><button onClick={()=>save().catch(()=>{})} disabled={!project || switching}>重试保存</button></div>}
+      {error && (
+        <div className="project-error-banner" role="alert">
+          <span>
+            {isRevisionConflict
+              ? '检测到该项目在另一窗口/标签页有新保存记录，请选择如何同步：'
+              : error}
+          </span>
+          <div className="workflow-toolbar">
+            {isRevisionConflict ? (
+              <>
+                <button type="button" onClick={reloadLatestFromDisk} disabled={switching}>
+                  加载最新已存版
+                </button>
+                <button type="button" className="primary-btn" onClick={forceOverwriteCurrentSave} disabled={!project || switching}>
+                  以当前画面覆盖保存
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={()=>save().catch(()=>{})} disabled={!project || switching}>
+                重试保存
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {interrupted>0 && recoveryDetails && <div className="project-recovery-details"><strong>上次任务未收到完整结果</strong><p>成功结果已保留，不会自动重新发起请求。请在主体清单或队列查看中断项，确认后手动继续。云端可能仍已处理或计费。</p><button onClick={()=>setRecoveryDetails(false)}>收起说明</button></div>}
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
@@ -489,6 +595,7 @@ export default function ProjectWorkspace() {
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
       {logoModalOpen && <BrandLogoModal currentLogo={brandLogo} onApplyLogo={applyCustomLogo} onClose={()=>setLogoModalOpen(false)}/>}
+      {rateModalOpen && <RateCardModal onClose={()=>setRateModalOpen(false)} onSaved={()=>refreshTodaySummary()}/>}
       {adminOpen && isOwnerRole && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 

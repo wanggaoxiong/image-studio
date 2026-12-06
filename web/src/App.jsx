@@ -45,7 +45,9 @@ const workflowOptions = [
     label: '抠图去背景',
     mode: 'edit',
     defaultPrompt:
-      '精准保留画面主体的真实外形、材质、文字、标识、结构、数量、颜色与比例，去除原始背景和无关杂物，输出边缘自然完整的透明背景图。主体完整露出，不裁切顶部、底部、侧边或关键细节，四周保留适度留白。',
+      '精准分离主体并输出干净的透明背景 PNG，完整保留发丝、半透明材质与商品标识细节，四周保留适度安全留白。',
+    systemGuardrail:
+      '【底层保真红线】：严禁改变原始主体的材质、几何结构、文字、Logo、人物朝向、数量、颜色与比例；完整呈现主体轮廓，禁止擅自裁切或放大成局部特写。',
     prompt:
       '请精准保留主体轮廓与真实信息，去除原始背景与杂物，输出干净的透明背景抠图。不得改变主体材质、结构、文字、标识、人物方向、排版、数量、颜色和比例。必须完整显示主体及其关键组成，不允许局部放大、裁切或改成特写镜头。',
     background: 'transparent',
@@ -56,7 +58,9 @@ const workflowOptions = [
     label: '抠图并重设计',
     mode: 'edit',
     defaultPrompt:
-      '保留原始主体的真实形状、材质、文字、标识、结构、数量与颜色关系，移除原始背景，并根据目标行业与传播用途重新设计为高质量画面。主体突出、构图清晰、光影统一、信息层级明确。完整保留主体与关键组成，禁止无意裁切或改成局部特写。',
+      '保持原图主体外观与品牌文字不变，置于高质感商业展台并匹配柔和自然主辅光影与真实接触投影，预留清爽排版留白区。',
+    systemGuardrail:
+      '【底层保真红线】：严格锁定原图主体的真实外形、包装结构、文字标识、配件数量与标准色值；完整显示主体，禁止无意裁切或杜撰虚假标识。',
     prompt:
       '请保留原始主体的真实形状、材质、文字、标识、结构、数量和颜色关系，移除原始背景，并围绕目标行业与传播用途进行高质量重设计。要求主体突出、构图简洁、背景与光影风格统一、细节清晰。必须完整显示主体与关键组成，不允许无意裁切或放大到只剩局部。',
     background: 'opaque',
@@ -67,7 +71,9 @@ const workflowOptions = [
     label: '局部修复',
     mode: 'edit',
     defaultPrompt:
-      '只修掉我圈选或涂抹区域中的问题，未选区域尽量保持像素级稳定。不改变主体结构、标签、品牌文字、logo、材质、配件数量、颜色关系和整体构图。整张图的主体取景必须完整保留，禁止重新裁切、放大或缩放主体，也不要把已删除内容重新补回。',
+      '自然清理标注选区内的瑕疵或杂物，顺延周围真实材质纹理与光影柔和过渡。',
+    systemGuardrail:
+      '【底层保真红线】：未选区域必须保持像素级稳定，严禁改变主体结构、品牌文字、Logo、色彩关系与整图取景构图。',
     prompt:
       '请仅修改我涂抹的区域，去除瑕疵、杂物或局部错误。未涂抹区域必须尽量保持像素级稳定，不允许改变主体结构、品牌细节、品牌文字、logo、标签位置、材质、光影、配件数量、背景透视和整体构图。必须保持整张图的完整主体取景，不允许裁切、放大、缩放，也不要把前一步已经删除或替换掉的内容重新补回。',
     background: 'auto',
@@ -78,9 +84,9 @@ const workflowOptions = [
     label: '文生图',
     mode: 'generate',
     defaultPrompt:
-      '生成一张符合目标行业与使用场景的高质量图片，主体明确、构图完整、风格统一、信息层级清晰，画面自然且具有可用性。',
+      '现代极简磨砂陶瓷香薰器皿与天然亚麻布陈设于温润洞石台面，午后柔和侧逆窗光，85mm 浅景深商业静物摄影，右侧预留干净负空间。',
     prompt:
-      '请生成一张构图完整、风格统一、适合展示的高质量图片。',
+      '现代极简磨砂陶瓷香薰器皿与天然亚麻布陈设于温润洞石台面，午后柔和侧逆窗光，85mm 浅景深商业静物摄影，右侧预留干净负空间。',
     background: 'opaque',
     maskHint: '适合从提示词生成行业配图、概念视觉、宣传素材或多版创意方案。',
   },
@@ -817,7 +823,11 @@ function composePrompt(workflow, userPrompt, promptMode = 'standard', model, sce
   if (promptMode === 'refine') {
     return trimmedPrompt || meta.prompt
   }
-  return trimmedPrompt || getWorkflowDefaultPrompt(workflow, model, scene)
+  const baseText = trimmedPrompt || getWorkflowDefaultPrompt(workflow, model, scene)
+  if (meta.systemGuardrail && !baseText.includes('底层保真红线')) {
+    return `${baseText}\n${meta.systemGuardrail}`
+  }
+  return baseText
 }
 
 function createEmptyFeedbackState() {
@@ -4081,25 +4091,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           )
 
       const chosenFusion = maskEntry.fusionMode || (targetSource.isAiGenerated ? 'model-full' : 'pixel-lock')
-      const pinX = pinsForTarget[0]?.x ?? 0.14
-      const pinY = pinsForTarget[0]?.y ?? 0.22
-      const initialLayers = options.eraseTextToLayer
-        ? [
-            ...(activeHistory?.id ? (layersMap[activeHistory.id] || []) : []),
-            {
-              id: `lyr_erased_${Date.now().toString(36)}`,
-              type: 'heading',
-              text: '双击输入替换后的清晰文案',
-              x: Math.max(0.04, Math.min(0.84, pinX - 0.08)),
-              y: Math.max(0.05, Math.min(0.88, pinY)),
-              fontSize: 40,
-              fontWeight: 700,
-              color: '#18181B',
-              bgColor: '',
-              visible: true,
-            },
-          ]
-        : (activeHistory?.id && layersMap[activeHistory.id] ? [...layersMap[activeHistory.id]] : undefined)
+      const initialLayers = activeHistory?.id && layersMap[activeHistory.id] ? [...layersMap[activeHistory.id]] : undefined
 
       const extraRefs = referenceItems.map((ref) => ({ url: ref.preview, name: ref.name, type: ref.type }))
 
@@ -4139,8 +4131,8 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
       const failed = Object.values(refinement).find((item) => item.status === 'failed')
       if (failed) throw new Error(failed.error)
       setRefineInstruction('')
-      setGlobalStatus(options.eraseTextToLayer ? '已擦除原字并生成可编辑矢量文字层' : '精修已完成')
-      setCompletionNotice(options.eraseTextToLayer ? '旧字已擦除还原底纹，双击画布新文字即可零成本修改。' : '精修完成，已记入版本演进链（原素材区保持纯净）。')
+      setGlobalStatus(options.eraseTextToLayer ? '已无痕消除选区内容' : '精修已完成')
+      setCompletionNotice(options.eraseTextToLayer ? '已无痕消除选区文字/杂物并还原底纹；如需压上新文案，点击画面左上「+ 叠加文字」即可自由选字体排版。' : '精修完成，已记入版本演进链（原素材区保持纯净）。')
       setActiveWorkspaceTab('compare')
     } catch (error) {
       setRequestError(error.message || '精修失败')
@@ -4547,7 +4539,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           {workflowDialog==='inspect' && <InspectionViewer before={compareBeforeUrl} after={resultSource(activeBatchResult)} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
-          {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
@@ -5224,83 +5216,85 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
               </span>
             </div>
 
-            <div className="settings-template-bar">
-              <button
-                className="secondary-btn slim"
-                disabled={configBusy}
-                onClick={() => handleExportProfiles('current')}
-                type="button"
-              >
-                导出当前模板
-              </button>
-              <button
-                className="secondary-btn slim"
-                disabled={configBusy}
-                onClick={() => configImportRef.current?.click()}
-                type="button"
-              >
-                导入模板
-              </button>
-              <input
-                accept="application/json,.json"
-                className="uploader-native-input sr-only-input"
-                id={configImportInputId}
-                onChange={handleImportProfiles}
-                ref={configImportRef}
-                type="file"
-              />
-            </div>
+            <div className="settings-footer-bar">
+              <div className="settings-footer-left">
+                <button
+                  className="secondary-btn slim"
+                  disabled={configBusy || probeBusy}
+                  onClick={handleConfigTest}
+                  type="button"
+                >
+                  {probeBusy ? '探测中…' : '测试连接'}
+                </button>
+                <button
+                  className="secondary-btn slim"
+                  disabled={configBusy}
+                  onClick={() => handleExportProfiles('current')}
+                  type="button"
+                >
+                  导出当前模板
+                </button>
+                <button
+                  className="secondary-btn slim"
+                  disabled={configBusy}
+                  onClick={() => configImportRef.current?.click()}
+                  type="button"
+                >
+                  导入模板
+                </button>
+                <input
+                  accept="application/json,.json"
+                  className="uploader-native-input sr-only-input"
+                  id={configImportInputId}
+                  onChange={handleImportProfiles}
+                  ref={configImportRef}
+                  type="file"
+                />
+                <button
+                  className="toolbar-link danger"
+                  disabled={
+                    configBusy ||
+                    !settingsProfileId ||
+                    settingsProfileId === 'env-default' ||
+                    (serviceMeta?.profiles?.length || 0) <= 1
+                  }
+                  onClick={handleProfileDelete}
+                  type="button"
+                >
+                  删除环境
+                </button>
+              </div>
 
-            {configNotice ? <div className="info-box">{configNotice}</div> : null}
+              {configNotice ? <div className="info-box" style={{ width: '100%', margin: '4px 0' }}>{configNotice}</div> : null}
 
-            <div className="toolbar-actions settings-actions">
-              <button className="secondary-btn" disabled={configBusy || probeBusy} onClick={() => setSettingsOpen(false)} type="button">
-                取消
-              </button>
-              <button
-                className="secondary-btn"
-                disabled={configBusy || probeBusy}
-                onClick={handleConfigTest}
-                type="button"
-              >
-                {probeBusy ? '探测中...' : '测试连接'}
-              </button>
-              <button
-                className="secondary-btn"
-                disabled={
-                  configBusy ||
-                  !settingsProfileId ||
-                  settingsProfileId === 'env-default' ||
-                  (serviceMeta?.profiles?.length || 0) <= 1
-                }
-                onClick={handleProfileDelete}
-                type="button"
-              >
-                删除环境
-              </button>
-              <button
-                className="secondary-btn"
-                disabled={
-                  configBusy ||
-                  !settingsProfileId ||
-                  settingsProfileId === serviceMeta?.activeProfileId
-                }
-                onClick={handleProfileActivate}
-                type="button"
-              >
-                使用所选环境
-              </button>
-              <button
-                className="secondary-btn"
-                disabled={configBusy}
-                onClick={() => handleConfigSave({ saveAsNew: true })}
-                type="button"
-              >
-                另存为新环境
-              </button>
-              <button className="primary-btn" disabled={configBusy} onClick={() => handleConfigSave()} type="button">
-                {configBusy ? '保存中...' : '保存并设为当前'}
-              </button>
+              <div className="settings-footer-right">
+                <button className="secondary-btn slim" disabled={configBusy || probeBusy} onClick={() => setSettingsOpen(false)} type="button">
+                  取消
+                </button>
+                <button
+                  className="secondary-btn slim"
+                  disabled={
+                    configBusy ||
+                    !settingsProfileId ||
+                    settingsProfileId === serviceMeta?.activeProfileId
+                  }
+                  onClick={handleProfileActivate}
+                  type="button"
+                >
+                  使用所选环境
+                </button>
+                <button
+                  className="secondary-btn slim"
+                  disabled={configBusy}
+                  onClick={() => handleConfigSave({ saveAsNew: true })}
+                  type="button"
+                >
+                  另存为新环境
+                </button>
+                <button className="primary-btn slim" disabled={configBusy} onClick={() => handleConfigSave()} type="button">
+                  {configBusy ? '保存中…' : '保存并设为当前'}
+                </button>
+              </div>
             </div>
           </section>
         </div>

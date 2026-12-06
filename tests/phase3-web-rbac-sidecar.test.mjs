@@ -319,6 +319,32 @@ test('Phase 3 Web RBAC, Idempotent Usage Ledger, BYOK, Freeze/Delete Guards, WeC
   const revokedShareRes = await fetch(`${origin}/s/${shareCreate.json.token}`)
   assert.equal(revokedShareRes.status, 404)
 
+  // 7.5 Customizable Model Rate Card + Schedulable Model Matrix Compare Arena on Single Gateway
+  const saveRates = await callApi('/api/finops/rates', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { rateOverrides: { 'gpt-image-2.5-flare': 18_000, 'gpt-image-2.6': 40_000 } },
+  })
+  assert.equal(saveRates.status, 200)
+  assert.equal(saveRates.json.effectiveRates['gpt-image-2.5-flare'], 18_000)
+
+  const arenaCompare = await callApi('/api/images/compare', {
+    method: 'POST',
+    cookie: creatorCookie,
+    body: {
+      targets: [
+        { id: 'gw_flare', model: 'gpt-image-2.5-flare', label: 'Flare' },
+        { id: 'gw_26', model: 'gpt-image-2.6', label: 'GPT-2.6' },
+      ],
+      prompt: 'Minimal ceramic mug on travertine stone',
+      size: '1024x1024',
+      quality: 'auto',
+    },
+  })
+  assert.equal(arenaCompare.status, 200)
+  assert.equal(arenaCompare.json.results.length, 2)
+  assert.ok(arenaCompare.json.results.every((r) => r.status === 'succeeded'))
+
   // 8. Instant Session Freeze Penetration
   const freezeRes = await callApi('/api/admin/users/update', {
     method: 'POST',

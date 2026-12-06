@@ -23,7 +23,7 @@ const sharedDir = existsSync(path.join(__dirname, 'shared/model-capabilities.mjs
 
 const { getModelCapabilities, canonicalModel, validateImageOptions } = await import(new URL('model-capabilities.mjs', sharedDir).href)
 const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraParams } = await import(new URL('provider-registry.mjs', sharedDir).href)
-const { estimateTaskCost, reconcileUsageCost, singleImageEstimateMicros } = await import(new URL('finops-estimator.mjs', sharedDir).href)
+const { MODEL_BASE_PRICE_MICROS, estimateTaskCost, reconcileUsageCost, singleImageEstimateMicros } = await import(new URL('finops-estimator.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
 const { compileLayeredSceneSpec } = await import(new URL('layered-canvas.mjs', sharedDir).href)
 
@@ -823,6 +823,7 @@ async function executeTrackedGeneration({ mode, effectiveConfig, payload, billin
   }
 
   const runPromise = (async () => {
+    const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
     const customDef = (effectiveConfig.customModels || []).find((m) => m.id === effectiveConfig.model)
     const customPricingMicros = customDef?.basePriceMicros ?? null
     const imageCount = normalizeImageCount(payload.n)
@@ -836,6 +837,7 @@ async function executeTrackedGeneration({ mode, effectiveConfig, payload, billin
       size: resolvedSize,
       quality: resolvedQuality,
       customPricingMicros,
+      rateOverrides,
     }) * imageCount
 
     const ledger = studioDb.reserveLedger({
@@ -875,6 +877,7 @@ async function executeTrackedGeneration({ mode, effectiveConfig, payload, billin
         count: result.images?.length || imageCount,
         upstreamUsage: result.usage,
         customPricingMicros,
+        rateOverrides,
       })
 
       studioDb.settleLedger(ledger.id, {
@@ -1310,19 +1313,55 @@ async function handleRequest(request, response) {
       return
     }
 
-    // 12. FinOps Pre-Flight Estimate & Auto-Hiding Today Summary
+    // 12. FinOps Pre-Flight Estimate, Customizable Model Rate Card & Today Summary
     if (request.method === 'GET' && requestPathname === '/api/finops/today') {
       const uid = studioMode === 'web' ? webAuth?.user?.id : null
-      sendJson(response, 200, studioDb.getTodaySummary(uid))
+      const summary = studioDb.getTodaySummary(uid)
+      const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
+      sendJson(response, 200, { ...summary, rateOverrides })
       return
+    }
+
+    if (requestPathname === '/api/finops/rates') {
+      if (request.method === 'GET') {
+        const settings = studioDb.getSystemSettings()
+        const customModels = getCustomModels()
+        const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
+        const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
+        const rateOverrides = settings.rateOverrides || {}
+        sendJson(response, 200, {
+          defaultRates,
+          rateOverrides,
+          effectiveRates: { ...defaultRates, ...rateOverrides },
+          canEdit: studioMode !== 'web' || ['owner', 'admin'].includes(webAuth?.user?.role),
+        })
+        return
+      }
+      if (request.method === 'POST') {
+        if (studioMode === 'web') authRbac.assertPermission(webAuth, 'users:manage')
+        const body = await parseJsonBody(request)
+        const updated = studioDb.updateSystemSettings({ rateOverrides: body.rateOverrides || {} })
+        const customModels = getCustomModels()
+        const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
+        const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
+        sendJson(response, 200, {
+          ok: true,
+          defaultRates,
+          rateOverrides: updated.rateOverrides,
+          effectiveRates: { ...defaultRates, ...updated.rateOverrides },
+        })
+        return
+      }
     }
 
     if (request.method === 'POST' && requestPathname === '/api/finops/estimate') {
       const body = await parseJsonBody(request)
       const uid = studioMode === 'web' ? webAuth?.user?.id : null
       const today = studioDb.getTodaySummary(uid)
+      const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
       const estimate = estimateTaskCost({
         requests: Array.isArray(body.requests) ? body.requests : [],
+        rateOverrides,
         singlePeakWarnMicros: today.singlePeakWarnMicros,
         dailySpentMicros: today.todayMicros,
         dailyBudgetMicros: today.dailyBudgetMicros,
@@ -1523,29 +1562,58 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/compare') {
       if (studioMode === 'web') authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
-      const profileIds = Array.isArray(body.profileIds) ? [...new Set(body.profileIds.map(String))] : []
-      if (profileIds.length < 2 || profileIds.length > 4) {
-        throw Object.assign(new Error('多模型并行对比请选择 2 至 4 个模型环境。'), { status: 400 })
-      }
       const runtimeConfig = await getRuntimeConfig()
       const allCandidates = runtimeConfig.storedProfilesRaw.length
         ? runtimeConfig.storedProfilesRaw
         : [getEnvProfile()]
+      const activeGateway = allCandidates.find((p) => p.id === runtimeConfig.activeProfileId) || allCandidates[0]
 
-      const selectedProfiles = profileIds.map((pid) => {
-        const found = allCandidates.find((p) => p.id === pid)
-        if (!found) throw Object.assign(new Error(`未找到对比环境 (${pid})。`), { status: 400 })
-        return found
-      })
+      let resolvedTargets = []
+      if (Array.isArray(body.targets) && body.targets.length > 0) {
+        if (body.targets.length < 2 || body.targets.length > 4) {
+          throw Object.assign(new Error('多模型并行对比请选择 2 至 4 个画图模型。'), { status: 400 })
+        }
+        resolvedTargets = body.targets.map((t, idx) => {
+          const baseProf = t.profileId ? (allCandidates.find((p) => p.id === t.profileId) || activeGateway) : activeGateway
+          if (!baseProf || !baseProf.baseUrl || !baseProf.apiKey) {
+            throw Object.assign(new Error('请先在连接设置中配置有效的模型网关 Endpoint 与 API Key。'), { status: 400 })
+          }
+          const targetModel = String(t.model || baseProf.model || '').trim()
+          const capModel = t.capabilityModel || canonicalModel(targetModel, runtimeConfig.customModels) || baseProf.capabilityModel || targetModel
+          return {
+            slotId: String(t.id || `slot_${idx + 1}`),
+            id: baseProf.id || `slot_${idx + 1}`,
+            name: String(t.label || baseProf.name || targetModel),
+            provider: t.provider || baseProf.provider || 'azure-openai',
+            baseUrl: baseProf.baseUrl,
+            apiKey: baseProf.apiKey,
+            model: targetModel,
+            capabilityModel: capModel,
+            apiVersion: baseProf.apiVersion,
+            authHeader: baseProf.authHeader,
+            extraParams: baseProf.extraParams,
+          }
+        })
+      } else {
+        const profileIds = Array.isArray(body.profileIds) ? [...new Set(body.profileIds.map(String))] : []
+        if (profileIds.length < 2 || profileIds.length > 4) {
+          throw Object.assign(new Error('多模型并行对比请选择 2 至 4 个模型环境。'), { status: 400 })
+        }
+        resolvedTargets = profileIds.map((pid) => {
+          const found = allCandidates.find((p) => p.id === pid)
+          if (!found) throw Object.assign(new Error(`未找到对比环境 (${pid})。`), { status: 400 })
+          return { ...found, slotId: found.id }
+        })
+      }
 
       const isEditMode = Boolean(body.image?.dataUrl || (Array.isArray(body.images) && body.images.length))
       const userId = webAuth?.user?.id || 'local'
       const userQuotaMicros = studioMode === 'web' ? (webAuth?.user?.monthlyQuotaMicros || 0) : 0
       const billingSource = studioMode === 'web' ? 'platform' : 'local'
 
-      studioDb.recordBusinessEvent({ traceId, actorId: userId, eventName: 'compare_arena_run', meta: { count: selectedProfiles.length } })
+      studioDb.recordBusinessEvent({ traceId, actorId: userId, eventName: 'compare_arena_run', meta: { count: resolvedTargets.length } })
 
-      const settled = await Promise.all(selectedProfiles.map(async (prof) => {
+      const settled = await Promise.all(resolvedTargets.map(async (prof) => {
         const startMs = Date.now()
         const capModel = prof.capabilityModel || canonicalModel(prof.model, runtimeConfig.customModels)
         const caps = getModelCapabilities(capModel || prof.model, runtimeConfig.customModels)
@@ -1575,7 +1643,7 @@ async function handleRequest(request, response) {
               size: chosenSize,
               quality: chosenQuality,
               background: chosenBg,
-              idempotencyKey: `${traceId}_${prof.id}`,
+              idempotencyKey: `${traceId}_${prof.slotId}`,
             },
             billingSource,
             userId,
@@ -1583,6 +1651,7 @@ async function handleRequest(request, response) {
             traceId,
           })
           return {
+            slotId: prof.slotId,
             profileId: prof.id,
             profileName: prof.name,
             provider: prof.provider || 'azure-openai',
@@ -1596,6 +1665,7 @@ async function handleRequest(request, response) {
           }
         } catch (err) {
           return {
+            slotId: prof.slotId,
             profileId: prof.id,
             profileName: prof.name,
             provider: prof.provider || 'azure-openai',

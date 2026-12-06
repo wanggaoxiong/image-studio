@@ -42,8 +42,10 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
   const [geometry, setGeometry] = useState(currentLogo?.geometry || 'aperture')
   const [showMonogram, setShowMonogram] = useState(Boolean(currentLogo?.showMonogram))
   const [customUploadedUrl, setCustomUploadedUrl] = useState(currentLogo?.customUploadedUrl || '')
+  const [customLightUploadedUrl, setCustomLightUploadedUrl] = useState(currentLogo?.customLightUploadedUrl || '')
   const [customSvgRaw, setCustomSvgRaw] = useState(currentLogo?.customSvgRaw || '')
   const [exporting, setExporting] = useState(false)
+  const [applyPhase, setApplyPhase] = useState('idle') // 'idle' | 'applying' | 'applied'
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
 
@@ -60,7 +62,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     [brandName, palette, showMonogram],
   )
 
-  const parametricSvg = useMemo(
+  const darkParametricSvg = useMemo(
     () => renderBrandLogoSvg({
       brandName,
       geometry,
@@ -73,9 +75,27 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     [brandName, geometry, palette, showMonogram],
   )
 
-  const parametricDataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(parametricSvg)}`
-  const activeLogoUrl = sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : parametricDataUrl
-  const activeSvgForExport = sourceMode === 'upload' && customSvgRaw ? customSvgRaw : parametricSvg
+  const lightParametricSvg = useMemo(
+    () => renderBrandLogoSvg({
+      brandName,
+      geometry,
+      bg: palette.lightBg || '#EEF3FF',
+      primary: palette.primary,
+      accent: palette.accent,
+      fg: palette.lightFg || '#1E293B',
+      showMonogram,
+    }),
+    [brandName, geometry, palette, showMonogram],
+  )
+
+  const darkParametricUrl = `data:image/svg+xml;utf8,${encodeURIComponent(darkParametricSvg)}`
+  const lightParametricUrl = `data:image/svg+xml;utf8,${encodeURIComponent(lightParametricSvg)}`
+  const activeDarkLogoUrl = sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : darkParametricUrl
+  const activeLightLogoUrl = sourceMode === 'upload' && (customLightUploadedUrl || customUploadedUrl)
+    ? (customLightUploadedUrl || customUploadedUrl)
+    : lightParametricUrl
+  const activeLogoUrl = activeDarkLogoUrl
+  const activeSvgForExport = sourceMode === 'upload' && customSvgRaw ? customSvgRaw : darkParametricSvg
 
   async function handleFileUpload(event) {
     const file = event.target.files?.[0]
@@ -152,6 +172,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     setGeometry('aperture')
     setShowMonogram(false)
     setCustomUploadedUrl('')
+    setCustomLightUploadedUrl('')
     setCustomSvgRaw('')
     setSourceMode('parametric')
     onApplyLogo?.({
@@ -160,9 +181,35 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
       accentColor: defaultAccent,
       geometry: 'aperture',
       showMonogram: false,
-      svgDataUrl: getDefaultBrandLogoUrl(defaultAccent),
+      svgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'dark'),
+      darkSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'dark'),
+      lightSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'light'),
     })
-    setStatus('✓ 已恢复官方默认品牌与主题色')
+    setStatus('✓ 已恢复官方默认双色自适应品牌与雾霭蓝主题')
+  }
+
+  function handleApplyBrand() {
+    if (applyPhase === 'applying') return
+    setApplyPhase('applying')
+    setError('')
+    setTimeout(() => {
+      onApplyLogo?.({
+        brandName: brandName.trim() || 'Image Studio',
+        paletteId,
+        accentColor,
+        geometry,
+        showMonogram,
+        customUploadedUrl: sourceMode === 'upload' ? customUploadedUrl : '',
+        customLightUploadedUrl: sourceMode === 'upload' ? customLightUploadedUrl : '',
+        customSvgRaw: sourceMode === 'upload' ? customSvgRaw : '',
+        svgDataUrl: activeDarkLogoUrl,
+        darkSvgDataUrl: activeDarkLogoUrl,
+        lightSvgDataUrl: activeLightLogoUrl,
+      })
+      setApplyPhase('applied')
+      setStatus('✓ 已同步全站（浅色/深色双版顶栏标志、主色、网页标签与分享页均已生效）')
+      setTimeout(() => setApplyPhase('idle'), 2200)
+    }, 240)
   }
 
   return (
@@ -170,20 +217,29 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
       <section className="workflow-dialog logo-studio-dialog">
         <header className="td-modal-header">
           <div>
-            <h2>品牌标识与全站换肤（White-Label）</h2>
-            <p>支持上传企业自有 SVG/PNG 标志或零成本生成几何矢量母版，一键同步顶栏、浏览器标签、登录门户与分享海报。</p>
+            <h2>品牌标识与深浅双模换肤（White-Label）</h2>
+            <p>自动生成「浅色底 / 深色底」双版本标志随日夜主题无缝切换，支持上传企业自有 SVG/PNG 并同步全站触点。</p>
           </div>
           <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
         </header>
 
         <div className="logo-studio-body">
           <aside className="logo-preview-pane">
-            <div className="logo-hero-card">
-              <img src={activeLogoUrl} alt={brandName || 'Image Studio'} className="logo-hero-img" />
-              <div className="logo-appbar-mock" aria-label="顶栏实景预览">
-                <img src={activeLogoUrl} alt="" />
-                <strong>{brandName.trim() || 'Image Studio'}</strong>
-                <span>未命名项目 ⌄</span>
+            <div className="logo-dual-preview">
+              <div className="logo-theme-card light-mock" aria-label="浅色模式实景预览">
+                <span className="mock-tag">浅色主题顶栏</span>
+                <div className="logo-appbar-mock light">
+                  <img src={activeLightLogoUrl} alt="" />
+                  <strong>{brandName.trim() || 'Image Studio'}</strong>
+                </div>
+              </div>
+
+              <div className="logo-theme-card dark-mock" aria-label="深色模式实景预览">
+                <span className="mock-tag">暗房主题顶栏</span>
+                <div className="logo-appbar-mock dark">
+                  <img src={activeDarkLogoUrl} alt="" />
+                  <strong>{brandName.trim() || 'Image Studio'}</strong>
+                </div>
               </div>
             </div>
 
@@ -331,22 +387,15 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
           </div>
           <button
             type="button"
-            className="primary-btn"
-            onClick={() => {
-              onApplyLogo?.({
-                brandName: brandName.trim() || 'Image Studio',
-                paletteId,
-                accentColor,
-                geometry,
-                showMonogram,
-                customUploadedUrl: sourceMode === 'upload' ? customUploadedUrl : '',
-                customSvgRaw: sourceMode === 'upload' ? customSvgRaw : '',
-                svgDataUrl: activeLogoUrl,
-              })
-              setStatus('✓ 全站品牌已更新（顶栏、浏览器标签、登录页与分享海报已同步）')
-            }}
+            disabled={applyPhase === 'applying'}
+            className={`primary-btn brand-apply-btn ${applyPhase === 'applied' ? 'btn-success-state' : ''}`}
+            onClick={handleApplyBrand}
           >
-            应用全站品牌
+            {applyPhase === 'applying'
+              ? '⟳ 正在同步全站…'
+              : applyPhase === 'applied'
+                ? '✓ 已同步应用全站'
+                : '应用全站品牌'}
           </button>
         </footer>
       </section>

@@ -39,11 +39,24 @@ export function resolutionTierBps(size) {
   return 10000
 }
 
-export function singleImageEstimateMicros({ model, capabilityModel, size = '1024x1024', quality = 'auto', customPricingMicros = null }) {
-  const key = String(capabilityModel || model || '').trim()
-  const base = Number.isFinite(customPricingMicros) && customPricingMicros >= 0
-    ? Math.round(customPricingMicros)
-    : (MODEL_BASE_PRICE_MICROS[key] ?? 35_000)
+export function resolveModelBasePriceMicros(modelKey, customPricingMicros = null, rateOverrides = null) {
+  const key = String(modelKey || '').trim()
+  if (rateOverrides && typeof rateOverrides === 'object' && Number.isFinite(Number(rateOverrides[key])) && Number(rateOverrides[key]) >= 0) {
+    return Math.round(Number(rateOverrides[key]))
+  }
+  if (Number.isFinite(customPricingMicros) && customPricingMicros >= 0) {
+    return Math.round(customPricingMicros)
+  }
+  return MODEL_BASE_PRICE_MICROS[key] ?? 35_000
+}
+
+export function singleImageEstimateMicros({ model, capabilityModel, size = '1024x1024', quality = 'auto', customPricingMicros = null, rateOverrides = null }) {
+  const mKey = String(model || '').trim()
+  const cKey = String(capabilityModel || model || '').trim()
+  const overrideHit = rateOverrides && typeof rateOverrides === 'object'
+    ? (rateOverrides[mKey] !== undefined ? mKey : cKey)
+    : cKey
+  const base = resolveModelBasePriceMicros(overrideHit, customPricingMicros, rateOverrides)
   const qBps = QUALITY_MULTIPLIER_BPS[String(quality || 'auto').trim()] ?? 10000
   const rBps = resolutionTierBps(size)
   return Math.round((base * qBps * rBps) / (10000 * 10000))
@@ -68,6 +81,7 @@ export function usdToMicros(usd) {
  */
 export function estimateTaskCost({
   requests = [],
+  rateOverrides = null,
   singlePeakWarnMicros = 300_000, // $0.30 single-request peak threshold
   dailySpentMicros = 0,
   dailyBudgetMicros = 0,
@@ -76,7 +90,7 @@ export function estimateTaskCost({
 } = {}) {
   const normalizedRequests = requests.map((req) => {
     const count = Math.max(1, Math.min(10, Number(req.count || req.n || 1)))
-    const unitMicros = singleImageEstimateMicros(req)
+    const unitMicros = singleImageEstimateMicros({ ...req, rateOverrides: req.rateOverrides || rateOverrides })
     const requestMicros = unitMicros * count
     return {
       model: req.model || req.capabilityModel || 'unknown',
@@ -133,6 +147,7 @@ export function reconcileUsageCost({
   count = 1,
   upstreamUsage = null,
   customPricingMicros = null,
+  rateOverrides = null,
 } = {}) {
   const safeCount = Math.max(1, Number(count) || 1)
   if (upstreamUsage && typeof upstreamUsage === 'object') {
@@ -166,7 +181,7 @@ export function reconcileUsageCost({
     }
   }
 
-  const unitMicros = singleImageEstimateMicros({ model, capabilityModel, size, quality, customPricingMicros })
+  const unitMicros = singleImageEstimateMicros({ model, capabilityModel, size, quality, customPricingMicros, rateOverrides })
   const settledMicros = unitMicros * safeCount
   return {
     settledMicros,
