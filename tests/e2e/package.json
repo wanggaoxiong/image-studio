@@ -1,5 +1,5 @@
 {
-  "name": "image-new-e2e",
+  "name": "image-studio-e2e",
   "private": true,
   "type": "module",
   "description": "Optional development-only UI verification dependencies; not shipped with the app",

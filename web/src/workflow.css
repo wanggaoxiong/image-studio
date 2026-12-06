@@ -88,3 +88,24 @@
 .prompt-editor-sheet>footer{flex:none;justify-content:space-between;color:var(--muted);font-size:11px}
 @media(max-height:850px){.task-panel .prompt-composer .prompt-field textarea{height:190px}}
 @media(max-width:600px){.template-sheet .template-selectors{grid-template-columns:1fr}.prompt-editor-sheet,.template-sheet{padding:16px}}
+.build-version-dialog{width:min(880px,100%);display:grid;gap:16px}
+.build-meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.build-meta-grid>div{border:1px solid var(--line);border-radius:12px;background:#fffdfa;padding:10px 12px;display:grid;gap:4px}
+.build-meta-grid span{font-size:11px;color:var(--muted)}
+.build-meta-grid strong{font-size:13px;overflow-wrap:anywhere}
+.build-release-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--line);border-radius:14px;background:#fff7ed;padding:14px}
+.build-release-bar>div:first-child{display:grid;gap:5px;min-width:240px;flex:1}
+.build-release-bar strong{font-size:13px}
+.build-release-bar small{font-size:11px;color:var(--muted);line-height:1.6}
+.build-release-bar code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;background:#f3e6d7;padding:1px 5px;border-radius:5px}
+.build-commands-section{display:grid;gap:10px}
+.build-commands-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.build-commands-head h3{margin:0 0 3px;font-size:15px}
+.build-commands-head small{font-size:11px;color:var(--muted)}
+.build-command-list{display:grid;gap:10px}
+.build-command-card{border:1px solid var(--line);border-radius:12px;background:#fffdfa;padding:12px;display:grid;gap:8px}
+.build-command-card-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.build-command-card-head strong{font-size:13px}
+.build-command-card pre{margin:0;padding:10px 12px;border-radius:9px;background:#f5ede3;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;user-select:all}
+.build-command-card small{font-size:11px;color:var(--muted);line-height:1.5}
+.build-copy-error{color:#a24728!important}

@@ -91,11 +91,13 @@ test(`${fixture.platform} close/reopen reuses one server and quit stops it`, asy
   assert.equal(windows.length, 1)
   assert.equal(windows[0].options.webPreferences.sandbox, true)
   assert.equal(paths.userData, fixture.platform === 'win32'
-    ? 'C:\\fake\\appData\\image-new-studio'
-    : '/fake/appData/image-new-studio')
+    ? 'C:\\fake\\appData\\image-studio'
+    : '/fake/appData/image-studio')
   assert.equal(spawned[0].invocation.args[0], platformPath.join(fixture.root, 'Resources', 'server.mjs'))
   assert.equal(spawned[0].invocation.options.env.CONFIG_PATH,
-    platformPath.join(paths.userData, 'image-new.config.json'))
+    platformPath.join(paths.userData, 'image-studio.config.json'))
+  assert.equal(spawned[0].invocation.options.env.BUILD_INFO_PATH,
+    platformPath.join(fixture.root, 'Resources', 'build-info.json'))
   assert.equal(spawned[0].invocation.options.env.STATIC_DIR,
     platformPath.join(fixture.root, 'Resources', 'web-dist'))
   windows[0].emit('closed')

@@ -4,6 +4,7 @@ import App from '../App.jsx'
 import ToolbarMenu from './workflow/ToolbarMenu.jsx'
 import WorkflowModal from './workflow/WorkflowModal.jsx'
 import ProjectManager from './workflow/ProjectManager.jsx'
+import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
 import { projectStore, libraryStore, embedProjectImages } from '../projectStore.js'
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
@@ -16,6 +17,7 @@ export default function ProjectWorkspace() {
   const [recoveryDetails,setRecoveryDetails]=useState(false)
   const [library,setLibrary]=useState(null)
   const [managerOpen,setManagerOpen]=useState(false)
+  const [versionOpen,setVersionOpen]=useState(false)
   const [ready,setReady]=useState(false)
   const operationLock=useRef(false)
   const suspendedProject=useRef(null)
@@ -192,12 +194,13 @@ export default function ProjectWorkspace() {
   return (
     <div className="project-workspace">
       <header className="project-bar studio-appbar" aria-label="项目管理">
-        <div className="compact-brand" aria-label="Image New Studio"><span aria-hidden="true">▧</span> Image New</div>
+        <div className="compact-brand" aria-label="Image Studio"><span aria-hidden="true">▧</span> Image Studio</div>
         <ToolbarMenu ariaLabel="项目菜单" align="left" className="project-switcher" disabled={!ready || switching} label={<><span className="project-current-name" title={name || '选择项目'}>{project?name || '未命名项目':'选择项目'}</span><span aria-hidden="true">⌄</span></>}>
           {close=><><span className="popover-heading">项目</span><label className="popover-field">切换项目<select aria-label="打开项目" value={project?.id || ''} disabled={!ready || busy || switching} onChange={event=>{close();switchProject(event.target.value)}}><option value="" disabled>打开项目…</option>{project && !projects.some(item=>item.id===project.id) && <option value={project.id}>{name || '未命名项目'}</option>}{projects.filter(item=>!item.deletedAt).map(item=><option key={item.id} value={item.id}>{item.name} · {item.assetCount || 0} 素材 / {item.resultCount || 0} 结果</option>)}</select></label>
           <button aria-label="保存项目" disabled={!project || switching} onClick={()=>{close();save().catch(()=>{})}}>保存项目 <kbd>⌘S</kbd></button>
           <button disabled={!project || switching} onClick={()=>{close();setRenameDraft(name);setRenaming(true)}}>重命名项目</button>
-          <div className="popover-divider"/><button disabled={!ready || busy || switching} onClick={()=>{close();switchProject('')}}>新建项目</button><button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button></>}
+          <div className="popover-divider"/><button disabled={!ready || busy || switching} onClick={()=>{close();switchProject('')}}>新建项目</button><button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
+          <div className="popover-divider"/><button onClick={()=>{close();setVersionOpen(true)}}>版本与构建</button></>}
         </ToolbarMenu>
         <span className={error?'project-save-error compact-save':'project-save-status compact-save'} role="status" title={error || status}>{error?'保存 / 项目操作异常':status==='已保存到本机'?'✓ 已保存':status==='有更改，等待保存'?'待保存':status}</span>
         {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
@@ -208,8 +211,9 @@ export default function ProjectWorkspace() {
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
         <App headerTarget={headerTarget} templates={library?.templates || []} onTemplateCommand={updateTemplates} projectName={name} key={project.id} initialWorkspace={project.workspace} onWorkspaceChange={changed} onCheckpoint={checkpoint} onBusyChange={onBusy} />
-      </div> : <div className="project-home"><h1>Image New Studio</h1><p>{ready?'选择一个项目继续，或创建新项目。我的模板可在所有项目中使用。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button onClick={()=>switchProject('')} disabled={switching}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
+      </div> : <div className="project-home"><h1>Image Studio</h1><p>{ready?'选择一个项目继续，或创建新项目。我的模板可在所有项目中使用。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button onClick={()=>switchProject('')} disabled={switching}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button><button onClick={()=>setVersionOpen(true)}>版本与构建</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
+      {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
 
     </div>
   )

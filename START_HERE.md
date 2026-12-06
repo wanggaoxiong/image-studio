@@ -1,6 +1,8 @@
-# Image New Studio — 最小可编译源码包
+# Image Studio — 最小可编译源码包
 
-这不是已安装应用，也不是离线依赖包。请**先完整解压**，进入里面唯一的 `Image-New` 文件夹，再执行命令，不要在 ZIP 中直接运行。
+这不是已安装应用，也不是离线依赖包。请**先完整解压**，进入里面唯一的 `Image-Studio` 文件夹，再执行命令，不要在 ZIP 中直接运行。
+
+也可以直接从 GitHub 克隆最新源码：`git clone https://github.com/wanggaoxiong/image-studio.git`；预编译四平台安装包与最小源码包均发布在 https://github.com/wanggaoxiong/image-studio/releases 。
 
 ## 四种目标，一条命令完成环境准备、测试与打包
 
@@ -86,6 +88,6 @@ Windows 日志示例（避免把命令名和参数连写）：
 $LASTEXITCODE
 ```
 
-检查过慢可在当前会话设置 `IMAGE_NEW_CHECK_TIMEOUT_MS=300000`（PowerShell 用 `$env:IMAGE_NEW_CHECK_TIMEOUT_MS = "300000"`）。网络失败需检查 npm/Electron/builder 的下载地址与企业网络；已校验缓存会被复用，但本包不承诺离线构建。警告、测试夹具故意打印的失败不等于整次构建失败，请看最终测试汇总和退出码。
+检查过慢可在当前会话设置 `IMAGE_STUDIO_CHECK_TIMEOUT_MS=300000`（兼容 `IMAGE_NEW_CHECK_TIMEOUT_MS`，PowerShell 用 `$env:IMAGE_STUDIO_CHECK_TIMEOUT_MS = "300000"`）。网络失败需检查 npm/Electron/builder 的下载地址与企业网络；已校验缓存会被复用，但本包不承诺离线构建。警告、测试夹具故意打印的失败不等于整次构建失败，请看最终测试汇总和退出码。
 
 `SOURCE_MANIFEST.json` 记录每个源码文件的 SHA-256。自行修改源码后完整性检查不再匹配是正常现象；不要篡改清单掩盖传输损坏。完整指南见 `docs/BUILDING.md`，应用操作见 `docs/WORKFLOW_GUIDE.md`。

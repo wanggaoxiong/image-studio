@@ -60,7 +60,7 @@ export function recipeSettings(input) {
   return result
 }
 export function importRecipes(input) {
-  if(!input || input.schemaVersion!==1 || !Array.isArray(input.recipes) || input.recipes.length>100)throw new Error('请选择 Image New 工作配方文件，最多 100 条。')
+  if(!input || input.schemaVersion!==1 || !Array.isArray(input.recipes) || input.recipes.length>100)throw new Error('请选择 Image Studio 工作配方文件，最多 100 条。')
   return input.recipes.map(item=>{
     if(typeof item.name!=='string' || !item.name.trim() || !item.settings)throw new Error('配方名称或参数不完整。')
     const settings=recipeSettings(item.settings)

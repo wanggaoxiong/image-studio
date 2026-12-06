@@ -63,7 +63,7 @@ export default function ExportDialog({history,active,projectName,preset,preferen
         if(zip)zip.file('参数清单.json',text)
         else await window.desktopBridge.exports.write(session.id,'参数清单.json',new TextEncoder().encode(text))
       }
-      if(zip){setStatus('正在打包 ZIP…');saveBlob(await zip.generateAsync({type:'blob'}),'Image-New-交付.zip');setStatus(`已准备 ${chosen.length} 张图片${manifest?'和参数清单':''}的 ZIP，并发起下载；请确认系统下载结果。`)}
+      if(zip){setStatus('正在打包 ZIP…');saveBlob(await zip.generateAsync({type:'blob'}),'Image-Studio-交付.zip');setStatus(`已准备 ${chosen.length} 张图片${manifest?'和参数清单':''}的 ZIP，并发起下载；请确认系统下载结果。`)}
       else {
         const result=await window.desktopBridge.exports.finish(session.id,false)
         setCompleted({...result,id:session.id});setStatus(`已保存 ${chosen.length} 张图片${manifest?'和参数清单':''}。原始结果未修改。`)

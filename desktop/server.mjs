@@ -18,7 +18,16 @@ const host = process.env.HOST || '127.0.0.1'
 const staticDir =
   process.env.STATIC_DIR || path.resolve(__dirname, '..', 'web', 'dist')
 const configPath =
-  process.env.CONFIG_PATH || path.resolve(__dirname, '..', '.local', 'image-new.config.json')
+  process.env.CONFIG_PATH || path.resolve(__dirname, '..', '.local', 'image-studio.config.json')
+const buildInfoPath =
+  process.env.BUILD_INFO_PATH ||
+  (existsSync(path.join(__dirname, 'build-info.json'))
+    ? path.join(__dirname, 'build-info.json')
+    : path.resolve(__dirname, '..', 'build-info.json'))
+const packageJsonPath = existsSync(path.join(__dirname, 'package.json'))
+  ? path.join(__dirname, 'package.json')
+  : path.resolve(__dirname, '..', 'package.json')
+const defaultRepository = 'wanggaoxiong/image-studio'
 const defaultBaseUrl =
   process.env.AZURE_OPENAI_BASE_URL ||
   ''
@@ -47,7 +56,7 @@ function sendJson(response, status, payload) {
     ...(response.allowedOrigin ? {
       'Access-Control-Allow-Origin': response.allowedOrigin,
       'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type,X-Image-New-Token',
+      'Access-Control-Allow-Headers': 'Content-Type,X-Image-Studio-Token,X-Image-New-Token',
       'Vary': 'Origin',
     } : {}),
   })
@@ -798,6 +807,104 @@ async function serveStatic(request, response) {
   }
 }
 
+async function readSystemVersionPayload() {
+  let buildInfo = null
+  try {
+    buildInfo = JSON.parse(await readFile(buildInfoPath, 'utf-8'))
+  } catch {
+    buildInfo = null
+  }
+  let pkg = null
+  if (!buildInfo) {
+    try {
+      pkg = JSON.parse(await readFile(packageJsonPath, 'utf-8'))
+    } catch {
+      pkg = null
+    }
+  }
+  const repository = String(buildInfo?.repository || defaultRepository).trim() || defaultRepository
+  const version = String(buildInfo?.version || pkg?.version || '0.0.0').trim()
+  const gitTag = String(buildInfo?.gitTag || '').trim()
+  const gitCommitSha = String(buildInfo?.gitCommitSha || '').trim()
+  const gitShortSha = String(buildInfo?.gitShortSha || (gitCommitSha ? gitCommitSha.slice(0, 7) : '')).trim()
+  const branch = String(buildInfo?.branch || '').trim()
+  const buildTime = String(buildInfo?.buildTime || '').trim()
+  const channel = String(buildInfo?.channel || 'dev').trim()
+  const repositoryUrl = `https://github.com/${repository}`
+  const releasesUrl = `${repositoryUrl}/releases`
+  const latestReleaseUrl = `${releasesUrl}/latest`
+  const tagReleaseUrl = gitTag ? `${releasesUrl}/tag/${encodeURIComponent(gitTag)}` : latestReleaseUrl
+  const bundleLabel = gitTag ? gitTag.replace(/^v/, '') : version
+
+  return {
+    name: String(buildInfo?.name || pkg?.name || 'image-studio'),
+    productName: String(buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
+    version,
+    gitTag,
+    gitCommitSha,
+    gitShortSha,
+    branch,
+    buildTime,
+    channel,
+    repository,
+    runtime: {
+      node: process.version,
+      platform: process.platform,
+      arch: process.arch,
+    },
+    releases: {
+      repositoryUrl,
+      releasesUrl,
+      latestReleaseUrl,
+      tagReleaseUrl,
+      sourceBundleFilename: `Image-Studio-source-${bundleLabel}.zip`,
+      checksumsFilename: 'SHA256SUMS.txt',
+    },
+    buildCommands: [
+      {
+        id: 'mac-arm64',
+        label: 'macOS · Apple Silicon (ARM64)',
+        category: 'desktop',
+        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && bash scripts/build-mac.sh --arch arm64`,
+        sourceCommand: `unzip Image-Studio-source-*.zip && cd Image-Studio && bash scripts/build-mac.sh --arch arm64`,
+        notes: '新机器无 Node 时追加 --install-node --install-homebrew；默认生成 .app + ZIP，需 DMG 可加 --targets dir,zip,dmg。',
+      },
+      {
+        id: 'mac-x64',
+        label: 'macOS · Intel (x64)',
+        category: 'desktop',
+        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && bash scripts/build-mac.sh --arch x64`,
+        sourceCommand: `unzip Image-Studio-source-*.zip && cd Image-Studio && bash scripts/build-mac.sh --arch x64`,
+        notes: '在 macOS 主机构建 Intel x64 安装包；解压后可运行 node scripts/verify-source.mjs 校验源码完整性。',
+      },
+      {
+        id: 'win-x64',
+        label: 'Windows · Intel / AMD (x64)',
+        category: 'desktop',
+        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && .\\scripts\\build-win.cmd -Arch x64`,
+        sourceCommand: `Expand-Archive Image-Studio-source-*.zip -DestinationPath . ; cd Image-Studio ; .\\scripts\\build-win.cmd -Arch x64`,
+        notes: '新电脑无 Node 时追加 -InstallNode；默认输出 NSIS .exe 安装器。',
+      },
+      {
+        id: 'win-arm64',
+        label: 'Windows · Surface / ARM64',
+        category: 'desktop',
+        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && .\\scripts\\build-win.cmd -Arch arm64`,
+        sourceCommand: `Expand-Archive Image-Studio-source-*.zip -DestinationPath . ; cd Image-Studio ; .\\scripts\\build-win.cmd -Arch arm64`,
+        notes: '支持 ARM64 原生打包；新电脑无 Node 时追加 -InstallNode。',
+      },
+      {
+        id: 'ubuntu-selfhost',
+        label: 'Ubuntu VM / 自建 Web 服务',
+        category: 'server',
+        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && npm run install:web && npm run build:web && HOST=127.0.0.1 PORT=8798 node desktop/server.mjs`,
+        sourceCommand: `unzip Image-Studio-source-*.zip && cd Image-Studio && npm run install:web && npm run build:web && HOST=127.0.0.1 PORT=8798 node desktop/server.mjs`,
+        notes: '当前可直接运行单机 Web 服务；Phase 3 将提供统一多架构 GHCR Docker Compose 镜像与 Guardian Sidecar 自愈更新。',
+      },
+    ],
+  }
+}
+
 const sessionToken = process.env.SESSION_TOKEN || randomBytes(32).toString('hex')
 const trustedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').filter(Boolean))
 function validToken(token) {
@@ -824,8 +931,12 @@ async function handleRequest(request, response) {
     if (request.url === '/api/download-file' && request.method === 'POST') {
       downloadBody = await parseUrlEncodedBody(request)
     }
-    if (request.url.startsWith('/api/') && !validToken(request.headers['x-image-new-token'] || downloadBody?.sessionToken)) {
+    if (request.url.startsWith('/api/') && !validToken(request.headers['x-image-studio-token'] || request.headers['x-image-new-token'] || downloadBody?.sessionToken)) {
       sendJson(response, 401, { error: '本地会话无效，请重新打开应用' }); return
+    }
+    if (request.method === 'GET' && request.url === '/api/system/version') {
+      sendJson(response, 200, await readSystemVersionPayload())
+      return
     }
     if (request.method === 'GET' && request.url === '/api/config') {
       const runtimeConfig = await getRuntimeConfig()
@@ -1115,5 +1226,5 @@ const server = createServer((request, response) => {
 if (process.send) process.on('disconnect', () => process.exit(0))
 
 server.listen(port, host, () => {
-  console.log(`Image New desktop server ready on http://${host}:${server.address().port}`)
+  console.log(`Image Studio desktop server ready on http://${host}:${server.address().port}`)
 })

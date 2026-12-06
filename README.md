@@ -1,12 +1,14 @@
-# Image New Studio
+# Image Studio
 
-独立的 Electron + React 图片工作台，基于已核验的 Image Tools 源码继续开发。支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。
+独立的 Electron + React AI 图像生成、编辑与交付工作台，支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。三阶段架构演进蓝图见 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
 
 ## 快速开始
 
 开发需要 Node.js **22.12+**（建议 Node 24 LTS）及 npm。安装包用户不需要安装 Node。
 
 ```sh
+git clone https://github.com/wanggaoxiong/image-studio.git
+cd image-studio
 npm run install:desktop
 npm run install:web
 npm run dev
@@ -22,18 +24,26 @@ npm run dev
 
 ## 与旧版隔离
 
-| 项目 | 新版 |
+| 项目 | Image Studio（新版） |
 | --- | --- |
-| 名称 | Image New Studio |
-| 包名 | image-new-studio |
-| Bundle ID | com.ericwang.imagenew |
-| macOS 正式数据 | `~/Library/Application Support/image-new-studio/` |
-| macOS 开发版历史 | `~/Library/Application Support/image-new-studio-dev/` |
-| 开发 API 配置 | 本项目 `.local/image-new.config.json` |
+| 名称 | Image Studio |
+| 包名 | image-studio |
+| Bundle ID | com.wanggaoxiong.imagestudio |
+| GitHub 仓库 | `wanggaoxiong/image-studio` |
+| macOS 正式数据 | `~/Library/Application Support/image-studio/` |
+| macOS 开发版历史 | `~/Library/Application Support/image-studio-dev/` |
+| 开发 API 配置 | 本项目 `.local/image-studio.config.json` |
 
-Windows 数据在 Electron 的用户 AppData 目录下对应的独立子目录。正式版服务使用随机回环端口。自动化桌面验收可显式设置 `IMAGE_NEW_USER_DATA_DIR` 为临时目录，不会使用正式数据。
+Windows 数据在 Electron 的用户 AppData 目录下对应的独立子目录。正式版服务使用随机回环端口。自动化桌面验收可显式设置 `IMAGE_STUDIO_USER_DATA_DIR`（兼容 `IMAGE_NEW_USER_DATA_DIR`）为临时目录，不会使用正式数据。
 
-旧版 `image-tools-desktop` 的配置和历史**不会被自动读取、覆盖或删除**。复制不包含旧依赖、安装包、缓存、凭据或历史图片。需要旧数据时先另行备份，再做明确的迁移；不要把旧数据目录直接设置为新版 userData。
+旧版 `image-new-studio` / `image-tools-desktop` 的配置和历史**不会被自动读取、覆盖或删除**，但保留项目数据结构（`schemaVersion: 1`）兼容。
+
+## 版本元数据、最小源码包与自动发布（Phase 1）
+
+- **版本与构建面板**：点击顶部项目菜单 →「版本与构建」，可查看当前运行实例的 Version / Tag / Commit / 构建时间、GitHub Releases 与最小源码包下载链接，以及 Mac ARM64 / Mac Intel x64 / Windows x64 / Windows ARM64 / Ubuntu 自建的可复制编译命令。
+- **构建元数据**：`npm run generate:build-info`（已集成进 `npm run build:web` 与 `pack`）生成 `build-info.json` 并随桌面 `extraResources` 分发；只读接口 `GET /api/system/version` 受同源与会话 Token 保护且不含任何密钥。
+- **最小源码包**：运行 `npm run bundle:source`（`scripts/create-source-bundle.mjs`）生成最小可编译源码 ZIP 与 `.sha256` 校验文件，排除 `node_modules`、`release`、`output`、`.local`、`.git` 与 `docs/technical-assets`。
+- **四平台自动发布**：推送 `v*.*.*` Tag 或手动触发 `.github/workflows/release.yml` 即可自动校验单测、构建 macOS ARM64 / macOS x64 / Windows x64 / Windows ARM64 安装包与最小源码包、生成 `SHA256SUMS.txt` 并发布至 GitHub Release。
 
 ## 输出参数
 

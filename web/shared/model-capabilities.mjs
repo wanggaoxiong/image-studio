@@ -1,38 +1,24 @@
 // Verified against official OpenAI model pages and image-generation guide on 2026-09-16.
 // Azure deployment names may differ: persist capabilityModel separately from model.
-export const MODEL_IDS = [
-  'gpt-image-2.5-flare',
-  'gpt-image-2.5-sunburst',
-  'gpt-image-2',
-  'gpt-image-1.5',
-]
-export const BASE_SIZES = ['1024x1024', '1536x1024', '1024x1536']
-export const CUSTOM_LIMITS = {
-  step: 16, maxEdge: 3840, minPixels: 655360, maxPixels: 8294400, maxRatio: 3,
-  experimentalPixels: 2560 * 1440,
-}
-const largeSizes = [...BASE_SIZES, '1536x864', '864x1536', '2048x2048',
-  '2048x1152', '1152x2048', '2560x1440', '1440x2560', '3840x2160', '2160x3840']
+// Delegates canonical model capability definitions to web/shared/provider-registry.mjs.
+import {
+  ACTIVE_MODEL_IDS,
+  BASE_SIZES as REGISTRY_BASE_SIZES,
+  CUSTOM_LIMITS as REGISTRY_CUSTOM_LIMITS,
+  findModelDefinition,
+  resolveModelCapabilities,
+} from './provider-registry.mjs'
+
+export const MODEL_IDS = [...ACTIVE_MODEL_IDS]
+export const BASE_SIZES = [...REGISTRY_BASE_SIZES]
+export const CUSTOM_LIMITS = REGISTRY_CUSTOM_LIMITS
 
 export function canonicalModel(model = '') {
-  model = String(model || '').trim()
-  return MODEL_IDS.find((id) => model === id ||
-    new RegExp(`^${id.replaceAll('.', '\\.')}\\-\\d{4}-\\d{2}-\\d{2}$`).test(model)) || ''
+  return findModelDefinition(model, { includePlanned: false })?.id || ''
 }
 
 export function getModelCapabilities(model = '') {
-  const id = canonicalModel(model)
-  const is25 = id.startsWith('gpt-image-2.5-')
-  const customSize = is25 || id === 'gpt-image-2'
-  return {
-    id, known: Boolean(id), customSize, limits: CUSTOM_LIMITS,
-    transparent: is25 || id === 'gpt-image-1.5',
-    sizes: [...(customSize ? largeSizes : BASE_SIZES), 'auto'],
-    qualities: is25 ? ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] : ['auto', 'low', 'medium', 'high'],
-    defaultQuality: is25 ? 'auto' : id === 'gpt-image-2' ? 'low' : 'high',
-    label: id === 'gpt-image-2.5-flare' ? 'Flare · 快速创作'
-      : id === 'gpt-image-2.5-sunburst' ? 'Sunburst · 精细编辑' : id || '未识别模型',
-  }
+  return resolveModelCapabilities(model)
 }
 
 export function parseDimensions(size) {

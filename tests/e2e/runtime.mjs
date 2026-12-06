@@ -16,12 +16,12 @@ export async function loadPlaywright() {
 
 export function electronOptions(userData) {
   if (!path.isAbsolute(userData) || !fs.statSync(userData).isDirectory()) throw new Error('An isolated, existing absolute userData directory is required.')
-  const env = { ...process.env, IMAGE_NEW_USER_DATA_DIR: userData }
+  const env = { ...process.env, IMAGE_STUDIO_USER_DATA_DIR: userData, IMAGE_NEW_USER_DATA_DIR: userData }
   delete env.ELECTRON_RUN_AS_NODE
   delete env.ELECTRON_START_URL
-  const override = process.env.IMAGE_NEW_EXECUTABLE
+  const override = process.env.IMAGE_STUDIO_EXECUTABLE || process.env.IMAGE_NEW_EXECUTABLE
   if (!override && !fs.existsSync(path.join(root, 'web/dist/index.html'))) throw new Error('Build the frontend first: npm run build:web')
-  if (override && !path.isAbsolute(override)) throw new Error('IMAGE_NEW_EXECUTABLE must be an absolute path to the executable, not an .app directory.')
+  if (override && !path.isAbsolute(override)) throw new Error('IMAGE_STUDIO_EXECUTABLE must be an absolute path to the executable, not an .app directory.')
   return { executablePath: override || electronExecutable(root), args: override ? [] : [root], env, timeout: 30000 }
 }
 

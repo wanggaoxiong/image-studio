@@ -9,9 +9,9 @@ const { createExportStore } = require('./export-store.cjs')
 const fileExports = createExportStore()
 
 // Independent identities for the shipped app and its development instance.
-app.setName('Image New Studio')
-app.setPath('userData', process.env.IMAGE_NEW_USER_DATA_DIR || path.join(app.getPath('appData'),
-  process.env.ELECTRON_START_URL ? 'image-new-studio-dev' : 'image-new-studio'))
+app.setName('Image Studio')
+app.setPath('userData', process.env.IMAGE_STUDIO_USER_DATA_DIR || process.env.IMAGE_NEW_USER_DATA_DIR || path.join(app.getPath('appData'),
+  process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
 const history = createHistoryStore(app.getPath('userData'))
 const projects = createProjectStore(app.getPath('userData'))
 let mainWindow = null
@@ -71,7 +71,8 @@ function startPackagedServer() {
     const child = spawn(process.execPath, [serverScript], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', PORT: String(port),
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
-        CONFIG_PATH: path.join(app.getPath('userData'), 'image-new.config.json'),
+        CONFIG_PATH: path.join(app.getPath('userData'), 'image-studio.config.json'),
+        BUILD_INFO_PATH: path.join(resources, 'build-info.json'),
         ALLOWED_ORIGINS: '',
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -102,7 +103,7 @@ function createWindow() {
     trustedOrigin = new URL(startUrl).origin
     const window = new BrowserWindow({
       width: 1600, height: 980, minWidth: 1240, minHeight: 820,
-      backgroundColor: '#f4eee4', title: 'Image New Studio', autoHideMenuBar: true,
+      backgroundColor: '#f4eee4', title: 'Image Studio', autoHideMenuBar: true,
       icon: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), 'build/png/icon-512.png'),
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
     })

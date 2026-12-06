@@ -10,7 +10,7 @@ export function getSessionToken() {
 export async function apiFetch(url, options = {}) {
   const token = await getSessionToken()
   const headers = new Headers(options.headers)
-  headers.set('X-Image-New-Token', token)
+  headers.set('X-Image-Studio-Token', token)
   const response = await fetch(url, { ...options, headers, credentials: 'same-origin' })
   if (response.status === 401) sessionPromise = null
   return response

@@ -12,6 +12,19 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 test('isolated API integration (no real cloud requests)', async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'image-new-api-test-'))
   const config = path.join(directory, 'config.json')
+  const buildInfoFile = path.join(directory, 'build-info.json')
+  await writeFile(buildInfoFile, JSON.stringify({
+    name: 'image-studio',
+    productName: 'Image Studio',
+    version: '1.5.0',
+    gitTag: 'v1.5.0',
+    gitCommitSha: '0123456789abcdef0123456789abcdef01234567',
+    gitShortSha: '0123456',
+    branch: 'main',
+    buildTime: '2026-12-06T08:00:00.000Z',
+    channel: 'release',
+    repository: 'wanggaoxiong/image-studio',
+  }))
   const staticDir = path.join(directory, 'dist')
   await mkdir(staticDir)
   await mkdir(path.join(directory, 'dist-private'))
@@ -31,7 +44,7 @@ test('isolated API integration (no real cloud requests)', async (t) => {
   const endpoint = `http://127.0.0.1:${upstream.address().port}/openai/v1`
   const child = spawn(process.execPath, ['desktop/server.mjs'], {
     cwd: root, env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0',
-      CONFIG_PATH: config, STATIC_DIR: staticDir, ALLOW_HTTP_LOOPBACK: '1', MAX_BODY_BYTES: '100000' },
+      CONFIG_PATH: config, BUILD_INFO_PATH: buildInfoFile, STATIC_DIR: staticDir, ALLOW_HTTP_LOOPBACK: '1', MAX_BODY_BYTES: '100000' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   t.after(async () => {
@@ -149,6 +162,32 @@ test('isolated API integration (no real cloud requests)', async (t) => {
     assert.equal(await response.text(), 'fake')
     form.delete('sessionToken')
     assert.equal((await fetch(`${origin}/api/download-file`, { method: 'POST', body: form })).status, 401)
+  })
+  await t.test('system version endpoint returns build metadata, release links and commands without secrets', async () => {
+    assert.equal((await fetch(`${origin}/api/system/version`)).status, 401)
+    const cross = await fetch(`${origin}/api/system/version`, {
+      headers: { 'X-Image-Studio-Token': token, Origin: 'https://untrusted.example' },
+    })
+    assert.equal(cross.status, 403)
+    const response = await fetch(`${origin}/api/system/version`, {
+      headers: { 'X-Image-Studio-Token': token },
+    })
+    assert.equal(response.status, 200)
+    const versionData = await response.json()
+    assert.equal(versionData.name, 'image-studio')
+    assert.equal(versionData.productName, 'Image Studio')
+    assert.equal(versionData.version, '1.5.0')
+    assert.equal(versionData.gitTag, 'v1.5.0')
+    assert.equal(versionData.gitShortSha, '0123456')
+    assert.equal(versionData.repository, 'wanggaoxiong/image-studio')
+    assert.equal(versionData.releases.latestReleaseUrl, 'https://github.com/wanggaoxiong/image-studio/releases/latest')
+    assert.deepEqual(
+      versionData.buildCommands.map((item) => item.id),
+      ['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'ubuntu-selfhost'],
+    )
+    const serialized = JSON.stringify(versionData)
+    assert.equal(serialized.includes('FAKE-TEST-KEY'), false)
+    assert.equal(serialized.includes(config), false)
   })
   await t.test('body size limits and corrupted config fail safely', async () => {
     assert.equal((await request('/api/config', { large: 'x'.repeat(100001) })).status, 413)

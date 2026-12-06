@@ -8,10 +8,10 @@ import os from 'node:os'
 
 export const readJSON = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 
-export function checkTimeout(value = process.env.IMAGE_NEW_CHECK_TIMEOUT_MS) {
+export function checkTimeout(value = process.env.IMAGE_STUDIO_CHECK_TIMEOUT_MS ?? process.env.IMAGE_NEW_CHECK_TIMEOUT_MS) {
   if (value === undefined) return 180000
   if (!/^\d+$/.test(String(value)) || Number(value) < 1000 || Number(value) > 600000) {
-    throw new Error('IMAGE_NEW_CHECK_TIMEOUT_MS must be an integer from 1000 to 600000 (milliseconds).')
+    throw new Error('IMAGE_STUDIO_CHECK_TIMEOUT_MS / IMAGE_NEW_CHECK_TIMEOUT_MS must be an integer from 1000 to 600000 (milliseconds).')
   }
   return Number(value)
 }

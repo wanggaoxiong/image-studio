@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { readJSON, run } from './tooling.mjs'
 
-const owner = 'image-new-build-v1'
+const owner = 'image-studio-build-v1'
 
 // Do not follow user-created symlinks/junctions when cleaning or writing releases.
 export function targetDirectory(root, platform, arch) {
@@ -68,7 +68,7 @@ export function verifyArtifacts(output, options, execute = run) {
     if (target === 'dmg') for (const file of matching) execute('/usr/bin/hdiutil', ['verify', path.join(output, file)], { stdio: 'pipe' })
   }
   // Verify the unpacked application too: an installer alone is not proof of target architecture.
-  const product = 'Image New Studio'
+  const product = options.productName || 'Image Studio'
   let application
   for (const entry of entries.filter(entry => entry.isDirectory())) {
     const candidate = options.platform === 'mac' ? path.join(output, entry.name, `${product}.app`) : path.join(output, entry.name, `${product}.exe`)

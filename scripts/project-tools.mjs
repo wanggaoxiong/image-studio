@@ -5,6 +5,7 @@ import { assertHost, assertNode, checkEnvironment, checkTimeout, prepareDependen
 import { performBuild } from './lib/packaging.mjs'
 import { installDependencies } from './install-deps.mjs'
 import { ensureBrandAssets } from './ensure-brand-assets.mjs'
+import { writeBuildInfo } from './generate-build-info.mjs'
 import { verifiedElectronArchive } from './lib/electron-cache.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -51,7 +52,10 @@ function main() {
     npm(['test'], root)
     const archive = verifiedElectronArchive(root, options)
     performBuild(root, options, {
-      buildWeb: () => npm(['run', 'build'], path.join(root, 'web')),
+      buildWeb: () => {
+        writeBuildInfo(root)
+        npm(['run', 'build'], path.join(root, 'web'))
+      },
       buildInstaller: args => {
         try {
           run(process.execPath, [path.join(root, 'node_modules/electron-builder/cli.js'), ...args,
