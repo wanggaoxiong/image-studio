@@ -345,6 +345,7 @@ small {
 
 .task-panel {
   display: grid;
+  align-content: start;
   gap: 8px;
   padding: 10px;
   min-width: 0;

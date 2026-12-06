@@ -2150,12 +2150,13 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   const [probeBusy, setProbeBusy] = useState(false)
   const [configNotice, setConfigNotice] = useState('')
   const [didAutoOpenSettings, setDidAutoOpenSettings] = useState(false)
-  const [workflow, setWorkflow] = useState(() => initialWorkspace.workflow ?? (initialWorkspace.batchFiles?.length ? 'redesign' : 'generate'))
+  const initialWorkflowValue = initialWorkspace.workflow ?? (initialWorkspace.batchFiles?.length ? 'redesign' : 'generate')
+  const [workflow, setWorkflow] = useState(initialWorkflowValue)
   const [layeredPosterMode, setLayeredPosterMode] = useState(false)
   const [layersMap, setLayersMap] = useState(() => initialWorkspace.layersMap ?? {})
   const [spatialPinsMap, setSpatialPinsMap] = useState(() => initialWorkspace.spatialPinsMap ?? {})
   const [peakConfirmState, setPeakConfirmState] = useState(null)
-  const [mobilePane, setMobilePane] = useState('compose')
+  const [mobilePane, setMobilePane] = useState('create')
   const [lastGeneralRunKey, setLastGeneralRunKey] = useState('__general__')
   const [industryScene, setIndustryScene] = useState(() => initialWorkspace.industryScene ?? 'general')
   const [selectedPromptReference, setSelectedPromptReference] = useState(() => initialWorkspace.selectedPromptReference ?? '')
@@ -2164,7 +2165,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   const [subjectDetectionBusy, setSubjectDetectionBusy] = useState(false)
   const [subjectRuns, setSubjectRuns] = useState(() => initialWorkspace.subjectRuns ?? {})
   const [prompt, setPrompt] = useState(
-    initialWorkspace.prompt ?? getWorkflowDefaultPrompt('redesign', null, 'general'),
+    initialWorkspace.prompt ?? getWorkflowDefaultPrompt(initialWorkflowValue, null, initialWorkspace.industryScene ?? 'general'),
   )
   const [promptMode, setPromptMode] = useState(() => initialWorkspace.promptMode ?? 'standard')
   const [size, setSize] = useState(() => initialWorkspace.size ?? baseSizeOptions[0])
