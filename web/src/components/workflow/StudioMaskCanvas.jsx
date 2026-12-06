@@ -9,31 +9,68 @@ import {
   redoMaskCommand,
   undoMaskCommand,
 } from '../../../shared/mask-geometry.mjs'
+import VoiceDraftCapsule, { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 
-// Unified Professional Mask + Spatial Pin ("指哪儿改哪儿") Canvas.
-// Uses resolution-independent vector commands [0..1] for 0ms Undo/Redo and lazy PNG synthesis.
+/**
+ * On-demand PNG mask synthesizer — runs ONLY once when submitting refinement!
+ * Eliminates 500KB+ synchronous toDataURL() encoding stalls on every brush stroke.
+ */
+export function synthesizeMaskPngDataUrl(vectorStack, pins = [], targetWidth = 1024, targetHeight = 1024) {
+  const stack = createMaskStack(vectorStack || {})
+  const workScale = Math.min(1, 1280 / Math.max(targetWidth || 1024, targetHeight || 1024))
+  const w = Math.max(1, Math.round((targetWidth || 1024) * workScale))
+  const h = Math.max(1, Math.round((targetHeight || 1024) * workScale))
+  const pinCommands = (pins || []).map((pin) => ({
+    type: 'stroke',
+    mode: 'add',
+    radiusNorm: pin.radiusNorm || 0.06,
+    points: [{ x: pin.x, y: pin.y }],
+  }))
+  const { alpha, hasSelection } = rasterizeMaskCommands(w, h, [...pinCommands, ...stack.commands], {
+    expandPx: Math.round(stack.expandPx * workScale),
+    featherPx: Math.round(stack.featherPx * workScale),
+  })
+  if (!hasSelection) return ''
+  const { apiMaskRgba } = buildMaskRgbaBuffers(alpha, w, h, 'tint')
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  canvas.getContext('2d').putImageData(new ImageData(apiMaskRgba, w, h), 0, 0)
+  return canvas.toDataURL('image/png')
+}
+
+// Unified In-Canvas Refine Studio: Point-and-Edit (@位置N), Vector Brush/Eraser/Rect/Lasso,
+// Live Brush Ring HUD, Collapsible Edge/Fusion Popover, and Docked Single-Prompt Command Bar.
 export default function StudioMaskCanvas({
   imageUrl,
   imageName,
-  sourceKind = 'ai', // 'ai' -> defaults to model-full; 'photo' -> defaults to pixel-lock
+  sourceKind = 'ai',
   value,
   pins = [],
   onPinsChange,
-  onInsertPinToken,
   onChange,
+  refineInstruction = '',
+  onRefineInstructionChange,
+  onSubmitRefine,
+  onEraseTextRefine,
+  onAddReferenceClick,
+  referenceCount = 0,
+  busy = false,
   disabled = false,
 }) {
   const viewportRef = useRef(null)
   const stageRef = useRef(null)
   const previewCanvasRef = useRef(null)
+  const instructionInputRef = useRef(null)
   const drawingRef = useRef(null)
   const spacePressedRef = useRef(false)
 
   const [naturalSize, setNaturalSize] = useState({ width: 1024, height: 1024 })
-  const [tool, setTool] = useState('pin') // 'pin' | 'brush' | 'eraser' | 'rect' | 'lasso'
-  const [brushPx, setBrushPx] = useState(36)
-  const [previewMode, setPreviewMode] = useState('tint') // 'tint' | 'alpha'
+  const [tool, setTool] = useState('brush') // Default to brush so immediate drag paints visibly; 'pin' also 1-click!
+  const [brushPx, setBrushPx] = useState(44)
+  const [previewMode, setPreviewMode] = useState('tint')
   const [holdingCompare, setHoldingCompare] = useState(false)
+  const [edgePopoverOpen, setEdgePopoverOpen] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [cursorPos, setCursorPos] = useState(null)
@@ -43,7 +80,7 @@ export default function StudioMaskCanvas({
     const defaultFusion = sourceKind === 'photo' ? 'pixel-lock' : 'model-full'
     return createMaskStack({
       fusionMode: defaultFusion,
-      ...value?.vectorStack,
+      ...(value?.vectorStack || {}),
     })
   }, [sourceKind, value?.vectorStack])
 
@@ -58,73 +95,64 @@ export default function StudioMaskCanvas({
     return () => { cancelled = true }
   }, [imageUrl])
 
-  // Synthesize feathered/expanded PNG mask & preview overlay on lightweight working resolution (<=1024px) for display,
-  // and full resolution for API submission.
-  const syncMaskOutputs = useCallback((nextStack, nextPins = pins) => {
-    const workScale = Math.min(1, 768 / Math.max(naturalSize.width, naturalSize.height))
+  const appendPinTokenToInstruction = useCallback((token) => {
+    if (!onRefineInstructionChange) return
+    const curr = String(refineInstruction || '')
+    if (!curr.includes(token)) {
+      onRefineInstructionChange(`${curr ? `${curr.trimEnd()} ` : ''}${token} `)
+    }
+    requestAnimationFrame(() => instructionInputRef.current?.focus())
+  }, [onRefineInstructionChange, refineInstruction])
+
+  const voice = useVoiceDictation({
+    disabled,
+    onInsert: (spoken) => {
+      const prev = String(refineInstruction || '')
+      const next = prev.trim() ? `${prev.trimEnd()}，${spoken}` : spoken
+      onRefineInstructionChange?.(next)
+      return {
+        revert: () => onRefineInstructionChange?.(prev),
+        replace: (polished) => {
+          if (polished) onRefineInstructionChange?.(prev.trim() ? `${prev.trimEnd()}，${polished}` : polished)
+        },
+      }
+    },
+  })
+
+  // Render live raster preview on canvas (<2ms) and emit ONLY lightweight vector metadata (zero toDataURL!).
+  const commitVectorState = useCallback((nextStack, nextPins = pins) => {
+    const workScale = Math.min(1, 640 / Math.max(naturalSize.width, naturalSize.height))
     const w = Math.max(1, Math.round(naturalSize.width * workScale))
     const h = Math.max(1, Math.round(naturalSize.height * workScale))
-
-    // Combine explicit mask commands + soft discs around spatial pins!
     const pinCommands = (nextPins || []).map((pin) => ({
       type: 'stroke',
       mode: 'add',
-      radiusNorm: pin.radiusNorm || 0.055,
+      radiusNorm: pin.radiusNorm || 0.06,
       points: [{ x: pin.x, y: pin.y }],
     }))
-    const allCommands = [...pinCommands, ...nextStack.commands]
-
-    const { alpha, hasSelection, selectedRatio } = rasterizeMaskCommands(w, h, allCommands, {
+    const { hasSelection, selectedRatio } = rasterizeMaskCommands(w, h, [...pinCommands, ...nextStack.commands], {
       expandPx: Math.round(nextStack.expandPx * workScale),
       featherPx: Math.round(nextStack.featherPx * workScale),
     })
 
-    const { apiMaskRgba, previewRgba } = buildMaskRgbaBuffers(
-      alpha,
-      w,
-      h,
-      holdingCompare ? 'compare' : previewMode,
-    )
-
-    if (previewCanvasRef.current) {
-      previewCanvasRef.current.width = w
-      previewCanvasRef.current.height = h
-      const ctx = previewCanvasRef.current.getContext('2d')
-      ctx.putImageData(new ImageData(previewRgba, w, h), 0, 0)
-    }
-
-    let maskDataUrl = ''
-    let overlayDataUrl = ''
-    if (hasSelection) {
-      const apiCanvas = document.createElement('canvas')
-      apiCanvas.width = w
-      apiCanvas.height = h
-      apiCanvas.getContext('2d').putImageData(new ImageData(apiMaskRgba, w, h), 0, 0)
-      maskDataUrl = apiCanvas.toDataURL('image/png')
-      if (previewCanvasRef.current) {
-        overlayDataUrl = previewCanvasRef.current.toDataURL('image/png')
-      }
-    }
-
     onChange?.({
       touched: hasSelection,
       selectedRatio,
-      maskDataUrl,
-      overlayDataUrl,
+      naturalWidth: naturalSize.width,
+      naturalHeight: naturalSize.height,
       fusionMode: nextStack.fusionMode,
       vectorStack: nextStack,
     })
-  }, [holdingCompare, naturalSize.height, naturalSize.width, onChange, pins, previewMode])
+  }, [naturalSize.height, naturalSize.width, onChange, pins])
 
-  // Re-render preview canvas whenever previewMode, holdingCompare, or naturalSize updates.
   useEffect(() => {
-    const workScale = Math.min(1, 768 / Math.max(naturalSize.width, naturalSize.height))
+    const workScale = Math.min(1, 640 / Math.max(naturalSize.width, naturalSize.height))
     const w = Math.max(1, Math.round(naturalSize.width * workScale))
     const h = Math.max(1, Math.round(naturalSize.height * workScale))
     const pinCommands = (pins || []).map((pin) => ({
       type: 'stroke',
       mode: 'add',
-      radiusNorm: pin.radiusNorm || 0.055,
+      radiusNorm: pin.radiusNorm || 0.06,
       points: [{ x: pin.x, y: pin.y }],
     }))
     const { alpha } = rasterizeMaskCommands(w, h, [...pinCommands, ...stack.commands], {
@@ -139,18 +167,16 @@ export default function StudioMaskCanvas({
     }
   }, [holdingCompare, naturalSize, pins, previewMode, stack])
 
-  // Keyboard shortcuts: `[` / `]` brush size, Spacebar pan, Cmd+Z / Cmd+Shift+Z vector undo/redo
   useEffect(() => {
     const down = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return
-      if (e.code === 'Space') { spacePressedRef.current = true }
-      if (e.key === '[') setBrushPx((v) => Math.max(6, v - 6))
-      if (e.key === ']') setBrushPx((v) => Math.min(180, v + 6))
+      if (e.code === 'Space') spacePressedRef.current = true
+      if (e.key === '[') setBrushPx((v) => Math.max(8, v - 8))
+      if (e.key === ']') setBrushPx((v) => Math.min(200, v + 8))
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !disabled) {
         if (stack.commands.length || stack.redoStack.length) {
           e.preventDefault()
-          const next = e.shiftKey ? redoMaskCommand(stack) : undoMaskCommand(stack)
-          syncMaskOutputs(next)
+          commitVectorState(e.shiftKey ? redoMaskCommand(stack) : undoMaskCommand(stack))
         }
       }
     }
@@ -163,7 +189,7 @@ export default function StudioMaskCanvas({
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
     }
-  }, [disabled, stack, syncMaskOutputs])
+  }, [commitVectorState, disabled, stack])
 
   function getNormalizedPoint(event) {
     const el = stageRef.current
@@ -193,11 +219,11 @@ export default function StudioMaskCanvas({
       const nextIndex = (pins?.length || 0) + 1
       const nextPins = [
         ...(pins || []),
-        { id: crypto.randomUUID(), index: nextIndex, x: pt.x, y: pt.y, radiusNorm: 0.055 },
+        { id: crypto.randomUUID(), index: nextIndex, x: pt.x, y: pt.y, radiusNorm: 0.06 },
       ]
       onPinsChange?.(nextPins)
-      onInsertPinToken?.(`@位置${nextIndex}`)
-      syncMaskOutputs(stack, nextPins)
+      appendPinTokenToInstruction(`@位置${nextIndex}`)
+      commitVectorState(stack, nextPins)
       return
     }
 
@@ -264,12 +290,12 @@ export default function StudioMaskCanvas({
     if (!active || active.kind === 'pan') return
 
     if (active.kind === 'stroke') {
-      syncMaskOutputs(pushMaskCommand(stack, active.stroke))
-    } else if (active.kind === 'rect' && active.rect.w > 0.008 && active.rect.h > 0.008) {
+      commitVectorState(pushMaskCommand(stack, active.stroke))
+    } else if (active.kind === 'rect' && active.rect.w > 0.006 && active.rect.h > 0.006) {
       const { x, y, w, h, mode } = active.rect
-      syncMaskOutputs(pushMaskCommand(stack, { type: 'rect', mode, x, y, w, h }))
+      commitVectorState(pushMaskCommand(stack, { type: 'rect', mode, x, y, w, h }))
     } else if (active.kind === 'lasso' && active.lasso.points.length >= 3) {
-      syncMaskOutputs(pushMaskCommand(stack, active.lasso))
+      commitVectorState(pushMaskCommand(stack, active.lasso))
     }
   }
 
@@ -285,23 +311,24 @@ export default function StudioMaskCanvas({
       .filter((p) => p.id !== pinId)
       .map((p, idx) => ({ ...p, index: idx + 1 }))
     onPinsChange?.(nextPins)
-    syncMaskOutputs(stack, nextPins)
+    commitVectorState(stack, nextPins)
   }
 
   const cursorRadiusPx = cursorPos
-    ? Math.max(4, ((brushPx / Math.max(naturalSize.width, naturalSize.height)) * cursorPos.stageW) / 2)
-    : 12
+    ? Math.max(5, ((brushPx / Math.max(naturalSize.width, naturalSize.height)) * cursorPos.stageW) / 2)
+    : 14
+  const hasAnySelection = Boolean(stack.commands.length || pins?.length)
 
   return (
     <div className="studio-mask-shell">
       <div className="studio-mask-toolbar" role="toolbar" aria-label="蒙版与指哪改哪工具栏">
         <div className="studio-mask-tools">
           {[
-            ['pin', '点选'],
             ['brush', '画笔'],
-            ['eraser', '橡皮'],
+            ['pin', '点选定位'],
             ['rect', '框选'],
             ['lasso', '套索'],
+            ['eraser', '橡皮'],
           ].map(([id, label]) => (
             <button
               key={id}
@@ -313,28 +340,90 @@ export default function StudioMaskCanvas({
               {label}
             </button>
           ))}
+
+          {(tool === 'brush' || tool === 'eraser') && (
+            <label className="inline-brush-slider" title="快捷键 [ 与 ] 调整画笔大小">
+              <span>{brushPx}px</span>
+              <input
+                type="range"
+                min={8}
+                max={200}
+                value={brushPx}
+                onChange={(e) => setBrushPx(Number(e.target.value))}
+              />
+            </label>
+          )}
+
+          <span className="toolbar-vsep" aria-hidden="true" />
+
           <button
             type="button"
-            disabled={disabled}
-            onClick={() => syncMaskOutputs(invertMaskStack(stack))}
+            disabled={disabled || !hasAnySelection}
+            onClick={() => commitVectorState(invertMaskStack(stack))}
             title="反转已选与保护区域"
           >
             反选
           </button>
           <button
             type="button"
-            disabled={disabled || (!stack.commands.length && !(pins?.length))}
-            onClick={() => { onPinsChange?.([]); syncMaskOutputs(clearMaskStack(stack), []) }}
+            disabled={disabled || !hasAnySelection}
+            onClick={() => { onPinsChange?.([]); commitVectorState(clearMaskStack(stack), []) }}
           >
             清空
           </button>
         </div>
 
         <div className="studio-mask-viewbar">
-          <button type="button" disabled={disabled || !stack.commands.length} onClick={() => syncMaskOutputs(undoMaskCommand(stack))} title="撤销笔触 (⌘Z)">↶</button>
-          <button type="button" disabled={disabled || !stack.redoStack.length} onClick={() => syncMaskOutputs(redoMaskCommand(stack))} title="重做笔触 (⌘⇧Z)">↷</button>
+          <button type="button" disabled={disabled || !stack.commands.length} onClick={() => commitVectorState(undoMaskCommand(stack))} title="撤销选区笔触 (⌘Z)">↶</button>
+          <button type="button" disabled={disabled || !stack.redoStack.length} onClick={() => commitVectorState(redoMaskCommand(stack))} title="重做选区笔触 (⌘⇧Z)">↷</button>
+
+          <div className="edge-popover-anchor">
+            <button
+              type="button"
+              aria-expanded={edgePopoverOpen}
+              onClick={() => setEdgePopoverOpen((v) => !v)}
+            >
+              边缘与融合 ▾
+            </button>
+            {edgePopoverOpen && (
+              <div className="edge-popover-card" role="dialog" aria-label="边缘羽化与融合策略">
+                <label className="td-field">
+                  <span>边缘羽化半径 · {stack.featherPx}px</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={64}
+                    value={stack.featherPx}
+                    onChange={(e) => commitVectorState({ ...stack, featherPx: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="td-field">
+                  <span>选区外扩/收缩 · {stack.expandPx > 0 ? `+${stack.expandPx}` : stack.expandPx}px</span>
+                  <input
+                    type="range"
+                    min={-32}
+                    max={64}
+                    value={stack.expandPx}
+                    onChange={(e) => commitVectorState({ ...stack, expandPx: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="td-field">
+                  <span>非选区保护模式</span>
+                  <select
+                    aria-label="精修融合策略"
+                    value={stack.fusionMode}
+                    onChange={(e) => commitVectorState({ ...stack, fusionMode: e.target.value })}
+                  >
+                    <option value="pixel-lock">像素级锁死（实拍图修字/去瑕推荐）</option>
+                    <option value="model-full">全局光影融合（换大背景/改构图）</option>
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
+
           <button type="button" aria-pressed={previewMode === 'alpha'} onClick={() => setPreviewMode((m) => (m === 'tint' ? 'alpha' : 'tint'))}>
-            {previewMode === 'alpha' ? '黑白 Alpha' : '红膜视图'}
+            {previewMode === 'alpha' ? 'Alpha 视图' : '红膜视图'}
           </button>
           <button
             type="button"
@@ -345,63 +434,10 @@ export default function StudioMaskCanvas({
             按住看原图
           </button>
           <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>
-            {Math.round(zoom * 100)}% · 复位
+            {Math.round(zoom * 100)}%
           </button>
         </div>
       </div>
-
-      <div className="studio-mask-params">
-        {(tool === 'brush' || tool === 'eraser') && (
-          <label>
-            画笔 {brushPx}px
-            <input type="range" min={6} max={180} value={brushPx} onChange={(e) => setBrushPx(Number(e.target.value))} />
-          </label>
-        )}
-        <label>
-          羽化 {stack.featherPx}px
-          <input
-            type="range"
-            min={0}
-            max={64}
-            value={stack.featherPx}
-            onChange={(e) => syncMaskOutputs({ ...stack, featherPx: Number(e.target.value) })}
-          />
-        </label>
-        <label>
-          外扩 {stack.expandPx > 0 ? `+${stack.expandPx}` : stack.expandPx}px
-          <input
-            type="range"
-            min={-32}
-            max={64}
-            value={stack.expandPx}
-            onChange={(e) => syncMaskOutputs({ ...stack, expandPx: Number(e.target.value) })}
-          />
-        </label>
-        <label className="studio-fusion-select">
-          融合策略
-          <select
-            aria-label="精修融合策略"
-            value={stack.fusionMode}
-            onChange={(e) => syncMaskOutputs({ ...stack, fusionMode: e.target.value })}
-          >
-            <option value="model-full">语境光影融合（适合文生图/改构图）</option>
-            <option value="pixel-lock">非选区像素锁死（适合实拍商品修瑕）</option>
-          </select>
-        </label>
-      </div>
-
-      {pins?.length > 0 && (
-        <div className="spatial-pin-strip" aria-label="空间锚点列表">
-          {pins.map((pin) => (
-            <span key={pin.id} className="spatial-pin-chip">
-              <button type="button" onClick={() => onInsertPinToken?.(`@位置${pin.index}`)}>
-                📍 @位置{pin.index}
-              </button>
-              <button type="button" aria-label={`移除位置 ${pin.index}`} onClick={() => removePin(pin.id)}>×</button>
-            </span>
-          ))}
-        </div>
-      )}
 
       <div
         ref={viewportRef}
@@ -431,7 +467,7 @@ export default function StudioMaskCanvas({
                 y={draftShape.y * 1000}
                 width={draftShape.w * 1000}
                 height={draftShape.h * 1000}
-                fill="rgba(255,90,54,0.22)"
+                fill="rgba(255,90,54,0.24)"
                 stroke="#FF5A36"
                 strokeWidth="3"
                 strokeDasharray="8 6"
@@ -440,7 +476,7 @@ export default function StudioMaskCanvas({
             {draftShape?.type === 'lasso' && draftShape.points.length > 1 && (
               <polygon
                 points={draftShape.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
-                fill="rgba(255,90,54,0.2)"
+                fill="rgba(255,90,54,0.22)"
                 stroke="#FF5A36"
                 strokeWidth="3"
               />
@@ -449,31 +485,55 @@ export default function StudioMaskCanvas({
               <polyline
                 points={draftShape.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
                 fill="none"
-                stroke={draftShape.mode === 'erase' ? '#38BDF8' : 'rgba(255,90,54,0.75)'}
+                stroke={draftShape.mode === 'erase' ? '#38BDF8' : 'rgba(255,90,54,0.82)'}
                 strokeWidth={Math.max(4, draftShape.radiusNorm * 2000)}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )}
+            {(pins || []).map((pin) => (
+              <circle
+                key={`ring-${pin.id}`}
+                cx={pin.x * 1000}
+                cy={pin.y * 1000}
+                r={(pin.radiusNorm || 0.06) * 1000}
+                fill="rgba(255,90,54,0.16)"
+                stroke="#FF5A36"
+                strokeWidth="2.5"
+                strokeDasharray="6 4"
+              />
+            ))}
           </svg>
 
           {(pins || []).map((pin) => (
-            <button
+            <div
               key={pin.id}
-              type="button"
               className="spatial-pin-marker"
               style={{ left: `${pin.x * 100}%`, top: `${pin.y * 100}%` }}
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => onInsertPinToken?.(`@位置${pin.index}`)}
-              title={`点击在提示词插入 @位置${pin.index}`}
             >
-              {pin.index}
-            </button>
+              <button
+                type="button"
+                className="spatial-pin-badge"
+                onClick={() => appendPinTokenToInstruction(`@位置${pin.index}`)}
+                title={`点击引用 @位置${pin.index}`}
+              >
+                📍{pin.index}
+              </button>
+              <button
+                type="button"
+                className="spatial-pin-del"
+                aria-label={`移除位置 ${pin.index}`}
+                onClick={() => removePin(pin.id)}
+              >
+                ×
+              </button>
+            </div>
           ))}
 
           {cursorPos && (tool === 'brush' || tool === 'eraser') && (
             <span
-              className="brush-cursor-ring"
+              className={`brush-cursor-ring ${tool === 'eraser' ? 'eraser' : ''}`}
               style={{
                 left: `${cursorPos.x}px`,
                 top: `${cursorPos.y}px`,
@@ -483,6 +543,66 @@ export default function StudioMaskCanvas({
             />
           )}
         </div>
+      </div>
+
+      {/* Docked Contextual In-Canvas Refine Command Bar (Zero Cross-Screen Eye Jumping!) */}
+      <div className="in-canvas-refine-dock" aria-label="原位精修指令舱">
+        <div className="refine-dock-input-row">
+          {onAddReferenceClick && (
+            <button
+              type="button"
+              className="refine-ref-btn"
+              disabled={disabled || busy}
+              onClick={onAddReferenceClick}
+              title="上传参考图配合选区替换材质或元素"
+            >
+              + 参考图{referenceCount > 0 ? ` (${referenceCount})` : ''}
+            </button>
+          )}
+          <input
+            ref={instructionInputRef}
+            type="text"
+            aria-label="局部精修指令"
+            disabled={disabled || busy}
+            value={refineInstruction}
+            onChange={(e) => onRefineInstructionChange?.(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && !busy && !disabled) {
+                e.preventDefault()
+                onSubmitRefine?.()
+              }
+            }}
+            placeholder={
+              hasAnySelection
+                ? '描述已选区域要怎么改（如：把标题改成“智享协同”，或换成木质咖啡杯），按 Enter 直接精修…'
+                : '第 1 步：用上方「画笔 / 框选 / 点选定位」在图上标出要修改的位置…'
+            }
+          />
+          <VoiceDraftCapsule voice={voice} disabled={disabled || busy} />
+          <button
+            type="button"
+            className="secondary-btn slim"
+            disabled={disabled || busy || !hasAnySelection}
+            onClick={() => onEraseTextRefine?.()}
+            title="擦除选区内乱码/旧文字并自动生成可双击编辑的矢量文字层"
+          >
+            擦除文字换层
+          </button>
+          <button
+            type="button"
+            className="primary-btn refine-submit-btn"
+            disabled={disabled || busy || !hasAnySelection}
+            onClick={() => onSubmitRefine?.()}
+          >
+            {busy ? '精修中…' : '开始精修'}
+          </button>
+        </div>
+        {voice.recording && (
+          <div className="voice-inline-livebar compact" role="status">
+            <span className="voice-live-text">{voice.liveText || '正在聆听局部修改要求…'}</span>
+            <button type="button" className="voice-cancel-link" onClick={voice.cancelDictation}>取消</button>
+          </div>
+        )}
       </div>
     </div>
   )

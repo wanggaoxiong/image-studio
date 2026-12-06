@@ -10,11 +10,89 @@ export const LOGO_GEOMETRIES = Object.freeze([
 ])
 
 export const LOGO_PALETTES = Object.freeze([
-  { id: 'copper-dark', label: '暗房曜石铜', bg: '#18181B', primary: '#E07A43', accent: '#F7C59F', fg: '#FAFAFA' },
-  { id: 'warm-cream', label: '暖米赤陶', bg: '#FAF3EA', primary: '#B35D2F', accent: '#DF9A6C', fg: '#1F1914' },
-  { id: 'cobalt-ink', label: '深海钴蓝', bg: '#0F172A', primary: '#38BDF8', accent: '#818CF8', fg: '#F8FAFC' },
-  { id: 'emerald-studio', label: '松石暗绿', bg: '#111C18', primary: '#34D399', accent: '#A7F3D0', fg: '#F0FDF4' },
+  { id: 'indigo-dark', label: '电光钴蓝', bg: '#111318', primary: '#3B82F6', accent: '#93C5FD', fg: '#F8FAFC', brandAccent: '#2563EB' },
+  { id: 'copper-dark', label: '曜石暖铜', bg: '#18181B', primary: '#E07A43', accent: '#F7C59F', fg: '#FAFAFA', brandAccent: '#D96B38' },
+  { id: 'emerald-studio', label: '翡翠暗青', bg: '#0F1A17', primary: '#10B981', accent: '#6EE7B7', fg: '#F0FDF4', brandAccent: '#0D9488' },
+  { id: 'violet-ink', label: '极光靛紫', bg: '#141122', primary: '#8B5CF6', accent: '#C4B5FD', fg: '#FAF5FF', brandAccent: '#7C3AED' },
 ])
+
+export const BRAND_ACCENT_PRESETS = Object.freeze([
+  { id: 'blue', label: '科技蓝', hex: '#2563EB', darkHex: '#3B82F6' },
+  { id: 'coral', label: '暗房橙', hex: '#DC5A2A', darkHex: '#E87348' },
+  { id: 'teal', label: '松石青', hex: '#0D9488', darkHex: '#14B8A6' },
+  { id: 'violet', label: '极光紫', hex: '#7C3AED', darkHex: '#8B5CF6' },
+  { id: 'slate', label: '极简黑', hex: '#18181B', darkHex: '#6366F1' },
+])
+
+export function renderDefaultStudioMarkSvg(accent = '#2563EB') {
+  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accent || '')) ? accent : '#2563EB'
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Studio Emblem">
+  <defs>
+    <linearGradient id="ism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${safeAccent}"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#14161B"/>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="18" fill="none" stroke="url(#ism)" stroke-width="4.5"/>
+  <rect x="23" y="23" width="18" height="18" rx="5.5" transform="rotate(15 32 32)" fill="url(#ism)"/>
+  <circle cx="32" cy="32" r="4.8" fill="#14161B"/>
+  <circle cx="42.5" cy="21" r="2.6" fill="#FFFFFF"/>
+</svg>`
+}
+
+export function getDefaultBrandLogoUrl(accent = '#2563EB') {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(renderDefaultStudioMarkSvg(accent))}`
+}
+
+/**
+ * Sanitizes an uploaded SVG string by stripping script/foreignObject/iframe/event-handler vectors.
+ */
+export function sanitizeCustomBrandSvg(rawSvg) {
+  const text = String(rawSvg || '').trim()
+  if (!text.includes('<svg') || !text.includes('</svg>')) {
+    throw new Error('上传的 SVG 文件不包含有效的 <svg> 根节点。')
+  }
+  if (text.length > 512 * 1024) {
+    throw new Error('SVG 文件体积不能超过 512KB。')
+  }
+  const cleaned = text
+    .replace(/<\?(?:xml|php)[\s\S]*?\?>/gi, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|audio|video)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|audio|video)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*(?:javascript:|data:text\/html)[^"]*"|'\s*(?:javascript:|data:text\/html)[^']*')/gi, '')
+  if (!cleaned.includes('<svg')) {
+    throw new Error('SVG 安全清洗后内容为空，请上传标准纯图形 SVG。')
+  }
+  return cleaned
+}
+
+export function deriveBrandAccentCssVars(accentHex = '#2563EB', theme = 'light') {
+  const valid = /^#([0-9a-fA-F]{6})$/.exec(String(accentHex || '').trim())
+  const baseHex = valid ? `#${valid[1]}` : '#2563EB'
+  // If user chose pure near-black (#18181B) in light mode, auto-lift to readable indigo in dark mode!
+  const r = parseInt(baseHex.slice(1, 3), 16)
+  const g = parseInt(baseHex.slice(3, 5), 16)
+  const b = parseInt(baseHex.slice(5, 7), 16)
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+  if (theme === 'dark' && lum < 0.22) {
+    return {
+      '--brand-accent': '#3B82F6',
+      '--brand-accent-deep': '#93C5FD',
+      '--brand-accent-soft': 'rgba(59, 130, 246, 0.18)',
+    }
+  }
+  const deepen = (c) => Math.max(0, Math.min(255, Math.round(c * (theme === 'dark' ? 1.18 : 0.84))))
+  const deepHex = `#${[deepen(r), deepen(g), deepen(b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  return {
+    '--brand-accent': baseHex,
+    '--brand-accent-deep': deepHex,
+    '--brand-accent-soft': `rgba(${r}, ${g}, ${b}, ${theme === 'dark' ? '0.18' : '0.10'})`,
+  }
+}
 
 function escapeXml(value) {
   return String(value || '')

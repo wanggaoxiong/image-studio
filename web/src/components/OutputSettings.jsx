@@ -6,9 +6,19 @@ const qualityLabels = {
   high: '精细 · high', xhigh: '极高 · xhigh', max: '最高 · max',
 }
 const sizeLabels = {
-  auto: '自动尺寸', '1024x1024': '1024 × 1024',
-  '1536x1024': '1536 × 1024', '1024x1536': '1024 × 1536',
-  '3840x2160': '3840 × 2160', '2160x3840': '2160 × 3840',
+  auto: '自动匹配原图比例',
+  '1024x1024': '1:1 方图 · 主图 (1024²)',
+  '1536x1024': '3:2 横版 · 海报 (1536×1024)',
+  '1024x1536': '2:3 竖版 · 种草 (1024×1536)',
+  '1536x864': '16:9 宽屏 · 横幅 (1536×864)',
+  '864x1536': '9:16 竖屏 · 手机海报 (864×1536)',
+  '2048x2048': '1:1 2K 方图 (2048²)',
+  '2048x1152': '16:9 2K 宽屏 (2048×1152)',
+  '1152x2048': '9:16 2K 竖屏 (1152×2048)',
+  '2560x1440': '16:9 QHD 宽屏 (2560×1440)',
+  '1440x2560': '9:16 QHD 竖屏 (1440×2560)',
+  '3840x2160': '16:9 4K 超清横屏 (3840×2160)',
+  '2160x3840': '9:16 4K 超清竖屏 (2160×3840)',
 }
 
 export default function OutputSettings({
@@ -21,13 +31,9 @@ export default function OutputSettings({
   const error = validateSize(model, resolvedSize)
   return (
     <section className="output-settings" aria-label="输出参数">
-      <div className="output-model-summary">
-        <strong>{caps.label}</strong>
-        <span>{caps.transparent ? '支持透明 PNG' : '不透明输出'}{caps.customSize ? ' · 最高 4K' : ''}</span>
-      </div>
       {!caps.known && <p className="output-warning">模型能力未识别。若使用自定义部署名，请在连接设置中选择对应的实际模型。</p>}
       <fieldset disabled={disabled} className="output-fieldset">
-        <div className="control-grid compact-pill-controls">
+        <div className="control-grid compact-pill-controls output-2x2-grid">
           <label className="field compact-field control-card">
             <span>尺寸</span>
             <select aria-label="输出尺寸" value={size} onChange={(event) => onSizeChange(event.target.value)}>

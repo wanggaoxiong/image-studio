@@ -263,7 +263,14 @@ test('Phase 3 Web RBAC, Idempotent Usage Ledger, BYOK, Freeze/Delete Guards, WeC
   const viewerProjects = await callApi('/api/web-projects', { cookie: viewerCookie })
   assert.equal(viewerProjects.json.projects.length, 0)
 
-  // 7. WeChat Read-Only Share Link (`/s/:token`): high entropy, zero admin/secret dead links, instant revoke
+  // 7. White-Label Brand Sync + WeChat Read-Only Share Link (`/s/:token`) + Finance CSV Reconciliation
+  const setBrand = await callApi('/api/admin/settings', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: { brandSettings: { brandName: 'Acme 视觉中心', accentColor: '#0D9488' } },
+  })
+  assert.equal(setBrand.status, 200)
+
   const shareCreate = await callApi('/api/shares', {
     method: 'POST',
     cookie: creatorCookie,
@@ -286,9 +293,23 @@ test('Phase 3 Web RBAC, Idempotent Usage Ledger, BYOK, Freeze/Delete Guards, WeC
   assert.match(publicShareRes.headers.get('cache-control') || '', /no-store/i)
   const shareHtml = await publicShareRes.text()
   assert.match(shareHtml, /og:title/)
+  assert.match(shareHtml, /Acme 视觉中心/)
   assert.ok(!shareHtml.includes('/api/admin'))
   assert.ok(!shareHtml.includes('/api/config'))
   assert.ok(!shareHtml.includes('platform-owner-secret-key-9999'))
+
+  // Finance CSV Ledger Export: Owner 200 with UTF-8 BOM + Platform vs BYOK split; Admin/Creator 403
+  assert.equal((await callApi('/api/admin/ledger.csv', { cookie: adminCookie })).status, 403)
+  const csvRes = await fetch(`${origin}/api/admin/ledger.csv?hours=24`, {
+    headers: { Origin: origin, 'X-Image-Studio-Token': sessionToken, Cookie: ownerCookie },
+  })
+  assert.equal(csvRes.status, 200)
+  const rawCsvBytes = new Uint8Array(await csvRes.arrayBuffer())
+  assert.deepEqual([...rawCsvBytes.slice(0, 3)], [0xef, 0xbb, 0xbf]) // Real UTF-8 BOM for Excel
+  const csvText = new TextDecoder('utf-8').decode(rawCsvBytes)
+  assert.ok(csvText.startsWith('时间(UTC),单据号'))
+  assert.match(csvText, /平台统付池/)
+  assert.match(csvText, /成员自备BYOK/)
 
   await callApi('/api/shares/revoke', {
     method: 'POST',

@@ -992,7 +992,8 @@ async function handleRequest(request, response) {
       }
       studioDb.recordOpsReach({ channel: 'wechat_share', actionName: 'view_share', savedSecondsEst: 30 })
       const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
-      const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`)
+      const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
+      const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`, brandName)
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'private, no-store, max-age=0',
@@ -1753,6 +1754,21 @@ async function handleRequest(request, response) {
       if (request.method === 'GET' && requestPathname === '/api/admin/telemetry') {
         const hours = Number(parsedUrl.searchParams.get('hours') || 24)
         sendJson(response, 200, studioDb.queryFourLayerTelemetry({ windowHours: hours }))
+        return
+      }
+
+      if (request.method === 'GET' && requestPathname === '/api/admin/ledger.csv') {
+        const hours = Number(parsedUrl.searchParams.get('hours') || 720)
+        const csvText = studioDb.exportUsageLedgerCsv({ windowHours: hours })
+        const buf = Buffer.from(csvText, 'utf8')
+        const dateStamp = new Date().toISOString().slice(0, 10)
+        response.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Length': buf.byteLength,
+          'Content-Disposition': `attachment; filename="finops-ledger-${dateStamp}.csv"`,
+          'Cache-Control': 'no-store',
+        })
+        response.end(buf)
         return
       }
 

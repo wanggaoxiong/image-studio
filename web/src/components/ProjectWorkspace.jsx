@@ -13,6 +13,7 @@ import { apiFetch, unlockStudioAccess } from '../api.js'
 import { projectStore, libraryStore, embedProjectImages } from '../projectStore.js'
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
+import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl } from '../../shared/brand-logo.mjs'
 
 function readInitialTheme() {
   try { return localStorage.getItem('image-studio-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
@@ -64,7 +65,24 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem('image-studio-theme', theme) } catch {}
-  }, [theme])
+    const accentVars = deriveBrandAccentCssVars(brandLogo?.accentColor || '#2563EB', theme)
+    for (const [k, v] of Object.entries(accentVars)) {
+      document.documentElement.style.setProperty(k, v)
+    }
+  }, [brandLogo?.accentColor, theme])
+
+  useEffect(() => {
+    const activeBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
+    document.title = name ? `${name} · ${activeBrandName}` : activeBrandName
+    const iconHref = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#2563EB')
+    let link = document.querySelector("link[rel='icon']")
+    if (!link) {
+      link = document.createElement('link')
+      link.rel = 'icon'
+      document.head.appendChild(link)
+    }
+    link.href = iconHref
+  }, [brandLogo?.accentColor, brandLogo?.brandName, brandLogo?.svgDataUrl, name])
 
   useEffect(() => {
     const onBeforeInstall = (e) => { e.preventDefault(); setPwaPrompt(e) }
@@ -236,13 +254,24 @@ export default function ProjectWorkspace() {
     }
   }, [bootWorkspace])
 
-  const changed = useCallback((workspace) => {
+  const changed = useCallback((workspace, options = {}) => {
     if (!latest.current || suspendedProject.current===latest.current.id) return
+    if (options.silent) {
+      // Ephemeral UI tab/pagination state: keep memory snapshot current without triggering background disk I/O!
+      latest.current = { ...latest.current, workspace }
+      return
+    }
     latest.current = { ...latest.current, workspace, sequence: latest.current.sequence + 1 }
-    setStatus('有更改，等待保存')
     setInterrupted(countInterrupted(workspace))
     clearTimeout(timer.current)
-    timer.current = setTimeout(() => { save().catch(() => {}) }, 500)
+    // 2.5s idle-coalesced background save + requestIdleCallback prevents main-thread jank during strokes/typing!
+    timer.current = setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => { save().catch(() => {}) }, { timeout: 1200 })
+      } else {
+        save().catch(() => {})
+      }
+    }, 2500)
   }, [save])
   const checkpoint = useCallback(async (workspace) => {
     changed(workspace)
@@ -310,6 +339,12 @@ export default function ProjectWorkspace() {
         event.returnValue = ''
       }
     }
+    const onBeforeUnloadFlush = () => {
+      if (latest.current && latest.current.sequence !== latest.current.savedSequence) {
+        save().catch(() => {})
+      }
+    }
+    window.addEventListener('pagehide', onBeforeUnloadFlush)
     if (!off) window.addEventListener('beforeunload', beforeUnload)
     const shortcut = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
@@ -317,7 +352,7 @@ export default function ProjectWorkspace() {
       }
     }
     window.addEventListener('keydown', shortcut)
-    return () => { off?.(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('keydown', shortcut) }
+    return () => { off?.(); window.removeEventListener('pagehide', onBeforeUnloadFlush); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('keydown', shortcut) }
   }, [prepareClose, save])
 
   useEffect(()=>{
@@ -364,11 +399,15 @@ export default function ProjectWorkspace() {
     setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null } : curr))
   }
 
+  const effectiveBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
+  const effectiveLogoUrl = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#2563EB')
+
   if (authInfo?.studioMode === 'web' && !authInfo.authenticated && !accessPrompt) {
     return (
       <div className="project-workspace">
         <WebAuthGate
           initialized={authInfo.initialized}
+          brandLogo={brandLogo}
           onAuthenticated={async (user) => {
             const nextAuth = { ...authInfo, initialized: true, authenticated: true, user }
             setAuthInfo(nextAuth)
@@ -382,39 +421,71 @@ export default function ProjectWorkspace() {
   return (
     <div className="project-workspace">
       <header className="project-bar studio-appbar" aria-label="项目管理">
-        <div className="compact-brand" aria-label={brandLogo?.brandName || 'Image Studio'}>
-          {brandLogo?.svgDataUrl ? (
-            <img src={brandLogo.svgDataUrl} alt="" className="compact-brand-img" aria-hidden="true" />
-          ) : (
-            <span aria-hidden="true">▧</span>
-          )}
-          {' '}{brandLogo?.brandName || 'Image Studio'}
-        </div>
+        <button
+          type="button"
+          className="compact-brand"
+          aria-label={effectiveBrandName}
+          title={isOwnerRole ? '点击定制品牌 Logo 与全站换肤' : effectiveBrandName}
+          onClick={() => { if (isOwnerRole) setLogoModalOpen(true) }}
+        >
+          <img src={effectiveLogoUrl} alt="" className="compact-brand-img" aria-hidden="true" />
+          <span>{effectiveBrandName}</span>
+        </button>
+
         <ToolbarMenu ariaLabel="项目菜单" align="left" className="project-switcher" disabled={!ready || switching} label={<><span className="project-current-name" title={name || '选择项目'}>{project?name || '未命名项目':'选择项目'}</span><span aria-hidden="true">⌄</span></>}>
-          {close=><><span className="popover-heading">项目</span><label className="popover-field">切换项目<select aria-label="打开项目" value={project?.id || ''} disabled={!ready || busy || switching} onChange={event=>{close();switchProject(event.target.value)}}><option value="" disabled>打开项目…</option>{project && !projects.some(item=>item.id===project.id) && <option value={project.id}>{name || '未命名项目'}</option>}{projects.filter(item=>!item.deletedAt).map(item=><option key={item.id} value={item.id}>{item.name} · {item.assetCount || 0} 素材 / {item.resultCount || 0} 结果</option>)}</select></label>
-          <button aria-label="保存项目" disabled={!project || switching || isViewerOnly} onClick={()=>{close();save().catch(()=>{})}}>保存项目 <kbd>⌘S</kbd></button>
+          {close=><><span className="popover-heading">当前工作项目</span>
+          <label className="popover-field">快速切换项目<select aria-label="打开项目" value={project?.id || ''} disabled={!ready || busy || switching} onChange={event=>{close();switchProject(event.target.value)}}><option value="" disabled>打开项目…</option>{project && !projects.some(item=>item.id===project.id) && <option value={project.id}>{name || '未命名项目'}</option>}{projects.filter(item=>!item.deletedAt).map(item=><option key={item.id} value={item.id}>{item.name} · {item.assetCount || 0} 素材 / {item.resultCount || 0} 结果</option>)}</select></label>
+          <button aria-label="保存项目" disabled={!project || switching || isViewerOnly} onClick={()=>{close();save().catch(()=>{})}}>立即保存 <kbd>⌘S</kbd></button>
           <button disabled={!project || switching || isViewerOnly} onClick={()=>{close();setRenameDraft(name);setRenaming(true)}}>重命名项目</button>
-          <div className="popover-divider"/><button disabled={!ready || busy || switching || isViewerOnly} onClick={()=>{close();switchProject('')}}>新建项目</button><button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
           <div className="popover-divider"/>
-          <button onClick={()=>{close();setTheme(t=>t==='dark'?'light':'dark')}}>{theme==='dark'?'☀️ 切换暖米明亮主题':'🌙 切换深色暗房主题'}</button>
-          <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌 Logo 工坊</button>
-          {pwaPrompt && <button onClick={()=>{close();pwaPrompt.prompt();setPwaPrompt(null)}}>安装到桌面 / 主屏幕</button>}
-          {isOwnerRole && <button onClick={()=>{close();setAdminOpen(true)}}>管理控制台 (Owner)</button>}
-          <button onClick={()=>{close();setVersionOpen(true)}}>版本与构建</button>
-          {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.username} · {authInfo?.user?.role}）</button></>}
+          <button disabled={!ready || busy || switching || isViewerOnly} onClick={()=>{close();switchProject('')}}>新建项目</button>
+          <button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
           </>}
         </ToolbarMenu>
-        {!error && <span className="project-save-status compact-save" role="status" title={status}>{isViewerOnly?'只读审阅模式':status==='已保存到本机'?'✓ 已保存':status==='有更改，等待保存'?'待保存':status}</span>}
+
+        {!error && (
+          <span className="project-save-status compact-save" role="status" title={status}>
+            {isViewerOnly ? '只读审阅' : status === '保存中…' ? '同步中' : ''}
+          </span>
+        )}
         {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
-        <div className="appbar-right" ref={setHeaderTarget}/>
+
+        <div className="appbar-right">
+          <div className="appbar-portal-slot" ref={setHeaderTarget}/>
+          <button
+            type="button"
+            className="appbar-icon-btn"
+            aria-label={theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}
+            title={theme === 'dark' ? '切换到瑞士中性灰白主题' : '切换到曜石暗房主题'}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            ) : (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            )}
+          </button>
+
+          <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
+            {close=><>
+              <span className="popover-heading">品牌与系统治理</span>
+              {isOwnerRole && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
+              {pwaPrompt && <button onClick={()=>{close();pwaPrompt.prompt();setPwaPrompt(null)}}>安装到桌面 / 主屏幕</button>}
+              <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
+              {isOwnerRole && <button onClick={()=>{close();setAdminOpen(true)}}>系统治理与对账台</button>}
+              {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.username} · {authInfo?.user?.role}）</button></>}
+            </>}
+          </ToolbarMenu>
+        </div>
       </header>
+
       <TodayStatusStrip summary={todaySummary} interruptedCount={0} />
       {error && <div className="project-error-banner" role="alert"><span>{error}</span><button onClick={()=>save().catch(()=>{})} disabled={!project || switching}>重试保存</button></div>}
       {interrupted>0 && recoveryDetails && <div className="project-recovery-details"><strong>上次任务未收到完整结果</strong><p>成功结果已保留，不会自动重新发起请求。请在主体清单或队列查看中断项，确认后手动继续。云端可能仍已处理或计费。</p><button onClick={()=>setRecoveryDetails(false)}>收起说明</button></div>}
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
-        <App headerTarget={headerTarget} templates={library?.templates || []} onTemplateCommand={updateTemplates} projectId={project.id} projectName={name} readOnly={isViewerOnly} onGenerationSettled={refreshTodaySummary} key={project.id} initialWorkspace={project.workspace} onWorkspaceChange={changed} onCheckpoint={checkpoint} onBusyChange={onBusy} />
-      </div> : <div className="project-home"><h1>{brandLogo?.brandName || 'Image Studio'}</h1><p>{ready?'选择一个项目继续，或创建新项目。我的模板可在所有项目中使用。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button className="primary-btn" onClick={()=>switchProject('')} disabled={switching || isViewerOnly}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
+        <App headerTarget={headerTarget} brandLogo={brandLogo} templates={library?.templates || []} onTemplateCommand={updateTemplates} projectId={project.id} projectName={name} readOnly={isViewerOnly} onGenerationSettled={refreshTodaySummary} key={project.id} initialWorkspace={project.workspace} onWorkspaceChange={changed} onCheckpoint={checkpoint} onBusyChange={onBusy} />
+      </div> : <div className="project-home"><div className="project-home-brand"><img src={effectiveLogoUrl} alt="" className="project-home-logo" /><h1>{effectiveBrandName}</h1></div><p>{ready?'选择一个项目继续创作，或新建空白工作台。模板库在所有项目间自动共享。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button className="primary-btn" onClick={()=>switchProject('')} disabled={switching || isViewerOnly}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
       {logoModalOpen && <BrandLogoModal currentLogo={brandLogo} onApplyLogo={applyCustomLogo} onClose={()=>setLogoModalOpen(false)}/>}

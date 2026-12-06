@@ -15,10 +15,11 @@ function escapeHtml(value) {
  * - Dynamic OpenGraph (`og:title`, `og:description`, `og:image`) for WeChat / social cards
  * - Long-press saveable comparison / result image
  */
-export function renderReadOnlyShareHtml(shareRecord, originUrl = '') {
-  const title = escapeHtml(shareRecord.title || 'Image Studio 视觉成果分享')
+export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameInput = '') {
+  const brandName = escapeHtml(String(brandNameInput || 'Image Studio').trim() || 'Image Studio')
+  const title = escapeHtml(shareRecord.title || `${brandName} 视觉成果分享`)
   const workflow = escapeHtml(shareRecord.workflow_label || 'AI 视觉创作')
-  const excerpt = escapeHtml(shareRecord.prompt_excerpt || '由 Image Studio 生成并分享的只读视觉作品。')
+  const excerpt = escapeHtml(shareRecord.prompt_excerpt || `由 ${brandName} 生成并分享的只读视觉作品。`)
   const token = escapeHtml(shareRecord.token)
   const ogImage = `${escapeHtml(originUrl)}/s/${token}/og.png`
   const hasBefore = Boolean(shareRecord.before_data_url && String(shareRecord.before_data_url).startsWith('data:image/'))
@@ -29,7 +30,7 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '') {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
-  <title>${title} · Image Studio</title>
+  <title>${title} · ${brandName}</title>
   <meta property="og:type" content="website" />
   <meta property="og:title" content="${title}" />
   <meta property="og:description" content="${workflow} · ${excerpt}" />
@@ -125,7 +126,7 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '') {
     </section>
     <p class="prompt">${excerpt}</p>
     <footer>
-      <span>Image Studio 只读分享快照</span>
+      <span>${brandName} · 只读分享快照</span>
       <span>手机端可直接长按上方结果图保存</span>
     </footer>
   </main>

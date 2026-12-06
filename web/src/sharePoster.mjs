@@ -21,6 +21,8 @@ function drawContained(ctx, img, x, y, boxW, boxH) {
 
 export async function renderComparisonPosterDataUrl({
   title = 'Image Studio 作品对比',
+  brandName = 'Image Studio',
+  accentColor = '#2563EB',
   workflowLabel = 'AI 视觉创作',
   beforeUrl = '',
   afterUrl = '',
@@ -78,18 +80,18 @@ export async function renderComparisonPosterDataUrl({
   ctx.roundRect(pad, cursorY, innerW, slotH, 24)
   ctx.fill()
   drawContained(ctx, afterImg, pad + 24, cursorY + 48, innerW - 48, slotH - 68)
-  ctx.fillStyle = '#B35D2F'
+  ctx.fillStyle = accentColor || '#2563EB'
   ctx.beginPath()
   ctx.roundRect(pad + 20, cursorY + 16, 132, 38, 12)
   ctx.fill()
-  ctx.fillStyle = '#FFF8F2'
+  ctx.fillStyle = '#FFFFFF'
   ctx.font = '600 20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
   ctx.fillText('生成结果', pad + 44, cursorY + 42)
 
   // Footer
   ctx.fillStyle = '#71717A'
   ctx.font = '500 22px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
-  ctx.fillText('Created with Image Studio · 长按保存高清对比图', pad, height - 42)
+  ctx.fillText(`${brandName || 'Image Studio'} · 长按保存高清对比图`, pad, height - 42)
 
   return canvas.toDataURL('image/png')
 }

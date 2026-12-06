@@ -1,7 +1,10 @@
 import React, { useState } from 'react'
 import { apiFetch } from '../../api.js'
+import { getDefaultBrandLogoUrl } from '../../../shared/brand-logo.mjs'
 
-export default function WebAuthGate({ initialized, onAuthenticated }) {
+export default function WebAuthGate({ initialized, brandLogo, onAuthenticated }) {
+  const brandTitle = brandLogo?.brandName || 'Image Studio'
+  const logoSrc = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor)
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -36,14 +39,15 @@ export default function WebAuthGate({ initialized, onAuthenticated }) {
 
   return (
     <div className="web-auth-gate">
-      <section className="workflow-dialog rename-dialog" aria-label={initialized ? '登录 Image Studio' : '初始化 Owner 管理员'}>
-        <header>
+      <section className="workflow-dialog web-auth-card" aria-label={initialized ? `登录 ${brandTitle}` : '初始化 Owner 管理员'}>
+        <header className="web-auth-header">
+          <img src={logoSrc} alt="" className="web-auth-logo" aria-hidden="true" />
           <div>
-            <h2>{initialized ? '登录 Image Studio 团队工作台' : '初始化唯一 Owner 账号'}</h2>
+            <h2>{initialized ? `登录 ${brandTitle}` : `初始化 ${brandTitle} 管理员`}</h2>
             <p>
               {initialized
-                ? '使用管理员分配的账号登录；不同成员项目与配额彼此独立隔离。'
-                : '首次启动 Web 团队模式，请创建唯一 Owner 站长账号以管理模型密钥池、成员配额与版本升级。'}
+                ? '使用管理员分配的账号登录；成员项目、模板与配额独立隔离。'
+                : '首次启动 Web 团队模式，请创建唯一 Owner 账号以管理密钥池、成员配额与版本升级。'}
             </p>
           </div>
         </header>

@@ -7,6 +7,8 @@ import { renderComparisonPosterDataUrl } from '../../sharePoster.mjs'
 export default function ShareDialog({
   projectId = '',
   projectName = 'Image Studio',
+  brandName = 'Image Studio',
+  accentColor = '#2563EB',
   workflowLabel = 'AI 视觉创作',
   beforeUrl = '',
   afterUrl = '',
@@ -38,14 +40,16 @@ export default function ShareDialog({
     loadShares()
     if (afterUrl) {
       renderComparisonPosterDataUrl({
-        title: projectName || 'Image Studio 作品对比',
+        title: projectName || `${brandName} 作品对比`,
+        brandName,
+        accentColor,
         workflowLabel,
         beforeUrl,
         afterUrl,
         modelLabel,
       }).then(setPosterUrl).catch(() => {})
     }
-  }, [afterUrl, beforeUrl, modelLabel, projectName, workflowLabel])
+  }, [accentColor, afterUrl, beforeUrl, brandName, modelLabel, projectName, workflowLabel])
 
   async function handleCreateLink() {
     if (!afterUrl) return

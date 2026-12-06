@@ -36,6 +36,9 @@ import {
 import {
   generateBrandLogoCandidates,
   encodePngBuffersToIco,
+  sanitizeCustomBrandSvg,
+  deriveBrandAccentCssVars,
+  renderDefaultStudioMarkSvg,
 } from '../web/shared/brand-logo.mjs'
 import {
   sealSecret,
@@ -188,6 +191,18 @@ test('Brand Logo SVG Studio & ICO encoder + AES-256-GCM Secret Vault + Orphan As
   assert.equal(ico[4], 2) // 2 entries
   assert.equal(ico[6], 32)
   assert.equal(ico[6 + 16], 0) // 256 encoded as 0 in ICO spec
+
+  // Custom enterprise SVG upload sanitizer & dark-mode brand contrast lift
+  const dirtySvg = '<svg viewBox="0 0 64 64" onload="alert(1)"><script>evil()</script><foreignObject><div>bad</div></foreignObject><a href="javascript:alert(2)"><circle cx="32" cy="32" r="20"/></a></svg>'
+  const cleanSvg = sanitizeCustomBrandSvg(dirtySvg)
+  assert.ok(!cleanSvg.includes('<script'))
+  assert.ok(!cleanSvg.includes('onload'))
+  assert.ok(!cleanSvg.includes('javascript:'))
+  assert.ok(!cleanSvg.includes('foreignObject'))
+  assert.ok(cleanSvg.includes('<circle'))
+  assert.match(renderDefaultStudioMarkSvg('#2563EB'), /^<svg/)
+  const liftedDark = deriveBrandAccentCssVars('#18181B', 'dark')
+  assert.equal(liftedDark['--brand-accent'], '#3B82F6')
 
   // 2. AES-256-GCM Secret Envelope Vault
   const masterKey = 'unit-test-master-secret-32-bytes!!'

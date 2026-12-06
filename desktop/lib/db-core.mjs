@@ -769,6 +769,68 @@ export function createStudioDatabases(dataDir, options = {}) {
     }
   }
 
+  function escapeCsvCell(raw) {
+    const str = String(raw ?? '').replace(/\r?\n/g, ' ').trim()
+    const safeFormula = /^[=+\-@]/.test(str) ? `'${str}` : str
+    if (/[",]/.test(safeFormula)) {
+      return `"${safeFormula.replaceAll('"', '""')}"`
+    }
+    return safeFormula
+  }
+
+  function exportUsageLedgerCsv({ windowHours = 720 } = {}) {
+    const hours = Math.max(1, Math.min(8760, Number(windowHours) || 720))
+    const sinceIso = new Date(Date.now() - hours * 3600_000).toISOString()
+    const rows = coreDb.prepare(`
+      SELECT id, trace_id, user_id, billing_source, status, provider, model, workflow,
+             image_count, size, quality, reserved_usd_micros, settled_usd_micros,
+             cost_source, created_at, settled_at
+      FROM usage_ledger
+      WHERE created_at >= ?
+      ORDER BY created_at DESC
+      LIMIT 5000
+    `).all(sinceIso)
+
+    const headers = [
+      '时间(UTC)',
+      '单据号',
+      '追踪ID',
+      '成员ID',
+      '计费归属',
+      '状态',
+      'Provider',
+      '模型',
+      '工作流',
+      '张数',
+      '尺寸',
+      '质量',
+      '成本核验类型',
+      '预扣金额(USD)',
+      '实结金额(USD)',
+    ]
+    const lines = [headers.join(',')]
+    for (const r of rows) {
+      lines.push([
+        r.created_at,
+        r.id,
+        r.trace_id,
+        r.user_id,
+        r.billing_source === 'byok' ? '成员自备BYOK(不扣公池)' : r.billing_source === 'platform' ? '平台统付池' : '本机直连',
+        r.status,
+        r.provider,
+        r.model,
+        r.workflow,
+        r.image_count,
+        r.size,
+        r.quality,
+        r.cost_source === 'verified_usage' ? '上游官方实测' : '目录标准估价',
+        ((Number(r.reserved_usd_micros) || 0) / 1_000_000).toFixed(4),
+        ((Number(r.settled_usd_micros) || 0) / 1_000_000).toFixed(4),
+      ].map(escapeCsvCell).join(','))
+    }
+    return `\uFEFF${lines.join('\r\n')}\r\n`
+  }
+
   function close() {
     try { coreDb.close() } catch {}
     try { telemetryDb.close() } catch {}
@@ -800,6 +862,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     recordSystemLog,
     getTodaySummary,
     queryFourLayerTelemetry,
+    exportUsageLedgerCsv,
     close,
   }
 }

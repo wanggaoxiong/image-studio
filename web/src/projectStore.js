@@ -45,6 +45,8 @@ function inflateWorkspaceAssets(node, assetLookup) {
   return node
 }
 
+const persistedAssetKeys = new Set()
+
 async function browserDatabase() {
   return new Promise((resolve,reject)=>{
     const request=indexedDB.open('image-new-projects',3)
@@ -118,15 +120,39 @@ export const projectStore={
     const assetMap=new Map()
     const deflatedWorkspace=deflateWorkspaceAssets(safe.workspace,assetMap)
     let rawAssetBytes=0;for(const v of assetMap.values())rawAssetBytes+=v.length
-    return databaseOperation('readwrite',({store,assetStore,records,library,writeLibrary})=>{
-      const previous=records.find(item=>item.id===safe.id)
-      if(previous?.deletedAt || library.deletedProjectIds.includes(safe.id))throw new Error('项目已删除，请先恢复；自动保存不会重新创建此项目。')
-      if((previous?.revision || 0)!==safe.revision)throw new Error('项目已被更新，请重新打开。')
-      for(const [k,v] of assetMap)assetStore.put(v,k)
-      const migrated=migrateProjectTemplates(library,[safe]);if(JSON.stringify(migrated)!==JSON.stringify(library))writeLibrary(migrated)
-      const record={...safe,workspace:deflatedWorkspace,estimatedBytesValue:rawAssetBytes+JSON.stringify(deflatedWorkspace).length,version:1,revision:safe.revision+1,updatedAt:new Date().toISOString()}
-      delete record.deletedAt
-      store.put(record);return metadata(record)
+    const db=await browserDatabase()
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(['projects','library','assets'],'readwrite')
+      const store=tx.objectStore('projects'),libraryStoreObj=tx.objectStore('library'),assetStore=tx.objectStore('assets')
+      let outMeta=null,cause=null
+      const fail=err=>{cause=err;try{tx.abort()}catch{}}
+      const prevReq=store.get(safe.id),libReq=libraryStoreObj.get('catalog')
+      let previous,rawLib,loadedCount=0
+      const onBothLoaded=()=>{
+        if(++loadedCount<2)return
+        try{
+          const library=readLibrary(rawLib || null)
+          if(previous?.deletedAt || library.deletedProjectIds.includes(safe.id))throw new Error('项目已删除，请先恢复；自动保存不会重新创建此项目。')
+          if((previous?.revision || 0)!==safe.revision)throw new Error('项目已被更新，请重新打开。')
+          for(const [k,v] of assetMap){
+            if(!persistedAssetKeys.has(k)){assetStore.put(v,k);persistedAssetKeys.add(k)}
+          }
+          const migrated=migrateProjectTemplates(library,[safe])
+          if(JSON.stringify(migrated)!==JSON.stringify(library)){
+            libraryStoreObj.put({...migrated,revision:library.revision+1},'catalog')
+          }
+          const record={...safe,workspace:deflatedWorkspace,estimatedBytesValue:rawAssetBytes+JSON.stringify(deflatedWorkspace).length,version:1,revision:safe.revision+1,updatedAt:new Date().toISOString()}
+          delete record.deletedAt
+          store.put(record)
+          outMeta=metadata(record)
+        }catch(err){fail(err)}
+      }
+      prevReq.onsuccess=()=>{previous=prevReq.result || null;onBothLoaded()}
+      libReq.onsuccess=()=>{rawLib=libReq.result || null;onBothLoaded()}
+      prevReq.onerror=()=>fail(prevReq.error)
+      libReq.onerror=()=>fail(libReq.error)
+      tx.oncomplete=()=>{db.close();resolve(outMeta)}
+      tx.onabort=tx.onerror=()=>{db.close();reject(cause || tx.error || new Error('本机项目操作失败，可能存储空间不足。'))}
     })
   },
   async mutate(input){

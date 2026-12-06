@@ -1,14 +1,12 @@
 import React,{useEffect,useId,useRef,useState} from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import TemplatePanel from './TemplatePanel.jsx'
-import VoiceDraftCapsule from './VoiceDraftCapsule.jsx'
+import VoiceDraftCapsule, { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 
-// One primary editing surface. Templates, hybrid pause-safe voice draft, and long-form editing are opt-in.
+// One primary editing surface. Zero-CLS inline voice dictation, templates, and full-screen editor.
 export default function PromptComposer({value,onChange,templates,onTemplateCommand,onApply,current,disabled,templatesDisabled}) {
   const id=useId(),editor=useRef(null),largeEditor=useRef(null)
   const [sheet,setSheet]=useState(null),[templateBusy,setTemplateBusy]=useState(false),[notice,setNotice]=useState('')
-  // The enlarged editor edits the same value live: Escape/closing never discards text,
-  // and project autosave/save-before-exit retain the normal guarantees.
   useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(''),5000);return()=>clearTimeout(timer)},[notice])
   useEffect(()=>{if(sheet!=='editor')return;const frame=requestAnimationFrame(()=>largeEditor.current?.focus());return()=>cancelAnimationFrame(frame)},[sheet])
   const focusEditor=()=>requestAnimationFrame(()=>{editor.current?.focus({preventScroll:true})})
@@ -21,27 +19,46 @@ export default function PromptComposer({value,onChange,templates,onTemplateComma
   const insertVoiceDraft=(spoken,mode='append')=>{
     const snapshot=value
     const el=editor.current
-    if(mode==='cursor' && el && typeof el.selectionStart==='number'){
-      const start=el.selectionStart,end=el.selectionEnd
-      const before=value.slice(0,start),after=value.slice(end)
-      const sepBefore=before && !/[\s，。！？,.!?\n]$/.test(before)?' ':''
-      const sepAfter=after && !/^[\s，。！？,.!?\n]/.test(after)?' ':''
-      onChange(`${before}${sepBefore}${spoken}${sepAfter}${after}`)
-    } else {
-      onChange(value.trim()?`${value.replace(/\s+$/,'')}\n${spoken}`:spoken)
+    const buildWith=text=>{
+      if(mode==='cursor' && el && typeof el.selectionStart==='number'){
+        const start=el.selectionStart,end=el.selectionEnd
+        const before=snapshot.slice(0,start),after=snapshot.slice(end)
+        const sepBefore=before && !/[\s，。！？,.!?\n]$/.test(before)?' ':''
+        const sepAfter=after && !/^[\s，。！？,.!?\n]/.test(after)?' ':''
+        return `${before}${sepBefore}${text}${sepAfter}${after}`
+      }
+      return snapshot.trim()?`${snapshot.replace(/\s+$/,'')}\n${text}`:text
     }
-    setNotice('已写入语音草稿，可继续编辑确认后再开始')
+    onChange(buildWith(spoken))
+    setNotice('已写入语音内容，确认无误后点击下方开始生成')
     focusEditor()
-    return ()=>onChange(snapshot)
+    return {
+      revert: ()=>onChange(snapshot),
+      replace: (polished)=>{if(polished)onChange(buildWith(polished))},
+    }
   }
+  const voice=useVoiceDictation({onInsert:insertVoiceDraft,disabled})
   return <section className="prompt-composer" aria-label="提示词编辑区">
     <div className="prompt-composer-heading"><label htmlFor={id}>提示词</label><div className="prompt-composer-actions">
-      <VoiceDraftCapsule disabled={disabled} onInsert={insertVoiceDraft}/>
+      <VoiceDraftCapsule voice={voice} disabled={disabled}/>
       <button type="button" aria-haspopup="dialog" aria-expanded={sheet==='templates'} disabled={templatesDisabled} onClick={()=>setSheet('templates')}>工作模板</button>
       <button type="button" aria-haspopup="dialog" aria-expanded={sheet==='editor'} onClick={()=>setSheet('editor')}>展开编辑</button>
     </div></div>
-    <div className="field prompt-field"><textarea id={id} ref={editor} aria-label="提示词" rows={7} value={value} readOnly={disabled} onChange={e=>onChange(e.target.value)} placeholder={'描述你想生成或修改的内容…\n\n支持点击语音草稿边想边说，或在图上点选 📍@位置1 配合 @参考图 指哪改哪。'}/></div>
-    <div className="prompt-composer-meta"><span role="status">{disabled?'处理中 · 当前提示词只读':notice || '描述目标、保留内容与修改要求'}</span><span aria-label="提示词字符数">{value.length.toLocaleString()} 字符</span></div>
+    <div className={`field prompt-field ${voice.recording?'dictating':''}`}>
+      <textarea id={id} ref={editor} aria-label="提示词" rows={5} value={value} readOnly={disabled} onChange={e=>onChange(e.target.value)} placeholder={'描述你想生成的画面、风格与光影细节…\n支持点击右上「语音输入」边想边说，停顿不会自动提交。'}/>
+      {voice.recording && (
+        <div className="voice-inline-livebar" role="status" aria-live="polite">
+          <span className="voice-live-text">
+            {voice.liveText || (voice.pausing ? '保持聆听中，可继续口述…' : '请直接口述画面构想，停顿不会中断…')}
+          </span>
+          <div className="voice-live-btns">
+            <button type="button" onClick={()=>voice.finishAndCommit('cursor')}>插入光标</button>
+            <button type="button" className="voice-cancel-link" onClick={voice.cancelDictation}>取消</button>
+          </div>
+        </div>
+      )}
+    </div>
+    <div className="prompt-composer-meta"><span role="status">{disabled?'处理中 · 当前提示词只读':voice.hint || notice || '描述目标、保留内容与修改要求'}</span><span aria-label="提示词字符数">{value.length.toLocaleString()} 字符</span></div>
     {sheet==='templates' && <WorkflowModal label="工作模板" onClose={close} busy={templateBusy}><section className="workflow-dialog template-sheet">
       <header><div><h2>工作模板</h2><p>从已有设置开始，或保存常用设置。浏览不会改动当前提示词。</p></div><button disabled={templateBusy} onClick={close}>关闭模板</button></header>
       <div className="template-sheet-content"><TemplatePanel templates={templates} onCommand={onTemplateCommand} onApply={apply} current={current} disabled={templatesDisabled} onBusyChange={setTemplateBusy}/></div>
