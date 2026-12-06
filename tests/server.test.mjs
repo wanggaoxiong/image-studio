@@ -311,10 +311,11 @@ test('Ubuntu/Container topology: ALLOWED_HOSTS, access token gate, locked server
   assert.equal((await rawGet('/api/health', { Host: `127.0.0.1:${port}`, 'X-Forwarded-For': '203.0.113.9' })).status, 403)
   assert.equal((await rawGet('/api/health', { Host: `localhost:${port}`, 'CF-Connecting-IP': '203.0.113.9' })).status, 403)
 
-  // 3. L0 static cache headers: index.html is no-cache, fingerprinted assets are immutable.
-  const htmlRes = await rawGet('/', { Host: 'studio.example.com' })
+  // 3. L0 static cache headers & external link navigation: index.html allows cross-site top-level navigation (no-cache), while /api/* still blocks cross-site fetch.
+  const htmlRes = await rawGet('/', { Host: 'studio.example.com', 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate' })
   assert.equal(htmlRes.status, 200)
   assert.equal(htmlRes.headers['cache-control'], 'no-cache')
+  assert.equal((await rawGet('/api/session', { Host: 'studio.example.com', 'Sec-Fetch-Site': 'cross-site' })).status, 403)
   const assetRes = await rawGet('/assets/index-hash123.js', { Host: 'studio.example.com' })
   assert.equal(assetRes.status, 200)
   assert.equal(assetRes.headers['cache-control'], 'public, max-age=31536000, immutable')

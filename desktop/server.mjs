@@ -1108,14 +1108,16 @@ async function handleRequest(request, response) {
       }
       sendJson(response, 200, { ok: true }); return
     }
+    const requestPathname = new URL(request.url || '/', 'http://localhost').pathname
+    const isApiRequest = requestPathname === '/api' || requestPathname.startsWith('/api/')
     const origin = request.headers.origin
     const sameHostHttp = `http://${requestHost}`
     const sameHostHttps = `https://${requestHost}`
     const isSameHostOrigin = origin === sameHostHttp || origin === sameHostHttps
-    if ((origin && !isSameHostOrigin && !trustedOrigins.has(origin)) || request.headers['sec-fetch-site'] === 'cross-site') {
+    if (isApiRequest && ((origin && !isSameHostOrigin && !trustedOrigins.has(origin)) || request.headers['sec-fetch-site'] === 'cross-site')) {
       sendJson(response, 403, { error: '不允许跨站访问本地服务' }); return
     }
-    if (origin && trustedOrigins.has(origin)) response.allowedOrigin = origin
+    if (isApiRequest && origin && trustedOrigins.has(origin)) response.allowedOrigin = origin
     if (request.method === 'OPTIONS') { sendJson(response, 204, {}); return }
     if (request.method === 'GET' && request.url === '/api/session') {
       if (!validAccessToken(request.headers['x-studio-access-token'])) {
