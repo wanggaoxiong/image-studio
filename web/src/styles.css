@@ -248,13 +248,23 @@ small {
 
 .workspace {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: clamp(292px, 25vw, 340px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: 0;
   align-items: stretch;
   min-height: 0;
   height: 100%;
   overflow: hidden;
+}
+
+@media (min-width: 768px) {
+  .workspace.sidebar-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace.sidebar-collapsed > .sidebar {
+    display: none;
+  }
 }
 
 .sidebar,
@@ -268,9 +278,15 @@ small {
 }
 
 .sidebar {
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto auto;
   background: var(--panel);
   border-right: 1px solid var(--line);
+}
+
+.asset-panel.collapsed-dropbar {
+  padding: 6px 12px !important;
+  border-top: 1px solid var(--line);
+  gap: 6px;
 }
 
 .mainstage {
@@ -2724,7 +2740,7 @@ button.asset-role-chip.reference {
   }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 767px) {
   .board {
     height: auto;
     overflow: visible;
@@ -2853,7 +2869,7 @@ button.asset-role-chip.reference {
 .subject-failures li { overflow-wrap: anywhere; white-space: pre-wrap; margin-bottom: 5px; }
 
 /* Project persistence is a compact strip; the existing workbench stays unchanged. */
-.project-workspace { display: flex; flex-direction: column; height: 100vh; min-width: 1000px; }
+.project-workspace { display: flex; flex-direction: column; height: 100dvh; min-width: 0; overflow-x: hidden; }
 .project-bar { display: flex; align-items: center; gap: 8px; padding: 7px 16px; flex-shrink: 0; background: #fff9f2; border-bottom: 1px solid var(--line); font-size: 12px; }
 .project-bar label { display: flex; align-items: center; gap: 7px; white-space: nowrap; font-weight: 700; }
 .project-bar input { width: 170px; }
@@ -2872,7 +2888,7 @@ button.asset-role-chip.reference {
 .session-byok-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .settings-hero-copy p, .settings-note span { text-wrap: pretty; }
 
-@media (max-width: 1000px) {
+@media (max-width: 767px) {
   .project-workspace { min-width: 0; height: auto; min-height: 100dvh; overflow-x: hidden; }
   .project-content .shell, .project-content .board { height: auto; }
 }
@@ -2906,7 +2922,7 @@ button.asset-role-chip.reference {
 .subject-list .status-interrupted { color: #8a5b18; border-color: #d7b573; background: #fff6e5; }
 /* Size previews to the remaining workspace, including the project/recovery strip. */
 .project-content .compare-surface { height: 100%; }
-@media (max-width: 1100px) {
+@media (max-width: 767px) {
   .project-content .compare-surface { height: clamp(280px, 56dvh, 520px); }
 }
 .compare-fit { flex: 0 1 auto !important; min-width: 0; min-height: 0; }
@@ -3198,6 +3214,16 @@ button.asset-role-chip.reference {
   font-size: 12px;
   color: var(--muted);
 }
+.mini-upload-bar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mini-upload-bar button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .mini-upload-bar.drag-active {
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -3207,6 +3233,7 @@ button.asset-role-chip.reference {
   gap: 8px;
   align-items: center;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .asset-role-strip {

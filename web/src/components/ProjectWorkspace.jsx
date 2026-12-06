@@ -554,16 +554,6 @@ export default function ProjectWorkspace() {
           <div className="appbar-portal-slot" ref={setHeaderTarget}/>
           <button
             type="button"
-            className="toolbar-menu-trigger appbar-download-btn"
-            aria-label="应用下载与多端安装"
-            title="将工作台安装到电脑/手机桌面（同步自定义 Logo）或下载各端安装包"
-            onClick={() => setDownloadHubOpen(true)}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>安装 / 下载</span>
-          </button>
-          <button
-            type="button"
             className="appbar-icon-btn"
             aria-label={theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}
             title={theme === 'dark' ? '切换到瑞士中性灰白主题' : '切换到石墨暗房主题'}
@@ -579,7 +569,10 @@ export default function ProjectWorkspace() {
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
             {close=><>
               <span className="popover-heading">多端应用、品牌与治理</span>
-              <button onClick={()=>{close();setDownloadHubOpen(true)}}>应用下载与多端安装</button>
+              <button onClick={()=>{close();setDownloadHubOpen(true)}}>
+                <span>应用下载与多端安装</span>
+                <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
+              </button>
               {isOwnerRole && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
               <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
               <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>

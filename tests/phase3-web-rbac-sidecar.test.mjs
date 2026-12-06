@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -532,3 +532,26 @@ test('Guardian Sidecar: HMAC auth, anti-proxy-header rejection, healthy upgrade,
   const repeatBad = await signedCall('POST', '/internal/upgrade', { targetDigest: brokenImage })
   assert.equal(repeatBad.status, 400)
 })
+
+test('Adaptive Web App shell: deduplicated install entry, responsive collapsible sidebar, zero 900px overflow, and concise refine back label', async () => {
+  const [workspaceSrc, appSrc, stylesSrc] = await Promise.all([
+    readFile(path.join(root, 'web/src/components/ProjectWorkspace.jsx'), 'utf8'),
+    readFile(path.join(root, 'web/src/App.jsx'), 'utf8'),
+    readFile(path.join(root, 'web/src/styles.css'), 'utf8'),
+  ])
+
+  // Single canonical install entry in System menu (no duplicate topbar button)
+  assert.ok(!workspaceSrc.includes('appbar-download-btn'))
+  assert.match(workspaceSrc, /应用下载与多端安装/)
+
+  // Adaptive collapsible sidebar + Cmd/Ctrl+B + concise back label
+  assert.match(appSrc, /sidebarCollapsed/)
+  assert.match(appSrc, /sidebar-toggle-btn/)
+  assert.match(appSrc, /← 返回对比/)
+  assert.ok(!appSrc.includes('返回对比舞台（精修请用右侧画布底栏）'))
+
+  // Zero 768..999px horizontal overflow & mobile pane isolation
+  assert.match(stylesSrc, /\.project-workspace\s*\{[^}]*min-width:\s*0/)
+  assert.match(stylesSrc, /@media\s*\(min-width:\s*768px\)\s*\{\s*\.workspace\.sidebar-collapsed/)
+})
+

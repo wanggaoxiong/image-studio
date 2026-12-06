@@ -326,7 +326,7 @@ export default function StudioMaskCanvas({
         <div className="studio-mask-tools">
           {[
             ['brush', '画笔'],
-            ['pin', '点选定位'],
+            ['pin', '点选'],
             ['rect', '框选'],
             ['lasso', '套索'],
             ['eraser', '橡皮'],
@@ -384,7 +384,7 @@ export default function StudioMaskCanvas({
               aria-expanded={edgePopoverOpen}
               onClick={() => setEdgePopoverOpen((v) => !v)}
             >
-              边缘与融合 ▾
+              羽化/融合 ▾
             </button>
             {edgePopoverOpen && (
               <div className="edge-popover-card" role="dialog" aria-label="边缘羽化与融合策略">
@@ -424,7 +424,7 @@ export default function StudioMaskCanvas({
           </div>
 
           <button type="button" aria-pressed={previewMode === 'alpha'} onClick={() => setPreviewMode((m) => (m === 'tint' ? 'alpha' : 'tint'))}>
-            {previewMode === 'alpha' ? 'Alpha 视图' : '红膜视图'}
+            {previewMode === 'alpha' ? 'Alpha' : '遮罩'}
           </button>
           <button
             type="button"
@@ -432,7 +432,7 @@ export default function StudioMaskCanvas({
             onPointerUp={() => setHoldingCompare(false)}
             onPointerLeave={() => setHoldingCompare(false)}
           >
-            按住看原图
+            对比原图
           </button>
           <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>
             {Math.round(zoom * 100)}%

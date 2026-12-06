@@ -2168,6 +2168,10 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
   const [refineInstruction, setRefineInstruction] = useState('')
   const [peakConfirmState, setPeakConfirmState] = useState(null)
   const [mobilePane, setMobilePane] = useState('create')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth <= 1080,
+  )
+  const [sidebarUserPinned, setSidebarUserPinned] = useState(false)
   const [lastGeneralRunKey, setLastGeneralRunKey] = useState('__general__')
   const [industryScene, setIndustryScene] = useState(() => initialWorkspace.industryScene ?? 'general')
   const [selectedPromptReference, setSelectedPromptReference] = useState(() => initialWorkspace.selectedPromptReference ?? '')
@@ -2282,6 +2286,49 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
     onWorkspaceChange?.(workspaceSnapshot, { silent: !isDurableChange })
   }, [workspaceSnapshot, durableWorkspaceDeps, onWorkspaceChange])
   useEffect(() => { onBusyChange?.(isRunning || subjectDetectionBusy || assetBusy || exportBusy) }, [isRunning, subjectDetectionBusy, assetBusy, exportBusy, onBusyChange])
+
+  // Adaptive Web App layout: auto-collapse left sidebar in Refine/History mode or compact desktop windows,
+  // auto-expand when returning to Compare mode on standard wide screens, plus Cmd/Ctrl+B manual toggle.
+  useEffect(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1440
+    if (w < 768) {
+      setSidebarCollapsed(false)
+      return
+    }
+    if (sidebarUserPinned) return
+    if (activeWorkspaceTab === 'refine' || w <= 1080) {
+      setSidebarCollapsed(true)
+    } else if (activeWorkspaceTab === 'compare') {
+      setSidebarCollapsed(false)
+    }
+  }, [activeWorkspaceTab, sidebarUserPinned])
+
+  useEffect(() => {
+    const onResize = () => {
+      const w = window.innerWidth
+      if (w < 768) {
+        setSidebarCollapsed(false)
+        return
+      }
+      if (sidebarUserPinned) return
+      if (w <= 1080) setSidebarCollapsed(true)
+      else if (w > 1140 && activeWorkspaceTab === 'compare') setSidebarCollapsed(false)
+    }
+    const onKey = (e) => {
+      if (window.innerWidth < 768) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        setSidebarUserPinned(true)
+        setSidebarCollapsed((v) => !v)
+      }
+    }
+    window.addEventListener('resize', onResize)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [activeWorkspaceTab, sidebarUserPinned])
   const checkpoint = async (patch = {}) => {
     await onCheckpoint?.({ ...snapshotRef.current, history: sanitizeHistoryEntries(historyRef.current), subjectRuns: subjectRunsRef.current, ...patch })
   }
@@ -4170,7 +4217,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           </ToolbarMenu>
         </>,headerTarget)}
 
-        <main className={`workspace mobile-pane-${mobilePane}`}>
+        <main className={`workspace mobile-pane-${mobilePane} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
           <aside className="sidebar">
             <section className="panel task-panel">
               <div className="mode-switch-bar" role="group" aria-label="创作模式">
@@ -4503,7 +4550,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                 <div className="output-start-errors" role="status">{serviceMeta && outputValidationError ? `请调整输出参数：${outputValidationError}` : ''}</div>
                 {activeWorkspaceTab === 'refine' && (activeHistory?.afterUrl || activeItem?.preview) ? (
                   <button className="secondary-btn" disabled={isRunning} onClick={() => setActiveWorkspaceTab('compare')} type="button">
-                    ← 返回对比舞台（精修请用右侧画布底栏）
+                    ← 返回对比
                   </button>
                 ) : (
                   <button className="primary-btn" disabled={!canRun || readOnly} onClick={()=>handleRun()} type="button">
@@ -4546,7 +4593,26 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
             <section className="panel stage-panel">
               <div className="stage-head-stack">
                 <div className="studio-workbar">
-                  <div className="stage-tabs" role="tablist" aria-label="workspace tabs">{[['compare','对比'],['refine','精修'],['history','历史']].map(([key,label])=><button key={key} className={activeWorkspaceTab===key?'stage-tab active':'stage-tab'} onClick={()=>setActiveWorkspaceTab(key)} type="button">{label}</button>)}</div>
+                  <div className="workbar-left-cluster">
+                    <button
+                      type="button"
+                      className="sidebar-toggle-btn"
+                      aria-expanded={!sidebarCollapsed}
+                      aria-label={sidebarCollapsed ? '展开左侧参数栏' : '收起左侧参数栏'}
+                      title={`${sidebarCollapsed ? '展开' : '收起'}左侧参数栏 (⌘B)`}
+                      onClick={() => {
+                        setSidebarUserPinned(true)
+                        setSidebarCollapsed((v) => !v)
+                      }}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="18" height="18" rx="3" />
+                        <line x1="9" y1="3" x2="9" y2="21" />
+                      </svg>
+                      {sidebarCollapsed && <span>参数栏</span>}
+                    </button>
+                    <div className="stage-tabs" role="tablist" aria-label="workspace tabs">{[['compare','对比'],['refine','精修'],['history','历史']].map(([key,label])=><button key={key} className={activeWorkspaceTab===key?'stage-tab active':'stage-tab'} onClick={()=>{setSidebarUserPinned(false);setActiveWorkspaceTab(key)}} type="button">{label}</button>)}</div>
+                  </div>
                   <div className="workbar-actions">
                     {activeWorkspaceTab !== 'refine' && (
                       <div className="canvas-actions" aria-label="画布编辑"><button title="撤销本地画布编辑（⌘Z），不撤销已提交的生成请求" aria-label="撤销" disabled={!canvasUndo.canUndo || isRunning} onClick={canvasUndo.undo}>↶</button><button title="重做本地画布编辑（⌘⇧Z）" aria-label="重做" disabled={!canvasUndo.canRedo || isRunning} onClick={canvasUndo.redo}>↷</button></div>

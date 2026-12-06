@@ -42,6 +42,11 @@
 .project-content .shell{padding:0}
 .stage-panel{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;background:var(--bg)!important;padding:10px 14px!important}
 .studio-workbar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 0 8px;min-height:40px}
+.workbar-left-cluster{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.sidebar-toggle-btn{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--muted);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .12s ease,color .12s ease,border-color .12s ease}
+.sidebar-toggle-btn:hover{background:var(--panel-2);color:var(--text);border-color:var(--line-strong)}
+.sidebar-toggle-btn[aria-expanded="false"]{color:var(--accent-deep);border-color:var(--line-strong);background:var(--accent-soft)}
+@media(max-width:767px){.sidebar-toggle-btn{display:none!important}}
 .workbar-actions{display:flex;align-items:center;gap:6px}
 .workbar-actions>button,.canvas-actions button{padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font-size:12px;font-weight:500;cursor:pointer}
 .workbar-actions>button:hover:not(:disabled){background:var(--panel-2)}
