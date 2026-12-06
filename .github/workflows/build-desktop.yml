@@ -1,0 +1,65 @@
+name: Build Desktop App
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "Run optional UI verification on the build host (not the cross-architecture package)"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "desktop/**"
+      - "tests/**"
+      - "scripts/**"
+      - "build/**"
+      - "web/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/build-desktop.yml"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            platform: mac
+            arch: arm64
+          - runner: macos-latest
+            platform: mac
+            arch: x64
+          - runner: windows-latest
+            platform: win
+            arch: x64
+          - runner: windows-latest
+            platform: win
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+            tests/e2e/package-lock.json
+      - name: Prepare and verify dependencies
+        run: node scripts/project-tools.mjs bootstrap --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+      - name: Test, build and verify target artifacts
+        run: node scripts/project-tools.mjs pack --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --skip-install
+      - name: Install optional UI test tools
+        if: ${{ inputs.run_e2e == true }}
+        run: npm run setup:e2e
+      - name: Verify UI on build host
+        if: ${{ inputs.run_e2e == true }}
+        run: npm run verify:e2e
+      - name: Upload successful target artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-new-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release/builds/${{ matrix.platform }}-${{ matrix.arch }}/
+          if-no-files-found: error

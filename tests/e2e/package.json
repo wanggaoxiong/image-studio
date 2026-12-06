@@ -1,0 +1,8 @@
+{
+  "name": "image-new-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Optional development-only UI verification dependencies; not shipped with the app",
+  "devDependencies": { "playwright": "1.58.2" },
+  "engines": { "node": ">=22.12.0" }
+}

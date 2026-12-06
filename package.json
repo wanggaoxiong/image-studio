@@ -1,0 +1,117 @@
+{
+  "name": "image-new-studio",
+  "version": "1.5.0",
+  "private": true,
+  "description": "Independent Image New Studio with GPT Image 2.5 capabilities",
+  "author": "Eric Wang",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "generate:brand": "node scripts/ensure-brand-assets.mjs",
+    "install:desktop": "node scripts/install-desktop-deps.mjs",
+    "install:web": "node scripts/install-deps.mjs web",
+    "doctor:mac": "bash scripts/doctor-mac.sh",
+    "bootstrap:mac": "bash scripts/bootstrap-mac.sh",
+    "doctor:win": "powershell -ExecutionPolicy Bypass -File .\\scripts\\doctor-win.ps1",
+    "doctor:win:x64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\doctor-win.ps1 -Arch x64",
+    "doctor:win:arm64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\doctor-win.ps1 -Arch arm64",
+    "bootstrap:win": "powershell -ExecutionPolicy Bypass -File .\\scripts\\bootstrap-win.ps1",
+    "bootstrap:win:x64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\bootstrap-win.ps1 -Arch x64",
+    "bootstrap:win:arm64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\bootstrap-win.ps1 -Arch arm64",
+    "dev:api": "node scripts/dev-api.mjs",
+    "dev:web": "cross-env VITE_DEV_API_TARGET=http://127.0.0.1:8798 npm --prefix web run dev -- --host 127.0.0.1",
+    "dev:desktop": "wait-on http-get://127.0.0.1:3100 && cross-env ELECTRON_START_URL=http://127.0.0.1:3100 electron .",
+    "dev": "concurrently -k -n API,WEB,DESKTOP \"npm:dev:api\" \"npm:dev:web\" \"npm:dev:desktop\"",
+    "build:web": "npm run generate:brand && npm --prefix web run build",
+    "pack:mac": "node scripts/project-tools.mjs pack --platform mac --targets dir",
+    "dist:mac:zip": "node scripts/project-tools.mjs pack --platform mac --targets zip",
+    "dist": "node scripts/project-tools.mjs pack",
+    "dist:mac": "node scripts/project-tools.mjs pack --platform mac --targets dmg",
+    "dist:win": "node scripts/project-tools.mjs pack --platform win --targets nsis",
+    "dist:win:x64": "node scripts/project-tools.mjs pack --platform win --targets nsis --arch x64",
+    "dist:win:arm64": "node scripts/project-tools.mjs pack --platform win --targets nsis --arch arm64",
+    "package:mac": "bash scripts/pack-mac.sh",
+    "package:win": "powershell -ExecutionPolicy Bypass -File .\\scripts\\pack-win.ps1",
+    "package:win:x64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\pack-win.ps1 -Arch x64",
+    "package:win:arm64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\pack-win.ps1 -Arch arm64",
+    "test": "node scripts/run-tests.mjs",
+    "check": "node --check desktop/main.cjs && node --check desktop/server.mjs && npm test && npm run build:web",
+    "verify:workflow": "node tests/e2e/verify-workflow.mjs",
+    "verify:projects": "node tests/e2e/verify-project-management.mjs",
+    "verify:connections": "node tests/e2e/verify-connections.mjs",
+    "verify:chrome": "node tests/e2e/verify-studio-chrome.mjs",
+    "verify:delivery": "node tests/e2e/verify-delivery-regions.mjs",
+    "verify:files": "node tests/e2e/verify-file-export.mjs",
+    "verify:prompt": "node tests/e2e/verify-prompt-composer.mjs",
+    "setup:e2e": "node scripts/setup-e2e.mjs",
+    "verify:e2e": "npm run verify:workflow && npm run verify:projects && npm run verify:connections && npm run verify:chrome && npm run verify:delivery && npm run verify:files && npm run verify:prompt",
+    "doctor": "node scripts/project-tools.mjs doctor",
+    "bootstrap": "node scripts/project-tools.mjs bootstrap",
+    "package": "node scripts/project-tools.mjs pack",
+    "package:mac:x64": "bash scripts/pack-mac.sh --arch x64",
+    "package:mac:arm64": "bash scripts/pack-mac.sh --arch arm64"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "44.3.0",
+    "electron-builder": "26.16.1",
+    "wait-on": "^8.0.3"
+  },
+  "build": {
+    "appId": "com.ericwang.imagenew",
+    "productName": "Image New Studio",
+    "files": [
+      "desktop/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "web/dist",
+        "to": "web-dist"
+      },
+      {
+        "from": "build/png",
+        "to": "build/png"
+      },
+      {
+        "from": "desktop/server.mjs",
+        "to": "server.mjs"
+      },
+      {
+        "from": "web/shared",
+        "to": "shared"
+      }
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "icon": "build/icon.ico",
+    "electronDownload": {
+      "mirror": "https://npmmirror.com/mirrors/electron/"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.graphics-design",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
