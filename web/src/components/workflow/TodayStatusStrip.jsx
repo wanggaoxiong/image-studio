@@ -136,6 +136,7 @@ export function TodayStatusBadge({ summary, onOpenRateCard }) {
       ariaLabel="今日用量与单价设置"
       align="right"
       className={`today-topbar-pill ${nearBudget ? 'near-limit' : ''}`}
+      popoverClassName="today-popover-panel"
       label={`今日 ${imageCount} 张 · ${formatUsdFromMicros(todayMicros)}`}
     >
       {(close) => (

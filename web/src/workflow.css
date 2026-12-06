@@ -345,6 +345,28 @@
 .rate-input-wrap em{font-style:normal;color:var(--muted);font-weight:600}
 .rate-input-wrap input{width:96px!important;font-variant-numeric:tabular-nums}
 
+/* App Download & Multi-Device Install Hub (Custom Brand Icon Sync + Conflict Detection) */
+.appbar-download-btn{display:inline-flex!important;align-items:center;gap:5px;padding:5px 10px!important;flex-shrink:0}
+.app-hub-dialog{width:min(860px,100%)!important;max-height:calc(100dvh - 40px);overflow-y:auto;padding:20px!important}
+.app-hub-tabs{grid-template-columns:repeat(3,minmax(0,1fr))!important;margin-bottom:14px}
+.app-hub-pane{display:grid;gap:12px}
+.app-icon-showcase{display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);flex-wrap:wrap}
+.app-icon-dock-preview{width:64px;height:64px;border-radius:15px;box-shadow:0 8px 20px rgba(0,0,0,.22);flex-shrink:0}
+.app-icon-meta{flex:1 1 280px;min-width:0;display:grid;gap:5px}
+.app-icon-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.app-icon-meta p{margin:0;font-size:12px;color:var(--muted);line-height:1.55;text-wrap:pretty}
+.conflict-card{border-color:rgba(245,158,11,.35)!important;background:rgba(245,158,11,.06)!important}
+.conflict-banner{display:grid;gap:4px}
+.conflict-banner p{margin:0;font-size:12px;color:var(--muted)}
+.upgrade-steps-card{background:var(--panel-2)!important}
+.upgrade-steps-list{margin:4px 0;padding-left:18px;display:grid;gap:6px;font-size:12px;line-height:1.6;color:var(--text)}
+.native-platform-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.native-pkg-card.recommended{border-color:var(--accent)}
+.mobile-install-grid{display:grid;grid-template-columns:260px minmax(0,1fr);gap:14px;align-items:start}
+.mobile-qr-card{justify-items:center;text-align:center}
+.qr-frame{padding:10px;border-radius:12px;background:#FFFFFF;border:1px solid var(--line);display:inline-grid;place-items:center}
+.mobile-steps-stack{display:grid;gap:10px}
+
 .admin-table{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0}
 .admin-table th,.admin-table td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
 
@@ -359,13 +381,16 @@
 .project-home-brand{display:flex;align-items:center;gap:12px;margin-bottom:8px}
 .project-home-logo{width:36px;height:36px;border-radius:9px}
 
-.prompt-composer-actions button,.voice-trigger-btn,.compact-save,.recovery-chip,.project-error-banner button,.mode-pill,.intent-chip,.td-nav-item{white-space:nowrap;flex-shrink:0}
+.prompt-composer-actions button,.voice-trigger-btn,.compact-save,.recovery-chip,.project-error-banner button,.mode-pill,.intent-chip,.td-nav-item,.app-hub-dialog button,.app-hub-dialog .td-role-tag{white-space:nowrap;flex-shrink:0}
 .project-recovery-details p{text-wrap:pretty}
 
 @media (max-width: 767px) {
   .today-status-strip:not(.near-limit) { display: none; }
   .task-panel .prompt-composer .prompt-field textarea { height: 112px; min-height: 112px; }
-  .logo-studio-body, .td-console-shell, .share-clean-grid, .rate-card-grid { grid-template-columns: 1fr; }
+  .logo-studio-body, .td-console-shell, .share-clean-grid, .rate-card-grid, .native-platform-grid, .mobile-install-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-hub-tabs { grid-template-columns: minmax(0, 1fr) !important; }
+  .app-hub-dialog { padding: 14px !important; }
+  .appbar-download-btn span { display: none; }
   .td-fixed-console { height: calc(100dvh - 20px); }
   .td-console-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
   .td-kpi-row, .td-form-grid-3, .td-form-grid-2 { grid-template-columns: 1fr; }

@@ -6,6 +6,7 @@ import WorkflowModal from './workflow/WorkflowModal.jsx'
 import ProjectManager from './workflow/ProjectManager.jsx'
 import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
 import BrandLogoModal from './workflow/BrandLogoModal.jsx'
+import AppDownloadModal, { writePwaInstallMeta } from './workflow/AppDownloadModal.jsx'
 import OwnerAdminConsole from './workflow/OwnerAdminConsole.jsx'
 import WebAuthGate from './workflow/WebAuthGate.jsx'
 import { RateCardModal, TodayStatusBadge } from './workflow/TodayStatusStrip.jsx'
@@ -27,6 +28,7 @@ export default function ProjectWorkspace() {
   const [theme,setTheme]=useState(readInitialTheme)
   const [brandLogo,setBrandLogo]=useState(readInitialLogo)
   const [logoModalOpen,setLogoModalOpen]=useState(false)
+  const [downloadHubOpen,setDownloadHubOpen]=useState(false)
   const [rateModalOpen,setRateModalOpen]=useState(false)
   const [adminOpen,setAdminOpen]=useState(false)
   const [authInfo,setAuthInfo]=useState(null)
@@ -88,7 +90,11 @@ export default function ProjectWorkspace() {
       document.head.appendChild(link)
     }
     link.href = iconHref
-  }, [brandLogo?.accentColor, brandLogo?.brandName, brandLogo?.darkSvgDataUrl, brandLogo?.lightSvgDataUrl, brandLogo?.svgDataUrl, name, theme])
+
+    const touchHref = brandLogo?.icon192DataUrl || `/apple-touch-icon.png?v=${encodeURIComponent(activeBrandName)}`
+    let touchLink = document.querySelector("link[rel='apple-touch-icon']")
+    if (touchLink) touchLink.href = touchHref
+  }, [brandLogo?.accentColor, brandLogo?.brandName, brandLogo?.darkSvgDataUrl, brandLogo?.icon192DataUrl, brandLogo?.lightSvgDataUrl, brandLogo?.svgDataUrl, name, theme])
 
   useEffect(() => {
     const onBeforeInstall = (e) => { e.preventDefault(); setPwaPrompt(e) }
@@ -401,12 +407,30 @@ export default function ProjectWorkspace() {
     setBrandLogo(logoSpec)
     try { localStorage.setItem('image-studio-brand-logo', JSON.stringify(logoSpec)) } catch {}
     if (isOwnerRole) {
-      apiFetch('/api/admin/settings', {
+      apiFetch('/api/brand', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ brandSettings: logoSpec }),
+      }).then((res) => (res.ok ? res.json() : null)).then((data) => {
+        const vTag = data?.brandHash || Date.now()
+        const manifestLink = document.querySelector("link[rel='manifest']")
+        if (manifestLink) manifestLink.href = `/manifest.webmanifest?v=${vTag}`
+        const touchLink = document.querySelector("link[rel='apple-touch-icon']")
+        if (touchLink) touchLink.href = `/apple-touch-icon.png?v=${vTag}`
       }).catch(() => {})
     }
+  }
+
+  const triggerPwaInstallWithMeta = async (installMeta) => {
+    if (!pwaPrompt) return false
+    pwaPrompt.prompt()
+    const choice = await pwaPrompt.userChoice?.catch(() => null)
+    if (!choice || choice.outcome === 'accepted') {
+      writePwaInstallMeta(installMeta)
+      setPwaPrompt(null)
+      return true
+    }
+    return false
   }
 
   const handleWebLogout = async () => {
@@ -530,6 +554,16 @@ export default function ProjectWorkspace() {
           <div className="appbar-portal-slot" ref={setHeaderTarget}/>
           <button
             type="button"
+            className="toolbar-menu-trigger appbar-download-btn"
+            aria-label="应用下载与多端安装"
+            title="将工作台安装到电脑/手机桌面（同步自定义 Logo）或下载各端安装包"
+            onClick={() => setDownloadHubOpen(true)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>安装 / 下载</span>
+          </button>
+          <button
+            type="button"
             className="appbar-icon-btn"
             aria-label={theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}
             title={theme === 'dark' ? '切换到瑞士中性灰白主题' : '切换到石墨暗房主题'}
@@ -544,17 +578,11 @@ export default function ProjectWorkspace() {
 
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
             {close=><>
-              <span className="popover-heading">品牌、单价与系统治理</span>
+              <span className="popover-heading">多端应用、品牌与治理</span>
+              <button onClick={()=>{close();setDownloadHubOpen(true)}}>应用下载与多端安装</button>
               {isOwnerRole && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
               <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
-              {pwaPrompt ? (
-                <button onClick={()=>{close();pwaPrompt.prompt();setPwaPrompt(null)}}>
-                  安装轻桌面窗口 (PWA)
-                </button>
-              ) : isStandalonePwa ? (
-                <button disabled>✓ 已在轻桌面窗口运行</button>
-              ) : null}
-              <button onClick={()=>{close();setVersionOpen(true)}}>版本与原生安装包编译</button>
+              <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
               {isOwnerRole && <button onClick={()=>{close();setAdminOpen(true)}}>系统治理与对账台</button>}
               {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.username} · {authInfo?.user?.role}）</button></>}
             </>}
@@ -595,6 +623,16 @@ export default function ProjectWorkspace() {
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
       {logoModalOpen && <BrandLogoModal currentLogo={brandLogo} onApplyLogo={applyCustomLogo} onClose={()=>setLogoModalOpen(false)}/>}
+      {downloadHubOpen && (
+        <AppDownloadModal
+          brandLogo={brandLogo}
+          pwaPrompt={pwaPrompt}
+          isStandalonePwa={isStandalonePwa}
+          onTriggerPwaInstall={triggerPwaInstallWithMeta}
+          onOpenBrandStudio={isOwnerRole ? () => setLogoModalOpen(true) : null}
+          onClose={() => setDownloadHubOpen(false)}
+        />
+      )}
       {rateModalOpen && <RateCardModal onClose={()=>setRateModalOpen(false)} onSaved={()=>refreshTodaySummary()}/>}
       {adminOpen && isOwnerRole && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}

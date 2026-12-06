@@ -1,8 +1,9 @@
 import { createServer } from 'node:http'
 import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { existsSync } from 'node:fs'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { URL, fileURLToPath } from 'node:url'
 import { assertSafeEndpointUrl, safeUpstreamFetch } from './lib/ssrf-guard.mjs'
 import { maskSecret, openSecret, sealSecret } from './lib/secret-vault.mjs'
@@ -12,6 +13,7 @@ import { createAuthRbacController, formatSessionCookie, parseCookies, SESSION_CO
 import { renderReadOnlyShareHtml, renderShareNotFoundHtml } from './lib/share-page.mjs'
 import { signGuardianRequest, verifyGuardianSignature } from './lib/guardian-hmac.mjs'
 import { buildPlatformScript } from './lib/build-scripts.mjs'
+import { renderStudioIconPngBuffer } from './lib/png-icon.mjs'
 import { dataUrlToBuffer, executeProviderEdit, executeProviderGenerate, probeProviderConnection } from './providers/index.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -26,6 +28,7 @@ const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraPara
 const { MODEL_BASE_PRICE_MICROS, estimateTaskCost, reconcileUsageCost, singleImageEstimateMicros } = await import(new URL('finops-estimator.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
 const { compileLayeredSceneSpec } = await import(new URL('layered-canvas.mjs', sharedDir).href)
+const { renderDefaultStudioMarkSvg } = await import(new URL('brand-logo.mjs', sharedDir).href)
 
 const port = Number(process.env.PORT || 8798)
 const host = process.env.HOST || '127.0.0.1'
@@ -520,6 +523,27 @@ async function serveStatic(request, response) {
   }
 }
 
+function computeBrandHash(brand) {
+  if (!brand || typeof brand !== 'object') return 'default'
+  const raw = JSON.stringify([brand.brandName || '', brand.accentColor || '', brand.geometry || '', (brand.svgDataUrl || '').slice(0, 240), (brand.icon192DataUrl || '').slice(-64)])
+  return createHash('sha256').update(raw).digest('hex').slice(0, 12)
+}
+
+function listLocalLanUrls(listenPort) {
+  const urls = []
+  try {
+    const nets = os.networkInterfaces()
+    for (const entries of Object.values(nets)) {
+      for (const net of entries || []) {
+        if (net && net.family === 'IPv4' && !net.internal && net.address) {
+          urls.push(`http://${net.address}:${listenPort}`)
+        }
+      }
+    }
+  } catch {}
+  return urls
+}
+
 async function readSystemVersionPayload() {
   let buildInfo = null
   try { buildInfo = JSON.parse(await readFile(buildInfoPath, 'utf-8')) } catch { buildInfo = null }
@@ -540,10 +564,13 @@ async function readSystemVersionPayload() {
   const latestReleaseUrl = `${releasesUrl}/latest`
   const tagReleaseUrl = gitTag ? `${releasesUrl}/tag/${encodeURIComponent(gitTag)}` : latestReleaseUrl
   const bundleLabel = gitTag ? gitTag.replace(/^v/, '') : version
+  const activePort = server.address()?.port || port
+  const brandSettings = studioDb.getSystemSettings()?.brandSettings || null
 
   return {
     name: String(buildInfo?.name || pkg?.name || 'image-studio'),
-    productName: String(buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
+    productName: String(brandSettings?.brandName || buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
+    brandHash: computeBrandHash(brandSettings),
     version,
     gitTag,
     gitCommitSha,
@@ -553,6 +580,8 @@ async function readSystemVersionPayload() {
     channel,
     repository,
     studioMode,
+    listenHost: host,
+    lanUrls: listLocalLanUrls(activePort),
     topology: describeDeploymentTopology(process.env),
     runtime: {
       node: process.version,
@@ -1007,6 +1036,111 @@ async function handleRequest(request, response) {
       return
     }
 
+    // 3.5 Dynamic Custom-Branded PWA Manifest & App Icons (`/manifest.webmanifest`, `/apple-touch-icon.png`, `/api/brand/icon-*`)
+    if (request.method === 'GET' && requestPathname === '/manifest.webmanifest') {
+      const brand = studioDb.getSystemSettings()?.brandSettings || null
+      const appTitle = String(brand?.brandName || 'Image Studio').trim() || 'Image Studio'
+      const vHash = computeBrandHash(brand)
+      const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
+      const manifestPayload = {
+        id: '/',
+        name: appTitle,
+        short_name: appTitle.slice(0, 18),
+        description: `${appTitle} · 多模型 AI 视觉生成、专业蒙版精修与协同工作台`,
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#14161B',
+        theme_color: '#14161B',
+        icons: [
+          {
+            src: `/api/brand/icon-192.png?v=${vHash}`,
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any maskable',
+          },
+          {
+            src: `/api/brand/icon-512.png?v=${vHash}`,
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any maskable',
+          },
+          {
+            src: `/api/brand/icon.svg?v=${vHash}`,
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'any',
+          },
+        ],
+        related_applications: [
+          {
+            platform: 'webapp',
+            url: `${proto}://${requestHost}/manifest.webmanifest`,
+          },
+        ],
+      }
+      const buf = Buffer.from(JSON.stringify(manifestPayload, null, 2), 'utf8')
+      response.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Content-Length': buf.byteLength,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      response.end(buf)
+      return
+    }
+
+    if (request.method === 'GET' && (
+      requestPathname === '/apple-touch-icon.png' ||
+      requestPathname === '/api/brand/icon-192.png' ||
+      requestPathname === '/api/brand/icon-512.png' ||
+      requestPathname === '/api/brand/icon.svg' ||
+      requestPathname === '/favicon.svg'
+    )) {
+      const brand = studioDb.getSystemSettings()?.brandSettings || null
+      if (requestPathname.endsWith('.svg')) {
+        let svgBody = ''
+        if (brand?.customSvgRaw && brand.customSvgRaw.includes('<svg')) {
+          svgBody = brand.customSvgRaw
+        } else if (typeof brand?.svgDataUrl === 'string' && brand.svgDataUrl.startsWith('data:image/svg+xml;utf8,')) {
+          svgBody = decodeURIComponent(brand.svgDataUrl.slice('data:image/svg+xml;utf8,'.length))
+        } else {
+          svgBody = renderDefaultStudioMarkSvg(brand?.accentColor || '#4B7BF5', 'dark')
+        }
+        const buf = Buffer.from(svgBody, 'utf8')
+        response.writeHead(200, {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Content-Length': buf.byteLength,
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
+        })
+        response.end(buf)
+        return
+      }
+
+      const want512 = requestPathname.includes('512')
+      const targetSize = want512 ? 512 : (requestPathname === '/apple-touch-icon.png' ? 180 : 192)
+      const storedPngUrl = want512
+        ? (brand?.icon512DataUrl || brand?.icon192DataUrl)
+        : (brand?.icon192DataUrl || brand?.icon512DataUrl)
+
+      let pngBuffer = null
+      if (typeof storedPngUrl === 'string' && storedPngUrl.startsWith('data:image/png;base64,')) {
+        try { pngBuffer = dataUrlToBuffer(storedPngUrl).buffer } catch { pngBuffer = null }
+      }
+      if (!pngBuffer) {
+        pngBuffer = renderStudioIconPngBuffer(targetSize, brand?.accentColor || '#4B7BF5')
+      }
+      response.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': pngBuffer.byteLength,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      response.end(pngBuffer)
+      return
+    }
+
     // 4. Cross-Origin & Fetch-Metadata Protection for `/api/*`
     const isApiRequest = requestPathname === '/api' || requestPathname.startsWith('/api/')
     const origin = request.headers.origin
@@ -1112,9 +1246,21 @@ async function handleRequest(request, response) {
       authRbac.assertPermission(webAuth, 'read')
     }
 
-    // 8. System Version, Providers & Custom Models
+    // 8. System Version, Brand Sync, Providers & Custom Models
     if (request.method === 'GET' && requestPathname === '/api/system/version') {
       sendJson(response, 200, await readSystemVersionPayload())
+      return
+    }
+
+    if (request.method === 'POST' && requestPathname === '/api/brand') {
+      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'admin:console')
+      const body = await parseJsonBody(request)
+      const updated = studioDb.updateSystemSettings({ brandSettings: body.brandSettings || null })
+      sendJson(response, 200, {
+        ok: true,
+        brandSettings: updated.brandSettings,
+        brandHash: computeBrandHash(updated.brandSettings),
+      })
       return
     }
 

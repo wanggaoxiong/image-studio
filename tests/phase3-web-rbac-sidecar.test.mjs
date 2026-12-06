@@ -263,13 +263,28 @@ test('Phase 3 Web RBAC, Idempotent Usage Ledger, BYOK, Freeze/Delete Guards, WeC
   const viewerProjects = await callApi('/api/web-projects', { cookie: viewerCookie })
   assert.equal(viewerProjects.json.projects.length, 0)
 
-  // 7. White-Label Brand Sync + WeChat Read-Only Share Link (`/s/:token`) + Finance CSV Reconciliation
-  const setBrand = await callApi('/api/admin/settings', {
+  // 7. White-Label Brand Sync + Dynamic PWA Manifest/App Icons + WeChat Share + Finance CSV
+  const setBrand = await callApi('/api/brand', {
     method: 'POST',
     cookie: ownerCookie,
-    body: { brandSettings: { brandName: 'Acme 视觉中心', accentColor: '#0D9488' } },
+    body: {
+      brandSettings: {
+        brandName: 'Acme 视觉中心',
+        accentColor: '#0D9488',
+        icon192DataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXs8AAAAASUVORK5CYII=',
+      },
+    },
   })
   assert.equal(setBrand.status, 200)
+
+  const manifestRes = await fetch(`${origin}/manifest.webmanifest`)
+  assert.equal(manifestRes.status, 200)
+  const manifestJson = await manifestRes.json()
+  assert.equal(manifestJson.name, 'Acme 视觉中心')
+  assert.ok(manifestJson.icons.some((ic) => ic.src.startsWith('/api/brand/icon-192.png?v=')))
+  const icon192Res = await fetch(`${origin}${manifestJson.icons[0].src}`)
+  assert.equal(icon192Res.status, 200)
+  assert.equal(icon192Res.headers.get('content-type'), 'image/png')
 
   const shareCreate = await callApi('/api/shares', {
     method: 'POST',

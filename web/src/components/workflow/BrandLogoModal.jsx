@@ -24,6 +24,19 @@ async function imageUrlToPngBytes(srcUrl, size) {
   return new Uint8Array(await pngBlob.arrayBuffer())
 }
 
+async function imageUrlToPngDataUrl(srcUrl, size) {
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.src = srcUrl
+  await img.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(img, 0, 0, size, size)
+  return canvas.toDataURL('image/png')
+}
+
 function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -164,8 +177,10 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     }
   }
 
-  function handleResetDefault() {
+  async function handleResetDefault() {
     const defaultAccent = BRAND_ACCENT_PRESETS[0].hex
+    const defaultDarkUrl = getDefaultBrandLogoUrl(defaultAccent, 'dark')
+    const defaultLightUrl = getDefaultBrandLogoUrl(defaultAccent, 'light')
     setBrandName('Image Studio')
     setPaletteId(LOGO_PALETTES[0].id)
     setAccentColor(defaultAccent)
@@ -175,23 +190,41 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     setCustomLightUploadedUrl('')
     setCustomSvgRaw('')
     setSourceMode('parametric')
+    let icon192DataUrl = ''
+    let icon512DataUrl = ''
+    try {
+      ;[icon192DataUrl, icon512DataUrl] = await Promise.all([
+        imageUrlToPngDataUrl(defaultDarkUrl, 192),
+        imageUrlToPngDataUrl(defaultDarkUrl, 512),
+      ])
+    } catch {}
     onApplyLogo?.({
       brandName: 'Image Studio',
       paletteId: LOGO_PALETTES[0].id,
       accentColor: defaultAccent,
       geometry: 'aperture',
       showMonogram: false,
-      svgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'dark'),
-      darkSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'dark'),
-      lightSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'light'),
+      svgDataUrl: defaultDarkUrl,
+      darkSvgDataUrl: defaultDarkUrl,
+      lightSvgDataUrl: defaultLightUrl,
+      icon192DataUrl,
+      icon512DataUrl,
     })
     setStatus('✓ 已恢复官方默认双色自适应品牌与雾霭蓝主题')
   }
 
-  function handleApplyBrand() {
+  async function handleApplyBrand() {
     if (applyPhase === 'applying') return
     setApplyPhase('applying')
     setError('')
+    let icon192DataUrl = ''
+    let icon512DataUrl = ''
+    try {
+      ;[icon192DataUrl, icon512DataUrl] = await Promise.all([
+        imageUrlToPngDataUrl(activeDarkLogoUrl, 192),
+        imageUrlToPngDataUrl(activeDarkLogoUrl, 512),
+      ])
+    } catch {}
     setTimeout(() => {
       onApplyLogo?.({
         brandName: brandName.trim() || 'Image Studio',
@@ -205,11 +238,13 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         svgDataUrl: activeDarkLogoUrl,
         darkSvgDataUrl: activeDarkLogoUrl,
         lightSvgDataUrl: activeLightLogoUrl,
+        icon192DataUrl,
+        icon512DataUrl,
       })
       setApplyPhase('applied')
-      setStatus('✓ 已同步全站（浅色/深色双版顶栏标志、主色、网页标签与分享页均已生效）')
+      setStatus('✓ 已同步全站与桌面/手机 App 安装图标（manifest 与启动台图标已实时更新）')
       setTimeout(() => setApplyPhase('idle'), 2200)
-    }, 240)
+    }, 220)
   }
 
   return (

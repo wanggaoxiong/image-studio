@@ -2,7 +2,8 @@ import React,{useEffect,useId,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
 
 // Render outside clipped studio panels; native buttons retain keyboard/Tab semantics.
-export default function ToolbarMenu({label,children,disabled=false,className='',align='right',title,ariaLabel}) {
+// Strictly isolate trigger `className` from `popoverClassName` so pill triggers (`border-radius: 999px`) never warp rectangular popovers!
+export default function ToolbarMenu({label,children,disabled=false,className='',popoverClassName='',align='right',title,ariaLabel}) {
   const [open,setOpen]=useState(false),[position,setPosition]=useState({}),trigger=useRef(null),panel=useRef(null),id=useId()
   const close=(restore=false)=>{setOpen(false);if(restore)trigger.current?.focus()}
   useEffect(()=>{
@@ -21,8 +22,8 @@ export default function ToolbarMenu({label,children,disabled=false,className='',
     }
     const focus=event=>{if(!panel.current?.contains(event.target)&&!trigger.current?.contains(event.target))close()}
     document.addEventListener('pointerdown',pointer);document.addEventListener('keydown',key);document.addEventListener('focusin',focus);window.addEventListener('resize',place);window.addEventListener('scroll',place,true)
-    return()=>{document.removeEventListener('pointerdown',pointer);document.removeEventListener('keydown',key);document.removeEventListener('focusin',focus);window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true)}
+    return()=>{document.removeEventListener('pointerdown',pointer);document.removeEventListener('keydown',key);document.removeEventListener('focusin',focus);window.addEventListener('resize',place);window.removeEventListener('scroll',place,true)}
   },[open,align])
   useEffect(()=>{if(disabled)setOpen(false)},[disabled])
-  return <><button ref={trigger} type="button" disabled={disabled} className={`toolbar-menu-trigger ${className}`} title={title} aria-label={ariaLabel || (typeof label==='string'?label:undefined)} aria-expanded={open} aria-controls={open?id:undefined} onClick={()=>setOpen(value=>!value)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();setOpen(true);requestAnimationFrame(()=>panel.current?.querySelector('button:not(:disabled),select:not(:disabled)')?.focus())}}}>{label}</button>{open && createPortal(<div ref={panel} id={id} className={`toolbar-popover ${className}`} style={position} role="region" aria-label={typeof label==='string'?`${label}菜单`:'项目菜单'}>{children(()=>close(true))}</div>,document.body)}</>
+  return <><button ref={trigger} type="button" disabled={disabled} className={`toolbar-menu-trigger ${className}`.trim()} title={title} aria-label={ariaLabel || (typeof label==='string'?label:undefined)} aria-expanded={open} aria-controls={open?id:undefined} onClick={()=>setOpen(value=>!value)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();setOpen(true);requestAnimationFrame(()=>panel.current?.querySelector('button:not(:disabled),select:not(:disabled)')?.focus())}}}>{label}</button>{open && createPortal(<div ref={panel} id={id} className={`toolbar-popover ${popoverClassName}`.trim()} style={position} role="region" aria-label={typeof label==='string'?`${label}菜单`:'项目菜单'}>{children(()=>close(true))}</div>,document.body)}</>
 }

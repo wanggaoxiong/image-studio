@@ -40,6 +40,8 @@ import {
   deriveBrandAccentCssVars,
   renderDefaultStudioMarkSvg,
 } from '../web/shared/brand-logo.mjs'
+import { renderQrCodeSvg } from '../web/shared/qr-svg.mjs'
+import { renderStudioIconPngBuffer } from '../desktop/lib/png-icon.mjs'
 import {
   sealSecret,
   openSecret,
@@ -215,6 +217,14 @@ test('Brand Logo SVG Studio & ICO encoder + AES-256-GCM Secret Vault + Orphan As
   assert.match(renderDefaultStudioMarkSvg('#4B7BF5', 'dark'), /#1E222D/)
   const liftedDark = deriveBrandAccentCssVars('#18181B', 'dark')
   assert.equal(liftedDark['--brand-accent'], '#5E8BFF')
+
+  // Dynamic PNG App Icon synthesizer & ISO-18004 QR Code SVG generator
+  const synthesizedPng = renderStudioIconPngBuffer(192, '#D46B3E')
+  assert.deepEqual([...synthesizedPng.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+  assert.equal(synthesizedPng.readUInt32BE(16), 192)
+  assert.equal(synthesizedPng.readUInt32BE(20), 192)
+  const qrSvg = renderQrCodeSvg('http://192.168.1.88:8798')
+  assert.match(qrSvg, /^<svg[\s\S]*<path d="M/)
 
   // 2. AES-256-GCM Secret Envelope Vault
   const masterKey = 'unit-test-master-secret-32-bytes!!'
