@@ -15,6 +15,11 @@ import ExportDialog from './components/workflow/ExportDialog.jsx'
 import VersionPanel from './components/workflow/VersionPanel.jsx'
 import PromptComposer from './components/workflow/PromptComposer.jsx'
 import QueuePanel from './components/workflow/QueuePanel.jsx'
+import StudioMaskCanvas from './components/workflow/StudioMaskCanvas.jsx'
+import LayeredPosterOverlay from './components/workflow/LayeredPosterOverlay.jsx'
+import CompareArenaModal from './components/workflow/CompareArenaModal.jsx'
+import ShareDialog from './components/workflow/ShareDialog.jsx'
+import { PeakApprovalModal } from './components/workflow/TodayStatusStrip.jsx'
 import useCanvasUndo from './components/workflow/useCanvasUndo.js'
 import {createQueueControl,defaultDelivery,latestSubjectResults,recipeSettings,resultSource} from './workflow.mjs'
 import ImageDimensions from './components/workflow/ImageDimensions.jsx'
@@ -23,6 +28,10 @@ import { connectionMatches } from '../shared/project-schema.mjs'
 import OutputSettings from './components/OutputSettings.jsx'
 import { apiFetch, getSessionToken, setSessionByokConnection, clearSessionByokConnection, getSessionByokSummary } from './api.js'
 import { BASE_SIZES, MODEL_IDS, canonicalModel, getModelCapabilities, fitDimensions, validateSize, outputCompatibilityErrors } from '../shared/model-capabilities.mjs'
+import { PROVIDERS } from '../shared/provider-registry.mjs'
+import { estimateTaskCost } from '../shared/finops-estimator.mjs'
+import { buildCleanPlateErasePrompt } from '../shared/layered-canvas.mjs'
+import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory, toggleEntryStarred } from '../shared/version-lifecycle.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
 
 const baseSizeOptions = BASE_SIZES
@@ -608,6 +617,7 @@ function createConfigDraft(meta, profileId) {
   return {
     profileId: profile?.id || '',
     profileName: profile?.name || '',
+    provider: profile?.provider || meta?.provider || 'azure-openai',
     baseUrl: profile?.baseUrl || meta?.baseUrl || '',
     apiKey: '',
     model: profile?.model || meta?.model || 'gpt-image-2.5-flare',
@@ -616,6 +626,10 @@ function createConfigDraft(meta, profileId) {
       (profile?.apiVersion || meta?.apiVersion) &&
       (profile?.apiVersion || meta?.apiVersion) !== 'v1'
         ? profile?.apiVersion || meta?.apiVersion
+        : '',
+    extraParamsText:
+      profile?.extraParams && Object.keys(profile.extraParams).length
+        ? JSON.stringify(profile.extraParams, null, 2)
         : '',
   }
 }
@@ -2118,7 +2132,7 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCommand, projectName = '未命名项目', onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -2133,9 +2147,16 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   const [configDraft, setConfigDraft] = useState(createConfigDraft(null))
   const [settingsProfileId, setSettingsProfileId] = useState('')
   const [configBusy, setConfigBusy] = useState(false)
+  const [probeBusy, setProbeBusy] = useState(false)
   const [configNotice, setConfigNotice] = useState('')
   const [didAutoOpenSettings, setDidAutoOpenSettings] = useState(false)
-  const [workflow, setWorkflow] = useState(() => initialWorkspace.workflow ?? 'redesign')
+  const [workflow, setWorkflow] = useState(() => initialWorkspace.workflow ?? (initialWorkspace.batchFiles?.length ? 'redesign' : 'generate'))
+  const [layeredPosterMode, setLayeredPosterMode] = useState(false)
+  const [layersMap, setLayersMap] = useState(() => initialWorkspace.layersMap ?? {})
+  const [spatialPinsMap, setSpatialPinsMap] = useState(() => initialWorkspace.spatialPinsMap ?? {})
+  const [peakConfirmState, setPeakConfirmState] = useState(null)
+  const [mobilePane, setMobilePane] = useState('compose')
+  const [lastGeneralRunKey, setLastGeneralRunKey] = useState('__general__')
   const [industryScene, setIndustryScene] = useState(() => initialWorkspace.industryScene ?? 'general')
   const [selectedPromptReference, setSelectedPromptReference] = useState(() => initialWorkspace.selectedPromptReference ?? '')
   const [processingScope, setProcessingScope] = useState(() => initialWorkspace.processingScope ?? 'whole')
@@ -2233,8 +2254,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   },[canvasUndo,isRunning,workflowDialog])
   const workspaceSnapshot = useMemo(() => ({
     schemaVersion: 1, trash, delivery, exportPreferences,
-    workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus
-  }), [trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
+    workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus
+  }), [trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
   snapshotRef.current = workspaceSnapshot
   useEffect(() => { onWorkspaceChange?.(workspaceSnapshot) }, [workspaceSnapshot, onWorkspaceChange])
   useEffect(() => { onBusyChange?.(isRunning || subjectDetectionBusy || assetBusy || exportBusy) }, [isRunning, subjectDetectionBusy, assetBusy, exportBusy, onBusyChange])
@@ -2602,6 +2623,10 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     setBatchFiles((current) => [...current, ...prepared])
     setSelectedMap((current) => ({ ...createSelectionMap(prepared), ...current }))
     setActiveImageId((current) => current ?? prepared[0].id)
+    if (workflow === 'generate') {
+      setWorkflow('redesign')
+      setBackground(getWorkflowDefaultBackground('redesign', capabilityModel))
+    }
     setRequestError('')
     event.target.value = ''
     } catch (error) { setRequestError(error.message || '素材读取失败') } finally { setAssetBusy(false) }
@@ -2654,6 +2679,10 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     setBatchFiles((current) => [...current, ...prepared])
     setSelectedMap((current) => ({ ...createSelectionMap(prepared), ...current }))
     setActiveImageId((current) => current ?? prepared[0].id)
+    if (workflow === 'generate') {
+      setWorkflow('redesign')
+      setBackground(getWorkflowDefaultBackground('redesign', capabilityModel))
+    }
     setRequestError('')
     } catch (error) { setRequestError(error.message || '素材读取失败') } finally { setAssetBusy(false) }
   }
@@ -2880,13 +2909,40 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     setConfigNotice('正在创建新的连接环境。保存后会自动设为当前使用环境。')
   }
 
+  const handleConfigTest = async () => {
+    setProbeBusy(true)
+    setConfigNotice('')
+    try {
+      const parsedExtra = configDraft.extraParamsText?.trim()
+        ? JSON.parse(configDraft.extraParamsText)
+        : {}
+      const response = await apiFetch('/api/config/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...configDraft, extraParams: parsedExtra }),
+      })
+      const payload = await response.json()
+      if (!response.ok || !payload.ok) {
+        throw new Error(payload.error || '连接探测未通过')
+      }
+      setConfigNotice(`✓ 探针校验通过（${payload.provider} · 耗时 ${payload.latencyMs}ms）`)
+    } catch (error) {
+      setConfigNotice(error.message || '连接探测失败')
+    } finally {
+      setProbeBusy(false)
+    }
+  }
+
   const handleConfigSave = async (options = {}) => {
     setConfigBusy(true)
     setConfigNotice('')
     setRequestError('')
     try {
+      const parsedExtraParams = configDraft.extraParamsText?.trim()
+        ? JSON.parse(configDraft.extraParamsText)
+        : {}
       if (sessionByokMode || serverServiceMeta?.canEdit === false) {
-        const summary = setSessionByokConnection(configDraft)
+        const summary = setSessionByokConnection({ ...configDraft, extraParams: parsedExtraParams })
         setSessionByokMeta(summary)
         setSavedConnection(connectionFromService(summary))
         setConfigNotice('当前浏览器会话密钥已启用（仅内存生效，关闭页面即销毁，不写入服务器磁盘）。')
@@ -2901,6 +2957,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         },
         body: JSON.stringify({
           ...configDraft,
+          extraParams: parsedExtraParams,
           saveAsNew: Boolean(options.saveAsNew),
         }),
       })
@@ -3172,6 +3229,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         dataUrl: await sourceToDataUrl(image.dataUrl),
       })),
     )
+    const attemptId = options.attemptId || crypto.randomUUID()
+    const fusionMode = options.fusionMode || (shouldUseMask ? 'pixel-lock' : 'model-full')
     await options.onStage?.('请求处理中')
     const response = await apiFetch('/api/images/edit', {
       method: 'POST',
@@ -3179,6 +3238,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
+        idempotencyKey: attemptId,
         workflow: workflowValue,
         prompt: finalPrompt,
         size: chosenSize,
@@ -3199,13 +3259,13 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
 
     const payload = await response.json()
     if (!response.ok) {
-      updateItemStatus(item.id, '失败')
+      if (!options.skipBatchFileUpdate) updateItemStatus(item.id, '失败')
       throw new Error(payload.error || '图片编辑失败')
     }
 
     const images = payload.images || []
     if (!images.length) {
-      updateItemStatus(item.id, '失败')
+      if (!options.skipBatchFileUpdate) updateItemStatus(item.id, '失败')
       throw new Error('服务返回中未包含图片结果')
     }
 
@@ -3220,7 +3280,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         }
 
         let outputDataUrl =
-          workflowValue === 'retouch' && promptModeValue !== 'refine' && shouldUseMask
+          fusionMode === 'pixel-lock' && shouldUseMask
             ? await mergeMaskedResult(
                 item.preview,
                 await sourceToDataUrl(generatedSource),
@@ -3231,8 +3291,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         return {
           id: crypto.randomUUID(),
           parentResultId: options.parentResultId || item.parentResultId || '',
-          attemptId: options.attemptId || '', subjectNumber: options.subjectNumber || null, subjectName: options.subjectName || '',
-          parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:chosenSize,quality,n:requestedCount,background:backgroundValue,promptMode:promptModeValue,industryScene},
+          attemptId, subjectNumber: options.subjectNumber || null, subjectName: options.subjectName || '',
+          parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:chosenSize,quality,n:requestedCount,background:backgroundValue,promptMode:promptModeValue,fusionMode,industryScene},
           batchId,
           taskGroupId,
           batchIndex: options.subjectIndex || index + 1,
@@ -3270,17 +3330,23 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
 
     setHistory((current) => limitHistoryEntries([...results, ...current]))
     setActiveResultId(results[0]?.id ?? null)
-    setBatchFiles((current) =>
-      current.map((entry) =>
-        entry.id === item.id
-          ? {
-              ...entry,
-              status: '已完成',
-              updatedAt: resultCreatedAt,
-            }
-          : entry,
-      ),
-    )
+    if (!options.skipBatchFileUpdate) {
+      setBatchFiles((current) =>
+        current.map((entry) =>
+          entry.id === item.id
+            ? {
+                ...entry,
+                status: '已完成',
+                updatedAt: resultCreatedAt,
+              }
+            : entry,
+        ),
+      )
+    }
+    if (options.initialLayers?.length && results[0]?.id) {
+      setLayersMap((curr) => ({ ...curr, [results[0].id]: options.initialLayers }))
+    }
+    onGenerationSettled?.()
     return {
       actualCount: results.length,
       results,
@@ -3288,7 +3354,22 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     }
   }
 
-  const runGenerate = async (onStage) => {
+  const runGenerate = async (onStage, attemptId = crypto.randomUUID()) => {
+    let effectivePrompt = composePrompt(workflow, prompt, promptMode, capabilityModel, industryScene)
+    let plannedLayers = null
+    if (layeredPosterMode) {
+      const planRes = await apiFetch('/api/layers/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, size: resolvedSizeValue, industryScene, brandName: projectName }),
+      }).catch(() => null)
+      if (planRes?.ok) {
+        const planData = await planRes.json()
+        if (planData.cleanBackgroundPrompt) effectivePrompt = planData.cleanBackgroundPrompt
+        if (Array.isArray(planData.layers)) plannedLayers = planData.layers
+      }
+    }
+
     await onStage?.('请求处理中')
     const response = await apiFetch('/api/images/generate', {
       method: 'POST',
@@ -3296,7 +3377,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        prompt: composePrompt(workflow, prompt, promptMode, capabilityModel, industryScene),
+        idempotencyKey: attemptId,
+        prompt: effectivePrompt,
         size: resolvedSizeValue,
         quality,
         n: resultCount,
@@ -3319,23 +3401,33 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     const batchId = crypto.randomUUID()
     const created = await Promise.all(images.map(async (image, index) => ({
       id: crypto.randomUUID(),
+      attemptId,
       batchId,
       taskGroupId: batchId,
       batchIndex: index + 1,
       batchCount: images.length,
       type: 'generate',
       workflow,
-      prompt: composePrompt(workflow, prompt, promptMode, capabilityModel, industryScene),
+      prompt: effectivePrompt,
       createdAt,
       afterUrl: await sourceToDataUrl(image.dataUrl || image.url),
-      parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:resolvedSizeValue,quality,n:resultCount,background:normalizedBackground,promptMode,industryScene},
+      parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:resolvedSizeValue,quality,n:resultCount,background:normalizedBackground,promptMode,layeredPosterMode,industryScene},
       filename: buildHistoryFilename('text-to-image', workflow, createdAt, index + 1),
       revisedPrompt: image.revisedPrompt || '',
       background: normalizedBackground || 'auto',
     })))
 
+    if (plannedLayers?.length) {
+      setLayersMap((curr) => {
+        const next = { ...curr }
+        created.forEach((entry) => { next[entry.id] = plannedLayers.map((l) => ({ ...l, id: `${l.id}_${entry.id.slice(0, 4)}` })) })
+        return next
+      })
+    }
+
     addHistoryEntries(created)
     setActiveResultId(created[0]?.id ?? null)
+    onGenerationSettled?.()
     return {
       actualCount: created.length,
       requestedCount: resultCount,
@@ -3426,16 +3518,43 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     return { completed, failed: failures.length, stopped }
   }
 
-  const updateGeneralQueue = async ({outcomes,...progress}) => {
-    const next={...subjectRunsRef.current,__general__:{outcomes,progress,finishedAt:progress.running===0 && progress.completed+progress.failed+progress.stopped===progress.total?Date.now():null}}
+  const makeRunQueueUpdater = (runKey) => async ({outcomes,...progress}) => {
+    const next={...subjectRunsRef.current,[runKey]:{outcomes,progress,finishedAt:progress.running===0 && progress.completed+progress.failed+progress.stopped===progress.total?Date.now():null}}
     subjectRunsRef.current=next;setSubjectRuns(next)
     await checkpoint({subjectRuns:next,taskStatus:'running'})
   }
-  const handleRun = async (subjectIds = null) => {
-    if(runLock.current || isRunning)return
+  const updateGeneralQueue = makeRunQueueUpdater('__general__')
+
+  const handleRun = async (subjectIds = null, peakConfirmed = false) => {
+    if(runLock.current || isRunning || readOnly)return
     const regionsToRun=Array.isArray(subjectIds)?activeSubjectState.regions.filter(region=>subjectIds.includes(region.id)):selectedSubjectRegions
     if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError('请先完成当前连接设置。'); return }
     if (outputValidationError) { setRequestError(outputValidationError); return }
+
+    // Pre-flight Single-Request Peak (`Maximum`) FinOps Gate (prod-council Redline #2)
+    if (!peakConfirmed) {
+      const plannedRequests = mode === 'generate'
+        ? [{ model: capabilityModel, size: resolvedSizeValue, quality, count: resultCount }]
+        : isMultiSubjectScope
+          ? regionsToRun.map(() => ({ model: capabilityModel, size: resolvedSizeValue, quality, count: 1 }))
+          : runnableItems.map((it) => ({
+              model: capabilityModel,
+              size: shouldUsePerItemPreservedCutoutSize ? getPreservedSizeValueForItem(it) : resolvedSizeValue,
+              quality,
+              count: workflow === 'redesign' ? resultCount : 1,
+            }))
+      const estimate = estimateTaskCost({ requests: plannedRequests })
+      // Only pause for interactive Peak Confirmation on high-tier 4K / multi-image bursts (>= $0.45 single request)
+      if (estimate.singlePeakMicros >= 450_000) {
+        setPeakConfirmState({ estimate, subjectIds })
+        return
+      }
+    }
+
+    const currentRunKey = `__run_${Date.now().toString(36)}`
+    setLastGeneralRunKey(currentRunKey)
+    const updateCurrentRunQueue = makeRunQueueUpdater(currentRunKey)
+
     runLock.current=true
     setQueueState({paused:false,stopped:false});queueControl.current=createQueueControl(setQueueState)
     setCompletionNotice('')
@@ -3448,7 +3567,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
       if (mode === 'generate') {
         setGlobalStatus('正在生成新图')
         let actualCount=0,requestedCount=0
-        const results=await runSubjectTasks({regions:[{id:crypto.randomUUID(),label:'文生图'}],control:queueControl.current,onUpdate:updateGeneralQueue,processSubject:async(region,index,onStage)=>{const response=await runGenerate(onStage);actualCount=response.actualCount;requestedCount=response.requestedCount}})
+        const results=await runSubjectTasks({regions:[{id:crypto.randomUUID(),label:'文生图'}],control:queueControl.current,onUpdate:updateCurrentRunQueue,processSubject:async(region,index,onStage,attemptId)=>{const response=await runGenerate(onStage,attemptId);actualCount=response.actualCount;requestedCount=response.requestedCount}})
         const failed=Object.values(results).find(item=>item.status==='failed');if(failed)throw new Error(failed.error)
         const generatedSuffix =
           requestedCount > 1
@@ -3457,6 +3576,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
               ? ` · 共 ${actualCount} 张`
               : ''
         setGlobalStatus(`文生图完成${generatedSuffix}`)
+        setMobilePane('stage')
         return
       }
 
@@ -3464,6 +3584,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
         setGlobalStatus(`准备处理 ${selectedSubjectRegions.length} 个主体`)
         const { completed, failed, stopped } = await runMultiSubjectTask(regionsToRun)
         setGlobalStatus(`多主体处理完成 ${completed}/${regionsToRun.length}${failed ? ` · 失败 ${failed}` : ''}${stopped ? ` · 未提交 ${stopped}` : ''}`)
+        setMobilePane('stage')
         return
       }
 
@@ -3479,9 +3600,9 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
       let totalResultCount = 0
       let totalRequestedResultCount = 0
       const wholeOutcomes=await runSubjectTasks({
-        regions:runnableItems.map(item=>({...item,label:item.name})),concurrency:1,control:queueControl.current,onUpdate:updateGeneralQueue,
-        processSubject:async(item,index,onStage)=>{
-          const {actualCount,requestedCount}=await runSingleEdit(item,{taskGroupId,onStage,usePerItemPreservedSize:shouldUsePerItemPreservedCutoutSize,
+        regions:runnableItems.map(item=>({...item,label:item.name})),concurrency:2,control:queueControl.current,onUpdate:updateCurrentRunQueue,
+        processSubject:async(item,index,onStage,attemptId)=>{
+          const {actualCount,requestedCount}=await runSingleEdit(item,{attemptId,taskGroupId,onStage,usePerItemPreservedSize:shouldUsePerItemPreservedCutoutSize,
             additionalReferenceImages:workflow==='redesign' && referenceItems.length?referenceItems.map(reference=>({url:reference.preview,name:reference.name,type:reference.type})):undefined})
           totalResultCount+=actualCount;totalRequestedResultCount+=requestedCount
         }
@@ -3635,15 +3756,53 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     return true
   }
 
+  const handleToggleStarResult = (id) => {
+    if (isRunning || readOnly) return
+    setHistory((curr) => toggleEntryStarred(curr, id))
+  }
+  const handleArchiveIntermediates = () => {
+    if (isRunning || readOnly) return
+    const { entries: nextEntries, archivedCount } = archiveIntermediateVersions(historyRef.current)
+    if (!archivedCount) {
+      setGlobalStatus('没有需要归档的中间探索版本（星标与各组最新头版本已自动保留）')
+      return
+    }
+    setHistory(nextEntries)
+    setGlobalStatus(`已归档瘦身 ${archivedCount} 个中间过程版本`)
+  }
+  const handleAdoptArenaWinner = async ({ dataUrl, prompt: arenaPrompt, model: arenaModel, profileName: arenaProfile, size: arenaSize }) => {
+    const dims = await getImageDimensions(dataUrl)
+    const entry = {
+      id: crypto.randomUUID(),
+      batchId: crypto.randomUUID(),
+      taskGroupId: crypto.randomUUID(),
+      batchIndex: 1,
+      batchCount: 1,
+      type: activeItem ? 'edit' : 'generate',
+      workflow,
+      prompt: arenaPrompt,
+      createdAt: new Date(),
+      beforeUrl: activeItem?.preview || '',
+      afterUrl: dataUrl,
+      parameters: { model: arenaModel, profileName: arenaProfile, size: arenaSize || '1024x1024', source: 'compare-arena' },
+      filename: buildHistoryFilename(arenaModel || 'arena-winner', workflow, new Date(), 1),
+      width: dims.width,
+      height: dims.height,
+    }
+    addHistoryEntries([entry])
+    setActiveResultId(entry.id)
+    setActiveWorkspaceTab('compare')
+    setGlobalStatus(`已采用对比胜出方案（${arenaProfile} · ${arenaModel}）`)
+  }
   const trashResult = (id) => {
-    if(isRunning)return
+    if(isRunning || readOnly)return
     const item=historyRef.current.find(entry=>entry.id===id)
-    if(!item)return
+    if(!item || getEntryLifecycleState(item)==='starred')return
     setTrash(current=>[{...item,deletedAt:new Date().toISOString()},...current])
     setHistory(current=>current.filter(entry=>entry.id!==id))
   }
   const restoreResult = (id) => {
-    if(isRunning)return
+    if(isRunning || readOnly)return
     const item=trash.find(entry=>entry.id===id)
     if(!item)return
     if(!historyRef.current.some(entry=>entry.id===id))setHistory(current=>[...current,{...item,deletedAt:undefined}].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)))
@@ -3652,11 +3811,11 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   const handleClearHistory = async () => {
     setHistoryBusy(true)
     try {
-      const removed=historyRef.current.map(item=>({...item,deletedAt:new Date().toISOString()}))
-      setTrash(current=>[...removed,...current])
-      setHistory([])
-      setActiveResultId(null)
-      setGlobalStatus('历史已移入最近删除，可在版本面板恢复')
+      const { starredKeep, movedToTrash } = splitClearableHistory(historyRef.current)
+      setTrash(current=>[...movedToTrash,...current])
+      setHistory(starredKeep)
+      setActiveResultId(starredKeep[0]?.id ?? null)
+      setGlobalStatus(starredKeep.length ? `普通历史已移入最近删除，已保护保留 ${starredKeep.length} 张星标定稿` : '历史已移入最近删除，可在版本面板恢复')
     } finally {
       setHistoryBusy(false)
     }
@@ -3799,160 +3958,165 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     })
   }
 
-  const handleRefineFromResult = async () => {
-    if(runLock.current || isRunning)return
-    if (!activeHistory?.afterUrl) {
-      return
-    }
-
-    const feedback = normalizeFeedbackState(
-      feedbackMap[activeHistory.id] || createEmptyFeedbackState(),
-    )
-    const resultCircles = feedback.regions.map((region) => region.resultCircle).filter(Boolean)
-    const referenceCircles = feedback.regions
-      .map((region) => region.originalCircle || region.resultCircle)
-      .filter(Boolean)
-    if (!resultCircles.length || !feedback.maskDataUrl) {
-      setRequestError('请先在结果图上圈出需要精修的区域')
-      return
-    }
-    if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError('请先完成当前连接设置。'); return }
-    const refineErrors=outputCompatibilityErrors(capabilityModel,{size:'auto',quality,background})
-    if(refineErrors.length){setRequestError(refineErrors.join('；'));return}
-    runLock.current=true;setIsRunning(true);onBusyChange?.(true);setTaskStatus('running');setRequestError('');setGlobalStatus('准备精修素材')
-    setQueueState({paused:false,stopped:false});queueControl.current=createQueueControl(setQueueState)
-    try {
-    const rootReference = {
-      url:
-        activeHistory.rootOriginalUrl ||
-        activeItem?.rootOriginalUrl ||
-        activeItem?.referenceOriginalUrl ||
-        activeItem?.preview ||
-        '',
-      name:
-        activeHistory.rootOriginalName ||
-        activeItem?.rootOriginalName ||
-        activeItem?.referenceOriginalName ||
-        activeItem?.name ||
-        activeHistory.filename,
-      type:
-        activeHistory.rootOriginalType ||
-        activeItem?.rootOriginalType ||
-        activeItem?.referenceOriginalType ||
-        activeItem?.type ||
-        'image/png',
-    }
-    const activeResultDimensions =
-      activeHistory.width && activeHistory.height
+  const handleRefineFromResult = async (options = {}) => {
+    if (runLock.current || isRunning || readOnly) return
+    const targetSource = activeHistory?.afterUrl
+      ? {
+          id: activeHistory.id,
+          url: activeHistory.afterUrl,
+          filename: activeHistory.filename,
+          width: activeHistory.width,
+          height: activeHistory.height,
+          workflow: activeHistory.workflow || workflow,
+          isAiGenerated: activeHistory.type === 'generate',
+          rootUrl: activeHistory.rootOriginalUrl || activeHistory.beforeUrl || '',
+          rootName: activeHistory.rootOriginalName || activeHistory.filename,
+          rootType: activeHistory.rootOriginalType || 'image/png',
+        }
+      : activeItem?.preview
         ? {
-            width: activeHistory.width,
-            height: activeHistory.height,
+            id: activeItem.id,
+            url: activeItem.preview,
+            filename: activeItem.name,
+            width: activeItem.width,
+            height: activeItem.height,
+            workflow,
+            isAiGenerated: false,
+            rootUrl: activeItem.rootOriginalUrl || activeItem.preview,
+            rootName: activeItem.rootOriginalName || activeItem.name,
+            rootType: activeItem.rootOriginalType || activeItem.type || 'image/png',
           }
-        : await getImageDimensions(activeHistory.afterUrl)
-    setProcessingScope('whole')
-    const nextRefineSizeState = getSuggestedSizeStateForImage(
-      activeResultDimensions,
-      capabilityModel,
-    )
-    const lockedRefineSize =
-      nextRefineSizeState.value === customSizeOptionValue
-        ? formatSizeValue(
-            normalizeCustomSizeDraft(nextRefineSizeState.customDraft, activeResultDimensions).width,
-            normalizeCustomSizeDraft(nextRefineSizeState.customDraft, activeResultDimensions).height,
+        : null
+
+    if (!targetSource) return
+
+    const maskEntry = feedbackMap[targetSource.id] || maskMap[targetSource.id] || {}
+    const pinsForTarget = spatialPinsMap[targetSource.id] || []
+    if (!maskEntry?.touched || !maskEntry?.maskDataUrl) {
+      setRequestError('请先在画布上点选图钉（📍）或用画笔/套索圈出需要修改的区域')
+      return
+    }
+    if (configBusy || !serviceMeta || serviceMeta.requiresSetup) {
+      setRequestError('请先完成当前连接设置。')
+      return
+    }
+    const refineErrors = outputCompatibilityErrors(capabilityModel, { size: 'auto', quality, background })
+    if (refineErrors.length) {
+      setRequestError(refineErrors.join('；'))
+      return
+    }
+
+    const refineRunKey = `__refine_${Date.now().toString(36)}`
+    setLastGeneralRunKey(refineRunKey)
+    runLock.current = true
+    setIsRunning(true)
+    onBusyChange?.(true)
+    setTaskStatus('running')
+    setRequestError('')
+    setGlobalStatus(options.eraseTextToLayer ? '正在无痕擦除原图旧字…' : '准备局部精修…')
+    setQueueState({ paused: false, stopped: false })
+    queueControl.current = createQueueControl(setQueueState)
+
+    try {
+      const dims = targetSource.width && targetSource.height
+        ? { width: targetSource.width, height: targetSource.height }
+        : await getImageDimensions(targetSource.url)
+      const nextRefineSizeState = getSuggestedSizeStateForImage(dims, capabilityModel)
+      const lockedRefineSize =
+        nextRefineSizeState.value === customSizeOptionValue
+          ? formatSizeValue(
+              normalizeCustomSizeDraft(nextRefineSizeState.customDraft, dims).width,
+              normalizeCustomSizeDraft(nextRefineSizeState.customDraft, dims).height,
+            )
+          : nextRefineSizeState.value
+
+      const refineSizeError = validateSize(capabilityModel, lockedRefineSize)
+      if (refineSizeError) throw new Error(refineSizeError)
+
+      // ZERO batchFiles pollution: virtualRefineItem is NEVER added to batchFiles!
+      const virtualRefineItem = {
+        id: `virtual-refine-${targetSource.id}`,
+        parentResultId: activeHistory?.id || '',
+        name: targetSource.filename || 'refine.png',
+        type: 'image/png',
+        preview: targetSource.url,
+        width: dims.width,
+        height: dims.height,
+        rootOriginalUrl: targetSource.rootUrl || targetSource.url,
+        rootOriginalName: targetSource.rootName || targetSource.filename,
+        rootOriginalType: targetSource.rootType || 'image/png',
+      }
+
+      const finalInstruction = options.eraseTextToLayer
+        ? buildCleanPlateErasePrompt(prompt)
+        : buildRefinePrompt(
+            getWorkflowMeta(targetSource.workflow).label,
+            prompt || maskEntry.note || '',
+            Math.max(1, pinsForTarget.length || 1),
+            Boolean(targetSource.rootUrl && targetSource.rootUrl !== targetSource.url),
+            lockedRefineSize,
           )
-        : nextRefineSizeState.value
 
-    const refineSizeError = validateSize(capabilityModel, lockedRefineSize)
-    if (refineSizeError) throw new Error(refineSizeError)
-    const newId = crypto.randomUUID()
-    const nextItem = {
-      id: newId,
-      parentResultId:activeHistory.id,
-      name: `refine-${activeHistory.filename}`,
-      size: 0,
-      type: 'image/png',
-      preview: activeHistory.afterUrl,
-      width: activeResultDimensions.width || activeItem?.width || 0,
-      height: activeResultDimensions.height || activeItem?.height || 0,
-      referenceOriginalUrl: rootReference.url,
-      referenceOriginalName: rootReference.name,
-      referenceOriginalType: rootReference.type,
-      rootOriginalUrl: rootReference.url,
-      rootOriginalName: rootReference.name,
-      rootOriginalType: rootReference.type,
-      status: '待处理',
-      assetRole: 'derived',
-      lineageDepth: (activeItem?.lineageDepth || 0) + 1,
-      parentAssetId: activeItem?.id || '',
-      parentAssetName: activeItem?.name || activeHistory.filename,
-      assetSourceWorkflow: activeHistory.workflow || 'retouch',
-      updatedAt: new Date(),
-    }
+      const chosenFusion = maskEntry.fusionMode || (targetSource.isAiGenerated ? 'model-full' : 'pixel-lock')
+      const pinX = pinsForTarget[0]?.x ?? 0.14
+      const pinY = pinsForTarget[0]?.y ?? 0.22
+      const initialLayers = options.eraseTextToLayer
+        ? [
+            ...(activeHistory?.id ? (layersMap[activeHistory.id] || []) : []),
+            {
+              id: `lyr_erased_${Date.now().toString(36)}`,
+              type: 'heading',
+              text: '双击输入替换后的清晰文案',
+              x: Math.max(0.04, Math.min(0.84, pinX - 0.08)),
+              y: Math.max(0.05, Math.min(0.88, pinY)),
+              fontSize: 40,
+              fontWeight: 700,
+              color: '#18181B',
+              bgColor: '',
+              visible: true,
+            },
+          ]
+        : (activeHistory?.id && layersMap[activeHistory.id] ? [...layersMap[activeHistory.id]] : undefined)
 
-    setBatchFiles((current) => [nextItem, ...current])
-    setSelectedMap((current) => ({
-      ...Object.fromEntries(Object.keys(current).map((key) => [key, false])),
-      [newId]: true,
-    }))
-    setActiveImageId(newId)
-    setWorkflow('retouch')
-    setMaskEnabled(true)
-    setPromptMode('refine')
-    setSize(nextRefineSizeState.value)
-    setCustomSizeDraft(nextRefineSizeState.customDraft)
-    const refinePrompt = buildRefinePrompt(
-      getWorkflowMeta(activeHistory.workflow || 'redesign').label,
-      feedback.note || '',
-      resultCircles.length,
-      Boolean(rootReference.url),
-      lockedRefineSize,
-    )
-    const referenceCropSheet = await buildReferenceCropSheet(rootReference.url, referenceCircles)
-    setPrompt(refinePrompt)
-
-    if (feedback.touched && feedback.maskDataUrl) {
-      setMaskMap((current) => ({
-        ...current,
-        [newId]: {
-          touched: true,
-          maskDataUrl: feedback.maskDataUrl,
-          overlayDataUrl: '',
-          previewOverlayDataUrl: feedback.overlayDataUrl || '',
-        },
-      }))
-    }
+      const extraRefs = referenceItems.map((ref) => ({ url: ref.preview, name: ref.name, type: ref.type }))
 
       await checkpoint({ taskStatus: 'running' })
       setGlobalStatus('正在提交精修')
-      await new Promise((resolve) => window.requestAnimationFrame(resolve))
-      const refinement=await runSubjectTasks({regions:[{...nextItem,label:'精修结果'}],control:queueControl.current,onUpdate:updateGeneralQueue,processSubject:async(item,index,onStage)=>{await runSingleEdit(item, {
-        onStage,
-        workflow: 'retouch',
-        prompt: refinePrompt,
-        promptMode: 'refine',
-        sizeOverride: lockedRefineSize,
-        background: normalizedBackground || 'auto',
-        forceMaskEnabled: true,
-        referenceImage: rootReference,
-        additionalReferenceImages: referenceCropSheet
-          ? [
-              {
-                url: referenceCropSheet,
-                name: `reference-crops-${rootReference.name || 'original'}.png`,
-                type: 'image/png',
-              },
-            ]
-          : [],
-        maskState: {
-          touched: true,
-          maskDataUrl: feedback.maskDataUrl,
-          overlayDataUrl: '',
-          previewOverlayDataUrl: feedback.overlayDataUrl || '',
+      const refinement = await runSubjectTasks({
+        regions: [{ ...virtualRefineItem, label: options.eraseTextToLayer ? '擦字换层' : '局部精修' }],
+        control: queueControl.current,
+        onUpdate: makeRunQueueUpdater(refineRunKey),
+        processSubject: async (item, _idx, onStage, attemptId) => {
+          await runSingleEdit(item, {
+            attemptId,
+            skipBatchFileUpdate: true,
+            fusionMode: chosenFusion,
+            initialLayers,
+            parentResultId: activeHistory?.id || '',
+            sourceId: activeHistory?.sourceId || activeItem?.id || '',
+            onStage,
+            workflow: 'retouch',
+            prompt: finalInstruction,
+            promptMode: 'refine',
+            sizeOverride: lockedRefineSize,
+            background: normalizedBackground || 'auto',
+            forceMaskEnabled: true,
+            referenceImage: targetSource.rootUrl && targetSource.rootUrl !== targetSource.url
+              ? { url: targetSource.rootUrl, name: targetSource.rootName, type: targetSource.rootType }
+              : null,
+            additionalReferenceImages: extraRefs,
+            maskState: {
+              touched: true,
+              maskDataUrl: maskEntry.maskDataUrl,
+              overlayDataUrl: maskEntry.overlayDataUrl || '',
+            },
+          })
         },
-      })}})
-      const failed=Object.values(refinement).find(item=>item.status==='failed');if(failed)throw new Error(failed.error)
-      setGlobalStatus('精修已完成')
-      setCompletionNotice('精修任务已结束，新版本已保留。')
+      })
+      const failed = Object.values(refinement).find((item) => item.status === 'failed')
+      if (failed) throw new Error(failed.error)
+      setGlobalStatus(options.eraseTextToLayer ? '已擦除原字并生成可编辑矢量文字层' : '精修已完成')
+      setCompletionNotice(options.eraseTextToLayer ? '旧字已擦除还原底纹，双击画布新文字即可零成本修改。' : '精修完成，已记入版本演进链（原素材区保持纯净）。')
       setActiveWorkspaceTab('compare')
     } catch (error) {
       setRequestError(error.message || '精修失败')
@@ -3960,7 +4124,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     } finally {
       setTaskStatus('idle')
       try { await checkpoint({ taskStatus: 'idle' }) } catch (error) { setRequestError(`项目保存失败：${error.message}`) }
-      runLock.current=false
+      runLock.current = false
       setIsRunning(false)
     }
   }
@@ -3990,37 +4154,63 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
           </ToolbarMenu>
         </>,headerTarget)}
 
-        <main className="workspace">
+        <main className={`workspace mobile-pane-${mobilePane}`}>
           <aside className="sidebar">
             <section className="panel task-panel">
-              <div className="panel-header task-header">
-                <span className="panel-tag">任务中心</span>
+              <div className="mode-switch-bar" role="group" aria-label="创作模式">
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  aria-label={`文生图：${workflowOptions.find((x) => x.value === 'generate')?.maskHint}`}
+                  className={mode === 'generate' ? 'mode-pill active' : 'mode-pill'}
+                  onClick={() => applyWorkflowSelection('generate')}
+                >
+                  文生图
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  aria-label="图生图与图像编辑"
+                  className={mode === 'edit' ? 'mode-pill active' : 'mode-pill'}
+                  onClick={() => applyWorkflowSelection(workflow === 'generate' ? 'redesign' : workflow)}
+                >
+                  图生图
+                </button>
               </div>
 
-              <div className="workflow-grid">
-                {workflowOptions.map((item) => (
+              <div className="intent-chip-row" aria-label="快捷意图">
+                {mode === 'generate' ? (
                   <button
-                    key={item.value}
-                    disabled={isRunning}
-                    aria-label={`${item.label}：${item.maskHint}`}
-                    className={item.value === workflow ? 'workflow-card active' : 'workflow-card'}
-                    onClick={() => applyWorkflowSelection(item.value)}
                     type="button"
+                    disabled={isRunning}
+                    aria-pressed={layeredPosterMode}
+                    className={layeredPosterMode ? 'intent-chip active' : 'intent-chip'}
+                    onClick={() => setLayeredPosterMode((v) => !v)}
                   >
-                    <strong>{item.label}</strong>
-                    <span className="workflow-card-icon" data-tip={item.maskHint}>
-                      ?
-                    </span>
+                    ✨ 图文分层排版（留白底图 + 可编辑字）
                   </button>
-                ))}
+                ) : (
+                  workflowOptions.filter((item) => item.value !== 'generate').map((item) => (
+                    <button
+                      key={item.value}
+                      disabled={isRunning}
+                      aria-label={`${item.label}：${item.maskHint}`}
+                      className={item.value === workflow ? 'intent-chip active' : 'intent-chip'}
+                      onClick={() => applyWorkflowSelection(item.value)}
+                      type="button"
+                    >
+                      {item.label}
+                    </button>
+                  ))
+                )}
               </div>
 
               <PromptComposer value={prompt} onChange={value=>{setPrompt(value);setSelectedPromptReference('')}}
                 templates={templates} onTemplateCommand={onTemplateCommand} onApply={applyRecipe}
                 current={{workflow,prompt,promptMode,size,customSizeDraft,quality,background,resultCount,delivery}}
-                disabled={isRunning} templatesDisabled={isRunning || configBusy || !serviceMeta}/>
+                disabled={isRunning || readOnly} templatesDisabled={isRunning || configBusy || !serviceMeta || readOnly}/>
 
-              {supportsMultiSubjectScope ? (
+              {supportsMultiSubjectScope && activeItem ? (
                 <div className="processing-scope-panel">
                   <span>处理范围</span>
                   <div className="processing-scope-options">
@@ -4044,26 +4234,21 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                 </div>
               ) : null}
 
-
-              {isMultiSubjectScope ? (
-                activeItem ? (
-                  <SubjectRegionEditor
-                    detecting={subjectDetectionBusy}
-                    busy={isRunning}
-                    outcomes={subjectOutcomes}
-                    imageUrl={activeItem.preview}
-                    onChange={updateActiveSubjectRegions}
-                    onDetect={detectActiveSubjects}
-                    regions={activeSubjectState.regions}
-                    focused={focusedSubject} onFocus={focusSubject} onEditStart={canvasUndo.begin} onEditEnd={canvasUndo.end}
-                    inventory={<SubjectInventory regions={activeSubjectState.regions} outcomes={subjectOutcomes} imageUrl={activeItem.preview} onChange={updateActiveSubjectRegions} focused={focusedSubject} onFocus={focusSubject} busy={isRunning || subjectDetectionBusy} results={history.filter(item=>item.workflow===workflow)} onView={viewResult} onDownload={item=>downloadBinaryFile(resultSource(item),item.filename).catch(error=>setRequestError(error.message))} onRetry={id=>handleRun([id])}/>}
-                  />
-                ) : (
-                  <div className="workflow-inline-note">请先上传并选择一张主图，再进行主体识别。</div>
-                )
+              {isMultiSubjectScope && activeItem ? (
+                <SubjectRegionEditor
+                  detecting={subjectDetectionBusy}
+                  busy={isRunning}
+                  outcomes={subjectOutcomes}
+                  imageUrl={activeItem.preview}
+                  onChange={updateActiveSubjectRegions}
+                  onDetect={detectActiveSubjects}
+                  regions={activeSubjectState.regions}
+                  focused={focusedSubject} onFocus={focusSubject} onEditStart={canvasUndo.begin} onEditEnd={canvasUndo.end}
+                  inventory={<SubjectInventory regions={activeSubjectState.regions} outcomes={subjectOutcomes} imageUrl={activeItem.preview} onChange={updateActiveSubjectRegions} focused={focusedSubject} onFocus={focusSubject} busy={isRunning || subjectDetectionBusy} results={history.filter(item=>item.workflow===workflow)} onView={viewResult} onDownload={item=>downloadBinaryFile(resultSource(item),item.filename).catch(error=>setRequestError(error.message))} onRetry={id=>handleRun([id])}/>}
+                />
               ) : null}
 
-              {!isMultiSubjectScope && <QueuePanel run={subjectRuns.__general__} regions={[]} running={isRunning} control={queueControl} state={queueState}/> }
+              {!isMultiSubjectScope && <QueuePanel run={subjectRuns[lastGeneralRunKey] || subjectRuns.__general__} regions={[]} running={isRunning} control={queueControl} state={queueState}/> }
               {isMultiSubjectScope && <QueuePanel run={activeSubjectRun} regions={activeSubjectState.regions} running={isRunning} control={queueControl} state={queueState}/>}
               {subjectProgress ? (
                 <div className="subject-progress">
@@ -4074,14 +4259,14 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
               ) : null}
 
               {workflow === 'cutout' && !supportsTransparentBackground(capabilityModel) ? (
-                <div className="workflow-inline-note">当前模型不支持透明背景。如需透明抠图，请选择 GPT Image 2.5 或 GPT Image 1.5。</div>
+                <div className="workflow-inline-note">当前模型不支持透明背景。如需透明抠图，请选择支持透明通道的模型。</div>
               ) : null}
               <div className="task-config-strip">
                 <OutputSettings
                   model={capabilityModel} size={size} quality={quality} background={background}
                   resultCount={resultCount} resolvedSize={resolvedSizeValue} customDraft={customSizeDraft}
                   multiResult={supportsMultiResult && !usesReferenceInputs && !isMultiSubjectScope}
-                  disabled={isRunning} perItemSize={shouldUsePerItemPreservedCutoutSize}
+                  disabled={isRunning || readOnly} perItemSize={shouldUsePerItemPreservedCutoutSize}
                   canFitOriginal={Boolean(activeItem?.width && activeItem?.height)}
                   onSizeChange={(value) => {
                     setSize(value)
@@ -4098,82 +4283,40 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                   }}
                 />
                 {isMultiSubjectScope && workflow==='cutout' && activeSubjectState.hasAlpha && normalizedBackground==='transparent' && <p className="workflow-inline-note">透明素材中未填写独立处理说明的主体将直接本地裁切，不使用生成尺寸或质量。需要模型修改时，请为该主体填写处理说明。</p>}
-                <div className="stat-grid compact-stat-grid">
-                  <article>
-                    <strong>{stats.selected}</strong>
-                    <span>已选图片</span>
-                  </article>
-                  <article>
-                    <strong>{stats.history}</strong>
-                    <span>历史结果</span>
-                  </article>
-                  <article>
-                    <strong>{stats.masked}</strong>
-                    <span>{maskStatLabel}</span>
-                  </article>
-                </div>
               </div>
-
-              {mode === 'edit' ? (
-                <div className="mask-panel">
-                  <div className="panel-inline">
-                    <div className="inline-heading">
-                      <h3>局部掩码</h3>
-                      <button
-                        aria-label="局部掩码说明"
-                        className="hint-icon-btn"
-                        data-tip="只圈出需要修改的区域。模型会结合原图与当前图，仅针对选区修正，未选区域尽量保持不变。"
-                        type="button"
-                      >
-                        ?
-                      </button>
-                    </div>
-                    <label className="toggle">
-                      <input
-                        checked={maskEnabled}
-                        onChange={(event) => setMaskEnabled(event.target.checked)}
-                        type="checkbox"
-                      />
-                      <span>{maskEnabled ? '已启用' : '未启用'}</span>
-                    </label>
-                  </div>
-
-                  <div className="mask-brush-row">
-                    <span className="mask-brush-label">画笔大小 {brushSize}px</span>
-                    <input
-                      className="range-input"
-                      max="120"
-                      min="16"
-                      onChange={(event) => setBrushSize(Number(event.target.value))}
-                      type="range"
-                      value={brushSize}
-                    />
-                  </div>
-
-                  {activeItem ? (
-                    <MaskEditor
-                      brushSize={brushSize}
-                      enabled={maskEnabled && !isRunning}
-                      imageName={activeItem.name}
-                      imageUrl={activeItem.preview}
-                      onChange={(next) => handleMaskChange(activeItem.id, next)}
-                      value={currentMaskState}
-                    />
-                  ) : (
-                    <div className="empty compact">
-                      <strong>还没有选中图片</strong>
-                      <span>上传图片后即可开始局部圈定。</span>
-                    </div>
-                  )}
-                </div>
-              ) : null}
-
             </section>
 
-            <section className="panel asset-panel">
+            <section className={`panel asset-panel ${mode === 'generate' && !batchFiles.length ? 'collapsed-dropbar' : ''}`}>
+              {mode === 'generate' && !batchFiles.length ? (
+                <div
+                  className={isDraggingFiles ? 'mini-upload-bar dragging' : 'mini-upload-bar'}
+                  onDragEnter={(e) => { e.preventDefault(); setIsDraggingFiles(true) }}
+                  onDragLeave={(e) => { e.preventDefault(); if (e.currentTarget === e.target) setIsDraggingFiles(false) }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={handleUploaderDrop}
+                >
+                  <span>需要垫图或改图？拖入图片自动切入图生图</span>
+                  <button type="button" className="toolbar-link" onClick={() => uploaderInputRef.current?.click()}>
+                    + 选择图片
+                  </button>
+                  <input
+                    accept="image/*"
+                    className="uploader-native-input sr-only-input"
+                    id={uploaderInputId}
+                    multiple
+                    onChange={onFileChange}
+                    ref={uploaderInputRef}
+                    type="file"
+                  />
+                </div>
+              ) : (
+              <>
               <div className="panel-header">
-                <span className="panel-tag">素材区</span>
+                <span className="panel-tag">主图与参考图</span>
                 <div className="toolbar-actions">
+                  <button className="toolbar-link" onClick={() => uploaderInputRef.current?.click()} type="button">
+                    + 添加
+                  </button>
                   <button className="toolbar-link" onClick={() => selectAll(true)} type="button">
                     全选
                   </button>
@@ -4200,8 +4343,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                   onDrop={handleUploaderDrop}
                 >
                   <div className="uploader-copy">
-                    <strong>拖入图片或点击上传</strong>
-                    <span>支持人物、物品、空间、食品等原图，以及生成后的二次精修素材。</span>
+                    <strong>拖入主图或 @参考图</strong>
+                    <span>主图作为修改底板；参考图可提供材质、配色或构图参照。</span>
                   </div>
                   <div className="uploader-actions">
                     <div className="uploader-cta">
@@ -4294,6 +4437,16 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                             >
                               {referenceMap[item.id] ? '已设为参考图' : '设为参考图'}
                             </button>
+                            {referenceMap[item.id] && (
+                              <button
+                                type="button"
+                                className="asset-role-chip reference"
+                                onClick={() => setPrompt((p) => `${p}${p && !/\s$/.test(p) ? ' ' : ''}@参考${referenceItems.findIndex((r) => r.id === item.id) + 1}`)}
+                                title="点击在提示词中引用此参考图"
+                              >
+                                @参考{referenceItems.findIndex((r) => r.id === item.id) + 1}
+                              </button>
+                            )}
                           </div>
                         ) : null}
                         <div className="asset-topline">
@@ -4325,30 +4478,49 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                   ))}
                 </div>
               </div>
+              </>
+              )}
             </section>
 
             <section className="panel action-dock">
               <div className="action-stack">
                 <div className="output-start-errors" role="status">{serviceMeta && outputValidationError ? `请调整输出参数：${outputValidationError}` : ''}</div>
-                <button className="primary-btn" disabled={!canRun} onClick={()=>handleRun()} type="button">
-                  {isRunning
-                    ? isMultiSubjectScope && subjectProgress
-                      ? `处理中 ${subjectProgress.completed + subjectProgress.failed}/${subjectProgress.total}`
-                      : '处理中...'
-                    : mode === 'generate'
-                      ? '开始文生图'
-                      : isMultiSubjectScope
-                        ? `处理 ${selectedSubjectRegions.length} 个主体`
-                        : '开始处理图片'}
+                <button className="primary-btn" disabled={!canRun || readOnly} onClick={()=>handleRun()} type="button">
+                  {readOnly
+                    ? '只读审阅模式'
+                    : isRunning
+                      ? isMultiSubjectScope && subjectProgress
+                        ? `处理中 ${subjectProgress.completed + subjectProgress.failed}/${subjectProgress.total}`
+                        : '处理中...'
+                      : activeWorkspaceTab === 'refine' && (activeHistory?.afterUrl || activeItem?.preview)
+                        ? '执行局部精修'
+                        : mode === 'generate'
+                          ? (layeredPosterMode ? '生成分层图文海报' : '开始文生图')
+                          : isMultiSubjectScope
+                            ? `处理 ${selectedSubjectRegions.length} 个主体`
+                            : '开始处理图片'}
                 </button>
               </div>
             </section>
           </aside>
 
-          {workflowDialog==='clear-history' && <WorkflowModal label="清空历史确认" onClose={()=>setWorkflowDialog(null)}><section className="workflow-dialog rename-dialog"><header><h2>清空历史？</h2></header><p>将 {history.length} 张结果移入最近删除，项目素材和参数不受影响。之后可以在版本面板恢复。</p><div className="workflow-toolbar"><button onClick={()=>setWorkflowDialog(null)}>保留历史</button><button disabled={historyBusy || isRunning} onClick={()=>{handleClearHistory();setWorkflowDialog(null)}}>确认移入最近删除</button></div></section></WorkflowModal>}
+          {peakConfirmState && (
+            <PeakApprovalModal
+              estimate={peakConfirmState.estimate}
+              onCancel={() => setPeakConfirmState(null)}
+              onConfirm={() => {
+                const pendingIds = peakConfirmState.subjectIds
+                setPeakConfirmState(null)
+                handleRun(pendingIds, true)
+              }}
+            />
+          )}
+          {workflowDialog==='clear-history' && <WorkflowModal label="清空历史确认" onClose={()=>setWorkflowDialog(null)}><section className="workflow-dialog rename-dialog"><header><h2>清空历史？</h2></header><p>将非星标历史结果移入最近删除（★ 星标定稿自动保留），项目素材和参数不受影响。之后可以在版本面板恢复。</p><div className="workflow-toolbar"><button onClick={()=>setWorkflowDialog(null)}>保留历史</button><button disabled={historyBusy || isRunning} onClick={()=>{handleClearHistory();setWorkflowDialog(null)}}>确认移入最近删除</button></div></section></WorkflowModal>}
           {workflowDialog==='inspect' && <InspectionViewer before={compareBeforeUrl} after={resultSource(activeBatchResult)} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
-          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
+          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
+          {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
             <section className="panel stage-panel">
@@ -4359,10 +4531,10 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                     <div className="canvas-actions" aria-label="画布编辑"><button title="撤销本地画布编辑（⌘Z），不撤销已提交的生成请求" aria-label="撤销" disabled={!canvasUndo.canUndo || isRunning} onClick={canvasUndo.undo}>↶</button><button title="重做本地画布编辑（⌘⇧Z）" aria-label="重做" disabled={!canvasUndo.canRedo || isRunning} onClick={canvasUndo.redo}>↷</button></div>
                     <button disabled={!activeBatchResult?.afterUrl} onClick={()=>setWorkflowDialog('inspect')}>验收查看</button>
                     <ToolbarMenu label="导出 ⌄" className="export-menu" disabled={!history.length}>
-                      {close=><><span className="popover-heading">导出结果</span><button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected()}}>下载原始结果</button><button disabled={!currentDownloadItem?.afterUrl || zipBusy} onClick={()=>{close();handleZipDownload()}}>打包当前原图+结果</button><div className="popover-divider"/><button disabled={!history.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>交付导出</button><small>批量选择、统一留白与自定义命名</small></>}
+                      {close=><><span className="popover-heading">导出与分享</span><button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected()}}>下载原始结果</button><button disabled={!currentDownloadItem?.afterUrl || zipBusy} onClick={()=>{close();handleZipDownload()}}>打包当前原图+结果</button><button disabled={!currentDownloadItem?.afterUrl} onClick={()=>{close();setWorkflowDialog('share')}}>微信分享 / 对比海报</button><div className="popover-divider"/><button disabled={!history.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>交付导出</button><small>批量选择、统一留白与自定义命名</small></>}
                     </ToolbarMenu>
-                    <ToolbarMenu label="更多操作" className="workbar-more" title="版本、最近删除与历史管理">
-                      {close=><><button onClick={()=>{close();setWorkflowDialog('versions')}}>版本 / 最近删除</button><div className="popover-divider"/><button className="danger" disabled={!history.length || historyBusy || isRunning} onClick={()=>{close();setWorkflowDialog('clear-history')}}>清空历史</button></>}
+                    <ToolbarMenu label="更多操作" className="workbar-more" title="对比竞技场、版本与历史管理">
+                      {close=><><button disabled={isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('arena')}}>多模型对比竞技场</button><button onClick={()=>{close();setWorkflowDialog('versions')}}>版本 / 最近删除</button><div className="popover-divider"/><button className="danger" disabled={!history.length || historyBusy || isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('clear-history')}}>清空历史</button></>}
                     </ToolbarMenu>
                   </div>
                 </div>
@@ -4371,7 +4543,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
 
               {activeWorkspaceTab === 'compare' ? (
                 <div className="compare-layout">
-                  <div className="compare-grid compact">
+                  <div className={`compare-grid compact ${mode === 'generate' && !compareBeforeUrl ? 'single-stage' : ''}`}>
+                    {(mode !== 'generate' || Boolean(compareBeforeUrl)) && (
                     <article className="compare-pane">
                       <div className="compare-pane-head">
                         <strong>原始图片</strong>
@@ -4428,24 +4601,38 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                           </div>
                         ) : (
                           <div className="empty inside">
-                            <strong>等待上传原图</strong>
-                            <span>这里会显示当前选择的输入图。</span>
+                            <strong>请拖入或选择一张主图</strong>
+                            <span>上传后可进行智能抠图、换景重绘或局部指哪改哪。</span>
                           </div>
                         )}
                       </div>
                       <ImageDimensions source={compareBeforeUrl} label="输入原图"/>
                     </article>
+                    )}
 
                     <article className="compare-pane">
                       <div className="compare-pane-head">
-                        <strong>{activeBatchResult?.parameters?.localProcessing?'本地裁切结果':'生成结果'}</strong>
+                        <strong>
+                          {activeBatchResult && getEntryLifecycleState(activeBatchResult) === 'starred' ? '★ ' : ''}
+                          {activeBatchResult?.parameters?.localProcessing ? '本地裁切结果' : '生成作品'}
+                        </strong>
                         <span>
+                          {activeBatchResult && !readOnly && (
+                            <button
+                              type="button"
+                              className="toolbar-link"
+                              style={{ marginRight: 8 }}
+                              onClick={() => handleToggleStarResult(activeBatchResult.id)}
+                            >
+                              {getEntryLifecycleState(activeBatchResult) === 'starred' ? '★ 已定稿' : '☆ 设为定稿'}
+                            </button>
+                          )}
                           {activeHistory ? formatTime(activeHistory.createdAt) : '等待生成'}
                           {activeDisplayResults.length > 1 ? ` · ${activeBatchIndex + 1}/${activeDisplayResults.length}` : ''}
                         </span>
                       </div>
                       <div className="compare-result-stack">
-                        <div className="compare-surface">
+                        <div className="compare-surface layered-host-surface">
                           {activeBatchResult?.afterUrl ? (
                             <div className="compare-carousel">
                               {activeDisplayResults.length > 1 ? (
@@ -4458,20 +4645,31 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                                   ‹
                                 </button>
                               ) : null}
-                              <button
-                                className="compare-zoom-btn"
-                                onClick={() =>
-                                  setLightboxState({
-                                    src: resultSource(activeBatchResult),
-                                    title: activeBatchResult.filename,
-                                    subtitle: activeBatchResult.revisedPrompt || '原始结果',
-                                  })
-                                }
-                                type="button"
-                              >
-                                <img alt="结果图" className="compare-fit" src={resultSource(activeBatchResult)} />
-                                <span className="zoom-hint">点击放大</span>
-                              </button>
+                              <div className="layered-result-wrapper">
+                                <img
+                                  alt="结果图"
+                                  className="compare-fit"
+                                  src={resultSource(activeBatchResult)}
+                                  onClick={() =>
+                                    setLightboxState({
+                                      src: resultSource(activeBatchResult),
+                                      title: activeBatchResult.filename,
+                                      subtitle: activeBatchResult.revisedPrompt || '原始结果',
+                                    })
+                                  }
+                                />
+                                {!readOnly && (
+                                  <LayeredPosterOverlay
+                                    imageUrl={resultSource(activeBatchResult)}
+                                    width={activeBatchResult.width || 1024}
+                                    height={activeBatchResult.height || 1024}
+                                    layers={layersMap[activeBatchResult.id] || []}
+                                    busy={isRunning}
+                                    onChange={(nextLayers) => setLayersMap((curr) => ({ ...curr, [activeBatchResult.id]: nextLayers }))}
+                                    onEraseBakedText={() => setActiveWorkspaceTab('refine')}
+                                  />
+                                )}
+                              </div>
                               {activeDisplayResults.length > 1 ? (
                                 <button
                                   aria-label="查看下一张结果"
@@ -4485,8 +4683,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                             </div>
                           ) : (
                             <div className="empty inside">
-                              <strong>等待生成结果</strong>
-                              <span>处理完成后，这里会显示结果图。</span>
+                              <strong>输入构想开始创作</strong>
+                              <span>在左侧输入或语音口述画面细节，结果将全幅呈现在此舞台。</span>
                             </div>
                           )}
                         </div>
@@ -4537,171 +4735,52 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
               ) : null}
 
               {activeWorkspaceTab === 'refine' ? (
-                activeHistory?.afterUrl ? (
-                  <div className="feedback-layout">
-                    <CircleFeedbackEditor
-                      imageName={activeHistory.filename}
-                      imageUrl={activeHistory.afterUrl}
-                      onChange={(next) => handleFeedbackChange(activeHistory.id, next)}
-                      onSelectCircle={(nextIndex) =>
-                        handleFeedbackSelectCircle(activeHistory.id, nextIndex)
-                      }
-                      selectedIndex={selectedCircleIndex}
-                      value={currentFeedback}
+                (activeHistory?.afterUrl || activeItem?.preview) ? (
+                  <div className="refine-studio-wrap">
+                    <StudioMaskCanvas
+                      imageUrl={activeHistory?.afterUrl || activeItem?.preview}
+                      imageName={activeHistory?.filename || activeItem?.name || '精修画布'}
+                      disabled={isRunning || readOnly}
+                      maskState={maskMap[activeHistory?.id ? `refine:${activeHistory.id}` : activeItem?.id]}
+                      spatialPins={spatialPinsMap[activeHistory?.id ? `refine:${activeHistory.id}` : activeItem?.id] || []}
+                      defaultFusionMode={activeHistory?.workflow === 'generate' || !compareBeforeUrl ? 'model-full' : 'pixel-lock'}
+                      onChange={({ maskState: nextMaskState, spatialPins: nextPins, fusionMode: nextFusion }) => {
+                        const targetKey = activeHistory?.id ? `refine:${activeHistory.id}` : activeItem?.id
+                        if (!targetKey) return
+                        setMaskMap((curr) => ({ ...curr, [targetKey]: { ...nextMaskState, fusionMode: nextFusion } }))
+                        if (nextPins) setSpatialPinsMap((curr) => ({ ...curr, [targetKey]: nextPins }))
+                      }}
+                      onInsertPinToken={(token) => {
+                        setPrompt((curr) => (curr.includes(token) ? curr : `${curr ? `${curr} ` : ''}${token} `))
+                      }}
                     />
-
-                    <div className="feedback-side">
-                      <div className="feedback-summary">
-                        <strong>{currentFeedback?.regions?.length || 0}</strong>
-                        <span>已标注问题区域</span>
-                      </div>
-
-                      {currentFeedback?.regions?.length ? (
-                        <div className="circle-chip-list">
-                          {currentFeedback.regions.map((region, index) => (
-                            <button
-                              key={region.id || `${index}`}
-                              className={index === selectedCircleIndex ? 'circle-chip active' : 'circle-chip'}
-                              onClick={() => handleFeedbackSelectCircle(activeHistory.id, index)}
-                              type="button"
-                            >
-                              区域 {index + 1}
-                            </button>
-                          ))}
-                          <button
-                            className="toolbar-link danger"
-                            onClick={() => handleRemoveSelectedCircle(activeHistory.id)}
-                            type="button"
-                          >
-                            删除当前标注
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {compareBeforeUrl ? (
-                        <div className="region-compare">
-                          <div className="region-compare-head">
-                            <strong>对应区域对照</strong>
-                            <span>结果圈用于生成掩码，原图圈用于给模型提供更准确的局部参考。</span>
-                          </div>
-                          <div className="region-compare-grid">
-                            <div className="region-card reference-card">
-                              <div className="region-card-head">
-                                <strong>原图参考定位</strong>
-                                <button
-                                  className="toolbar-link"
-                                  onClick={() =>
-                                    setLightboxState({
-                                      src: compareBeforeUrl,
-                                      title: compareOriginal.name || '原图',
-                                      subtitle: '原始图片放大查看',
-                                    })
-                                  }
-                                  type="button"
-                                >
-                                  放大查看
-                                </button>
-                              </div>
-                              <OriginalReferenceEditor
-                                disabled={!selectedRegion}
-                                imageName={compareOriginal.name || '原图参考'}
-                                imageUrl={compareBeforeUrl}
-                                onChange={(nextCircle) =>
-                                  handleFeedbackReferenceCircleChange(activeHistory.id, nextCircle)
-                                }
-                                resultCircle={selectedCircle}
-                                selectedCircle={selectedOriginalCircle}
-                              />
-                            </div>
-
-                            <div className="region-card region-result-card">
-                              <button
-                                className="region-preview-button"
-                                onClick={() =>
-                                  setLightboxState({
-                                    src: activeBatchResult.afterUrl,
-                                    title: `${activeBatchResult.filename} · 区域 ${selectedCircleIndex + 1}`,
-                                    subtitle: '结果图片放大查看',
-                                  })
-                                }
-                                type="button"
-                              >
-                                <div className="region-card-head">
-                                  <strong>结果当前区域</strong>
-                                </div>
-                                <RegionPreview
-                                  alt="结果图局部"
-                                  emptyText="先在左侧结果图圈出一个问题区域"
-                                  imageUrl={activeBatchResult.afterUrl}
-                                  previewMode="tight"
-                                  region={selectedCircle}
-                                />
-                              </button>
-
-                              <button
-                                className="region-preview-button secondary-preview"
-                                onClick={() =>
-                                  setLightboxState({
-                                    src: compareBeforeUrl,
-                                    title: `${compareOriginal.name || '原图'} · 参考裁片`,
-                                    subtitle: '原图参考区域放大查看',
-                                  })
-                                }
-                                type="button"
-                              >
-                                <div className="region-card-head">
-                                  <strong>原图参考裁片</strong>
-                                </div>
-                                <RegionPreview
-                                  alt="原图参考裁片"
-                                  compact
-                                  emptyText="在左侧原图参考定位里框选后，这里会显示对应裁片"
-                                  imageUrl={compareBeforeUrl}
-                                  region={selectedOriginalCircle}
-                                />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      <div className="refine-prompt-card">
-                        <strong>默认精修策略</strong>
-                        <span>会同时提交当前结果图、原图整图与原图参考区域。精修更偏向整张一致性修正，不再做前端局部拼接；涉及文字、logo、人物方向时建议一次只修一个问题。</span>
-                      </div>
-
-                      <label className="field">
-                        <span>补充提示词</span>
-                        <textarea
-                          rows="5"
-                          value={currentFeedback?.note || ''}
-                          onChange={(event) =>
-                            handleFeedbackNoteChange(activeHistory.id, event.target.value)
-                          }
-                          placeholder="例如：1 号区域 logo 与标签有些脱离，请参考原图位置，让 logo 更贴近标签顶部；2 号区域字样太糊，请恢复清晰边缘。"
-                        />
-                      </label>
-
-                      <div className="action-stack single-action">
+                    <div className="refine-action-footer">
+                      <span className="workflow-muted">
+                        提示：直接在左侧统一提示词框描述修改（如“把 @位置1 换成极简木桌”），无需填写第二份提示词。精修结果将自动串入版本链，绝不污染原图素材区。
+                      </span>
+                      <div className="workflow-toolbar">
                         <button
-                          className="primary-btn"
-                          disabled={!activeHistory?.afterUrl || !currentFeedback?.regions?.length || isRunning}
-                          onClick={handleRefineFromResult}
                           type="button"
+                          disabled={isRunning || readOnly}
+                          onClick={() => handleRefineFromResult({ eraseTextToLayer: true })}
+                        >
+                          🧹 擦除选区旧字换矢量层
+                        </button>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          disabled={isRunning || readOnly}
+                          onClick={() => handleRefineFromResult()}
                         >
                           {isRunning ? '精修处理中...' : '提交开始精修'}
                         </button>
                       </div>
-
-                      <p className="hint-copy">
-                        精修使用当前连接、质量和输出背景，尺寸按结果图适配。这里填写的是补充提示词，会叠加在默认精修策略之后；如果是标签、文字、logo、人物方向这类高精度问题，建议单点逐个修，不要一次塞多个局部目标。
-                      </p>
                     </div>
                   </div>
                 ) : (
                   <div className="empty large">
-                    <strong>先生成一张结果图</strong>
-                    <span>生成完成后，再切到精修标签页圈选问题区域。</span>
+                    <strong>先生成一张结果图或上传原图</strong>
+                    <span>完成后切到精修标签页即可使用画笔/套索/反选或打空间锚点（@位置1）精准精修。</span>
                   </div>
                 )
               ) : null}
@@ -4836,6 +4915,36 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
               ) : null}
             </section>
           </section>
+
+          <nav className="mobile-bottom-nav" aria-label="手机工作区切换">
+            <button
+              type="button"
+              className={mobilePane === 'create' ? 'active' : ''}
+              onClick={() => setMobilePane('create')}
+            >
+              创作参数
+            </button>
+            <button
+              type="button"
+              className={mobilePane === 'stage' && activeWorkspaceTab !== 'history' ? 'active' : ''}
+              onClick={() => {
+                setMobilePane('stage')
+                if (activeWorkspaceTab === 'history') setActiveWorkspaceTab('compare')
+              }}
+            >
+              画布精修
+            </button>
+            <button
+              type="button"
+              className={mobilePane === 'stage' && activeWorkspaceTab === 'history' ? 'active' : ''}
+              onClick={() => {
+                setMobilePane('stage')
+                setActiveWorkspaceTab('history')
+              }}
+            >
+              版本历史
+            </button>
+          </nav>
         </main>
 
         {lightboxState ? (
@@ -4972,6 +5081,21 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                   </label>
 
                   <label className="field compact-field">
+                    <span>Provider 协议</span>
+                    <select
+                      aria-label="Provider 协议"
+                      value={configDraft.provider || 'azure-openai'}
+                      onChange={(event) => handleConfigFieldChange('provider', event.target.value)}
+                    >
+                      {Object.values(PROVIDERS).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="field compact-field">
                     <span>模型 / Azure 部署名称</span>
                     <input
                       autoCapitalize="off"
@@ -5062,6 +5186,22 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                       value={configDraft.apiKey}
                     />
                   </label>
+
+                  <label className="field compact-field settings-span-2">
+                    <span>扩展透传参数 JSON（可选 · 如 GPT-Image 2.6 / FLUX 自定义字段）</span>
+                    <input
+                      autoCapitalize="off"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      className="text-input"
+                      name="image-tools-extra-params"
+                      onChange={(event) => handleConfigFieldChange('extraParamsText', event.target.value)}
+                      placeholder='例如 {"moderation":"low","output_compression":90}'
+                      spellCheck={false}
+                      type="text"
+                      value={configDraft.extraParamsText || ''}
+                    />
+                  </label>
                 </div>
               </div>
             </div>
@@ -5104,8 +5244,16 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
             {configNotice ? <div className="info-box">{configNotice}</div> : null}
 
             <div className="toolbar-actions settings-actions">
-              <button className="secondary-btn" disabled={configBusy} onClick={() => setSettingsOpen(false)} type="button">
+              <button className="secondary-btn" disabled={configBusy || probeBusy} onClick={() => setSettingsOpen(false)} type="button">
                 取消
+              </button>
+              <button
+                className="secondary-btn"
+                disabled={configBusy || probeBusy}
+                onClick={handleConfigTest}
+                type="button"
+              >
+                {probeBusy ? '探测中...' : '测试连接'}
               </button>
               <button
                 className="secondary-btn"

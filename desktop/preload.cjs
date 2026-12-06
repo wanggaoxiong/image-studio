@@ -2,6 +2,10 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('desktopBridge', {
   exports: { begin:name=>ipcRenderer.invoke('exports:begin',name), write:(id,name,bytes)=>ipcRenderer.invoke('exports:write',id,name,bytes), finish:(id,failed)=>ipcRenderer.invoke('exports:finish',id,failed), open:id=>ipcRenderer.invoke('exports:open',id) },
   openExternal: (url) => ipcRenderer.invoke('external:open', url),
+  assetsGc: {
+    scan: (options) => ipcRenderer.invoke('assets:gc-scan', options),
+    sweep: (options) => ipcRenderer.invoke('assets:gc-sweep', options),
+  },
   history: {
     load: () => ipcRenderer.invoke('history:load'),
     save: (entries) => ipcRenderer.invoke('history:save', entries),

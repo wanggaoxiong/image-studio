@@ -26,16 +26,15 @@ test('provider registry delegates active models to model-capabilities with full 
   }
 })
 
-test('planned Phase 2 providers and models are registered without weakening Phase 1 conservative gates', () => {
+test('Phase 2 multi-model providers and custom model registration are active and validated', () => {
   for (const providerId of ['azure-openai', 'openai', 'mai-image', 'bfl-flux', 'custom-openai']) {
     assert.ok(PROVIDER_IDS.includes(providerId), providerId)
-    assert.ok(getProviderDefinition(providerId), providerId)
+    assert.equal(getProviderDefinition(providerId)?.status, 'active', providerId)
   }
-  const allIds = listModels({ includePlanned: true }).map((entry) => entry.id)
-  for (const plannedId of ['gpt-image-2.6', 'mai-image-1', 'flux-1.1-pro', 'custom-http-image']) {
-    assert.ok(allIds.includes(plannedId), plannedId)
-    assert.equal(canonicalModel(plannedId), '', `${plannedId} should stay inactive in Phase 1`)
-    assert.equal(getModelCapabilities(plannedId).known, false)
-    assert.equal(findModelDefinition(plannedId, { includePlanned: true })?.status, 'planned')
+  const allIds = listModels().map((entry) => entry.id)
+  for (const activeId of ['gpt-image-2.6', 'mai-image-1', 'flux-1.1-pro', 'flux-kontext-pro']) {
+    assert.ok(allIds.includes(activeId), activeId)
+    assert.equal(canonicalModel(activeId), activeId)
+    assert.equal(getModelCapabilities(activeId).known, true)
   }
 })

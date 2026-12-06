@@ -33,6 +33,8 @@ export function setSessionByokConnection(input = {}) {
   const model = String(input.model || '').trim() || 'gpt-image-2.5-flare'
   const capabilityModel = String(input.capabilityModel || '').trim()
   const apiVersion = String(input.apiVersion || '').trim()
+  const provider = String(input.provider || 'azure-openai').trim()
+  const extraParams = input.extraParams && typeof input.extraParams === 'object' ? input.extraParams : {}
   const profileName = String(input.profileName || '').trim() || '当前会话密钥'
   if (!baseUrl) throw new Error('请输入 Endpoint（HTTPS）')
   let parsed
@@ -41,7 +43,7 @@ export function setSessionByokConnection(input = {}) {
     throw new Error('Endpoint 必须使用 HTTPS。')
   }
   if (!apiKey) throw new Error('请输入当前会话使用的 API Key')
-  memorySessionByok = { profileName, baseUrl, apiKey, model, capabilityModel, apiVersion }
+  memorySessionByok = { profileName, baseUrl, apiKey, model, capabilityModel, apiVersion, provider, extraParams }
   return getSessionByokSummary()
 }
 
@@ -110,7 +112,7 @@ export async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('X-Image-Studio-Token', token)
   let nextOptions = { ...options, headers, credentials: 'same-origin' }
-  if (memorySessionByok && (url === '/api/images/generate' || url === '/api/images/edit') && typeof options.body === 'string') {
+  if (memorySessionByok && (url === '/api/images/generate' || url === '/api/images/edit' || url === '/api/images/compare' || url === '/api/audio/transcribe' || url === '/api/layers/plan') && typeof options.body === 'string') {
     try {
       const parsed = JSON.parse(options.body)
       nextOptions = {
@@ -119,11 +121,13 @@ export async function apiFetch(url, options = {}) {
           ...parsed,
           sessionConnection: {
             profileName: memorySessionByok.profileName,
+            provider: memorySessionByok.provider,
             baseUrl: memorySessionByok.baseUrl,
             apiKey: memorySessionByok.apiKey,
             model: memorySessionByok.model,
             capabilityModel: memorySessionByok.capabilityModel,
             apiVersion: memorySessionByok.apiVersion,
+            extraParams: memorySessionByok.extraParams,
           },
         }),
       }

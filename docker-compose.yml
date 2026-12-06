@@ -3,14 +3,20 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: image-studio:local
+    image: ${IMAGE_STUDIO_IMAGE:-image-studio:local}
     container_name: image-studio
     restart: unless-stopped
     ports:
       - "${BIND_HOST:-127.0.0.1}:${PORT:-8798}:8798"
     environment:
+      STUDIO_MODE: "${STUDIO_MODE:-web}"
       HOST: "0.0.0.0"
       PORT: "8798"
+      DATA_DIR: "/data"
+      CONFIG_PATH: "/data/image-studio.config.json"
+      IMAGE_STUDIO_MASTER_KEY: "${IMAGE_STUDIO_MASTER_KEY:-}"
+      GUARDIAN_SIDECAR_URL: "http://guardian-sidecar:8799"
+      GUARDIAN_SHARED_SECRET: "${GUARDIAN_SHARED_SECRET:-}"
       ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
       STUDIO_ACCESS_TOKEN: "${STUDIO_ACCESS_TOKEN:-}"
@@ -30,5 +36,46 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  guardian-sidecar:
+    image: ${IMAGE_STUDIO_IMAGE:-image-studio:local}
+    container_name: image-studio-guardian
+    restart: unless-stopped
+    command: ["node", "deploy/guardian-sidecar.mjs"]
+    environment:
+      GUARDIAN_HOST: "0.0.0.0"
+      GUARDIAN_PORT: "8799"
+      GUARDIAN_TARGET_URL: "http://image-studio:8798"
+      GUARDIAN_SHARED_SECRET: "${GUARDIAN_SHARED_SECRET:-}"
+    volumes:
+      - image-studio-guardian:/app/.local
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - image-studio
+
+  litestream:
+    image: litestream/litestream:0.3.13
+    container_name: image-studio-litestream
+    profiles: ["litestream"]
+    restart: unless-stopped
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    environment:
+      LITESTREAM_BUCKET: "${LITESTREAM_BUCKET:-}"
+      LITESTREAM_ENDPOINT: "${LITESTREAM_ENDPOINT:-}"
+      LITESTREAM_REGION: "${LITESTREAM_REGION:-auto}"
+      LITESTREAM_ACCESS_KEY_ID: "${LITESTREAM_ACCESS_KEY_ID:-}"
+      LITESTREAM_SECRET_ACCESS_KEY: "${LITESTREAM_SECRET_ACCESS_KEY:-}"
+    volumes:
+      - image-studio-data:/data
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    depends_on:
+      - image-studio
+
 volumes:
   image-studio-data:
+  image-studio-guardian:

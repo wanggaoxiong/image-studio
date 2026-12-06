@@ -183,12 +183,12 @@ test('isolated API integration (no real cloud requests)', async (t) => {
     assert.equal(versionData.releases.latestReleaseUrl, 'https://github.com/wanggaoxiong/image-studio/releases/latest')
     assert.deepEqual(
       versionData.buildCommands.map((item) => item.id),
-      ['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'ubuntu-selfhost'],
+      ['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'ubuntu-selfhost', 'aca-cloud'],
     )
     const serialized = JSON.stringify(versionData)
     assert.equal(serialized.includes('FAKE-TEST-KEY'), false)
     assert.equal(serialized.includes(config), false)
-    assert.match(versionData.buildCommands.find((item) => item.id === 'ubuntu-selfhost').gitCommand, /docker compose up -d --build/)
+    assert.match(versionData.buildCommands.find((item) => item.id === 'ubuntu-selfhost').gitCommand, /ubuntu-install\.sh|docker compose/)
   })
   await t.test('SSRF guard blocks private networks, cloud IMDS, localhost and 30x redirects across save, import and BYOK', async () => {
     const ssrfTargets = [

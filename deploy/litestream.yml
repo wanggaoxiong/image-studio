@@ -1,0 +1,14 @@
+# Litestream continuous WAL streaming backup configuration for Ubuntu / Docker Compose
+# Activated with: docker compose --profile litestream up -d
+dbs:
+  - path: /data/core_oltp.db
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: image-studio/core_oltp.db
+        endpoint: ${LITESTREAM_ENDPOINT}
+        region: ${LITESTREAM_REGION:-auto}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+        sync-interval: 1s
+        retention: 168h

@@ -81,6 +81,14 @@
         "to": "server.mjs"
       },
       {
+        "from": "desktop/lib",
+        "to": "lib"
+      },
+      {
+        "from": "desktop/providers",
+        "to": "providers"
+      },
+      {
         "from": "web/shared",
         "to": "shared"
       },

@@ -5,7 +5,7 @@ const files = ['package.json','package-lock.json','.gitignore','.dockerignore','
   'web/package.json','web/package-lock.json','web/index.html','web/vite.config.js','web/server.js','web/.env.example',
   'build/icon.ico','build/icon.icns','build/icon.svg',
   'docs/ARCHITECTURE_ROADMAP.md','docs/BUILDING.md','docs/WORKFLOW_GUIDE.md','docs/PROJECT_TEMPLATE_GUIDE.md']
-const trees = {'desktop':/\.(cjs|mjs)$/,'web/src':/\.(jsx?|mjs|css|svg|png)$/,'web/shared':/\.mjs$/,'web/public':/\.(svg|png|ico)$/,
+const trees = {'desktop':/\.(cjs|mjs)$/,'deploy':/\.(mjs|sh|yml|yaml|md)$/,'web/src':/\.(jsx?|mjs|css|svg|png)$/,'web/shared':/\.mjs$/,'web/public':/\.(svg|png|ico|webmanifest|js)$/,
   'build/png':/\.png$/,'scripts':/\.(mjs|sh|ps1|cmd|py)$/,'tests':/\.(mjs|json)$/}
 const forbidden = new Set(['node_modules','.git','.local','release','output','dist','__pycache__','.playwright-cli','technical-assets','build-info.json'])
 export function sourceFiles(root) {

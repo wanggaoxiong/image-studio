@@ -11,7 +11,7 @@
 
 ---
 
-## 1. Phase 1：工程底座、品牌隔离、四平台 Release CI 与版本面板（当前落地）
+## 1. Phase 1：工程底座、品牌隔离、四平台 Release CI 与版本面板（已落地）
 
 ### 1.1 品牌升级与目录隔离
 - 统一升级包名与桌面应用标识：
@@ -47,7 +47,12 @@
 
 ---
 
-## 2. Phase 2：专业蒙版精修画布、多模型引擎、对比模式与 FinOps
+## 2. Phase 2：双模态极简工作台、专业蒙版/空间锚点精修画布、图文分层引擎、多模型竞技场与 FinOps（已落地）
+
+### 2.0 双模态自适应创作台与混合图文分层引擎（UX & Engine Overhaul）
+- **2 模式自适应收敛**：任务中心收敛为「文生图 | 图生图」双模态胶囊（上传图片自动切入图生图，文生图态隐藏左侧空白原图槽享受 100% 创作视口）+ 场景意图快捷片 + 主图/`@参考N` 角色胶囊；提示词右下内嵌防停顿误提交的「本地实时 Web Speech + 云端 `gpt-4o-transcribe`」混合语音草稿胶囊。
+- **混合图文分层工作台（Hybrid Layered Studio）**：针对图像大模型排字易乱码痛点，支持自动剥离提示词文案并生成纯净留白底图（`cleanBackgroundPrompt`）+ 叠加可双击改字、拖拽排版与无损导出 PNG/SVG 的独立矢量图层（`LayeredPosterOverlay`），以及精修态一键「擦除选区旧字换矢量层（Clean-Plate Inpaint）」。
+- **端到端幂等与内容寻址存储**：全链路透传 `idempotencyKey`（含 `/api/jobs` 异步轮询与内存去重），IndexedDB v3 引入 SHA-256 内容寻址 `'assets'` 表避免大体积 Base64 阻塞主线程，配合「探索工作态 / ★ 星标定稿 / 冷归档瘦身 / 最近删除」四态 DAG 版本树。
 
 ### 2.1 统一专业蒙版精修画布（Dark Studio Mask Canvas）
 - 合并分散的选区与涂抹体验为专业精修工作台：
@@ -76,7 +81,7 @@
 
 ---
 
-## 3. Phase 3：Monorepo Web 团队版、混合部署、自愈更新与 Owner 管理端
+## 3. Phase 3：三栖单镜像 Web 团队版、SQLite WAL + RBAC 四角色、Guardian Sidecar 自愈更新与 Owner 管理端（已落地）
 
 ### 3.1 Monorepo 与单一多架构 OCI 镜像（Ubuntu VM / Docker Compose / ACA）
 - 演进为 Monorepo 结构（`packages/shared`、`apps/desktop`、`apps/web`、`apps/server`、`infra/`），构建单一多架构容器镜像（`linux/amd64` + `linux/arm64`）发布至 GHCR（`ghcr.io/wanggaoxiong/image-studio`）。

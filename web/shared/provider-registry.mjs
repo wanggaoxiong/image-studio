@@ -1,6 +1,6 @@
-// Declarative provider and model registry for Image Studio.
-// Phase 1 carries verified GPT-Image 1.5 / 2 / 2.5 capabilities and reserves
-// clean extension points for Phase 2 multi-model adapters (GPT-Image 2.6, MAI Image, FLUX, Custom HTTP).
+// Declarative multi-provider and model registry for Image Studio (Phase 2 + Phase 3).
+// Supports OpenAI / Azure OpenAI (GPT-Image 1.5 / 2 / 2.5 / 2.6), Microsoft MAI Image,
+// Black Forest Labs FLUX, and dynamic user-defined Custom HTTP / OpenAI-compatible models.
 
 export const BASE_SIZES = ['1024x1024', '1536x1024', '1024x1536']
 
@@ -24,54 +24,74 @@ export const CUSTOM_LIMITS = {
 export const PROVIDERS = Object.freeze({
   'azure-openai': Object.freeze({
     id: 'azure-openai',
-    label: 'Azure OpenAI / OpenAI Compatible',
+    label: 'Azure OpenAI',
     status: 'active',
     authMode: 'api-key',
     endpointStyle: 'openai-images-v1',
     supportsByok: true,
-    description: '支持 Azure OpenAI v1 / 部署路由的文生图与图像编辑接口。',
+    defaultBaseUrlPlaceholder: 'https://your-resource.openai.azure.com/openai/v1',
+    description: 'Azure OpenAI 图像生成与编辑接口（支持 GPT-Image 1.5 / 2 / 2.5 / 2.6 与部署映射）。',
   }),
   'openai': Object.freeze({
     id: 'openai',
     label: 'OpenAI Direct',
-    status: 'planned',
+    status: 'active',
     authMode: 'bearer',
     endpointStyle: 'openai-images-v1',
     supportsByok: true,
-    description: 'Phase 2：原生 OpenAI Images API 适配器。',
+    defaultBaseUrlPlaceholder: 'https://api.openai.com/v1',
+    description: '原生 OpenAI Images API（Bearer 鉴权，支持 GPT-Image 全系列与扩展参数透传）。',
   }),
   'mai-image': Object.freeze({
     id: 'mai-image',
     label: 'Microsoft MAI Image',
-    status: 'planned',
+    status: 'active',
     authMode: 'api-key',
     endpointStyle: 'mai-image',
     supportsByok: true,
-    description: 'Phase 2：Microsoft MAI Image 生成模型适配器预留。',
+    defaultBaseUrlPlaceholder: 'https://your-mai-endpoint.services.ai.azure.com/mai/v1',
+    description: 'Microsoft MAI Image 生成与编辑模型适配器。',
   }),
   'bfl-flux': Object.freeze({
     id: 'bfl-flux',
     label: 'Black Forest Labs (FLUX)',
-    status: 'planned',
+    status: 'active',
     authMode: 'x-key',
     endpointStyle: 'bfl-async-poll',
     supportsByok: true,
-    description: 'Phase 2：FLUX 系列异步轮询生图与编辑适配器预留。',
+    defaultBaseUrlPlaceholder: 'https://api.bfl.ai/v1',
+    description: 'FLUX Pro / Kontext 适配器（支持同步响应与 202 异步有界轮询取图）。',
   }),
   'custom-openai': Object.freeze({
     id: 'custom-openai',
-    label: 'Custom HTTP / OpenAI Compatible',
-    status: 'planned',
-    authMode: 'custom-header',
+    label: 'Custom HTTP / OpenAI 兼容',
+    status: 'active',
+    authMode: 'bearer',
     endpointStyle: 'custom-http',
     supportsByok: true,
-    description: 'Phase 2：自定义 HTTP 或 OpenAI 兼容图像端点（带严格 SSRF 校验）。',
+    defaultBaseUrlPlaceholder: 'https://api.example.com/v1',
+    description: '支持动态新增自定义或私有模型（自定义能力开关、请求头模式、单价与 extraParams JSON 透传）。',
   }),
 })
 
 export const PROVIDER_IDS = Object.freeze(Object.keys(PROVIDERS))
 
-const ACTIVE_MODEL_DEFINITIONS = [
+const BUILTIN_MODEL_DEFINITIONS = [
+  {
+    id: 'gpt-image-2.6',
+    provider: 'azure-openai',
+    status: 'active',
+    label: 'GPT Image 2.6 · 旗舰全能',
+    customSize: true,
+    transparent: true,
+    sizes: [...LARGE_SIZES, 'auto'],
+    qualities: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultQuality: 'auto',
+    limits: CUSTOM_LIMITS,
+    allowDatedAlias: true,
+    extraParamsSupported: true,
+    features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
+  },
   {
     id: 'gpt-image-2.5-flare',
     provider: 'azure-openai',
@@ -84,6 +104,7 @@ const ACTIVE_MODEL_DEFINITIONS = [
     defaultQuality: 'auto',
     limits: CUSTOM_LIMITS,
     allowDatedAlias: true,
+    extraParamsSupported: true,
     features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
   },
   {
@@ -98,6 +119,7 @@ const ACTIVE_MODEL_DEFINITIONS = [
     defaultQuality: 'auto',
     limits: CUSTOM_LIMITS,
     allowDatedAlias: true,
+    extraParamsSupported: true,
     features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
   },
   {
@@ -112,6 +134,7 @@ const ACTIVE_MODEL_DEFINITIONS = [
     defaultQuality: 'low',
     limits: CUSTOM_LIMITS,
     allowDatedAlias: true,
+    extraParamsSupported: true,
     features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
   },
   {
@@ -126,94 +149,145 @@ const ACTIVE_MODEL_DEFINITIONS = [
     defaultQuality: 'high',
     limits: CUSTOM_LIMITS,
     allowDatedAlias: true,
-    features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
-  },
-]
-
-// Reserved Phase 2 model slots; kept inactive so Phase 1 conservative gates remain strict.
-const PLANNED_MODEL_DEFINITIONS = [
-  {
-    id: 'gpt-image-2.6',
-    provider: 'azure-openai',
-    status: 'planned',
-    label: 'GPT Image 2.6（Phase 2 透传预留）',
-    customSize: true,
-    transparent: true,
-    sizes: [...LARGE_SIZES, 'auto'],
-    qualities: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultQuality: 'auto',
-    limits: CUSTOM_LIMITS,
-    allowDatedAlias: true,
+    extraParamsSupported: false,
     features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
   },
   {
     id: 'mai-image-1',
     provider: 'mai-image',
-    status: 'planned',
-    label: 'Microsoft MAI Image（Phase 2 预留）',
-    customSize: false,
+    status: 'active',
+    label: 'Microsoft MAI Image 1',
+    customSize: true,
     transparent: false,
-    sizes: [...BASE_SIZES, 'auto'],
-    qualities: ['auto', 'medium', 'high'],
+    sizes: [...LARGE_SIZES, 'auto'],
+    qualities: ['auto', 'low', 'medium', 'high'],
     defaultQuality: 'auto',
     limits: CUSTOM_LIMITS,
-    allowDatedAlias: false,
-    features: { generate: true, edit: false, mask: false, multiImageEdit: false, usageReporting: true },
+    allowDatedAlias: true,
+    extraParamsSupported: true,
+    features: { generate: true, edit: true, mask: true, multiImageEdit: false, usageReporting: true },
   },
   {
     id: 'flux-1.1-pro',
     provider: 'bfl-flux',
-    status: 'planned',
-    label: 'FLUX 1.1 Pro（Phase 2 预留）',
+    status: 'active',
+    label: 'FLUX 1.1 Pro',
     customSize: true,
     transparent: false,
-    sizes: [...BASE_SIZES, 'auto'],
-    qualities: ['auto', 'high'],
+    sizes: [...LARGE_SIZES, 'auto'],
+    qualities: ['auto', 'medium', 'high'],
     defaultQuality: 'auto',
     limits: CUSTOM_LIMITS,
     allowDatedAlias: false,
-    features: { generate: true, edit: true, mask: true, multiImageEdit: false, usageReporting: true },
+    extraParamsSupported: true,
+    features: { generate: true, edit: true, mask: true, multiImageEdit: false, usageReporting: false },
   },
   {
-    id: 'custom-http-image',
-    provider: 'custom-openai',
-    status: 'planned',
-    label: '自定义 HTTP / OpenAI 兼容模型（Phase 2 预留）',
-    customSize: false,
+    id: 'flux-kontext-pro',
+    provider: 'bfl-flux',
+    status: 'active',
+    label: 'FLUX Kontext Pro · 语境编辑',
+    customSize: true,
     transparent: false,
-    sizes: [...BASE_SIZES, 'auto'],
-    qualities: ['auto', 'low', 'medium', 'high'],
+    sizes: [...LARGE_SIZES, 'auto'],
+    qualities: ['auto', 'medium', 'high'],
     defaultQuality: 'auto',
     limits: CUSTOM_LIMITS,
     allowDatedAlias: false,
-    features: { generate: true, edit: true, mask: false, multiImageEdit: false, usageReporting: false },
+    extraParamsSupported: true,
+    features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: false },
   },
 ]
 
-export const MODEL_REGISTRY = Object.freeze([
-  ...ACTIVE_MODEL_DEFINITIONS,
-  ...PLANNED_MODEL_DEFINITIONS,
-])
+export const MODEL_REGISTRY = Object.freeze([...BUILTIN_MODEL_DEFINITIONS])
+export const ACTIVE_MODEL_IDS = Object.freeze(BUILTIN_MODEL_DEFINITIONS.map((item) => item.id))
 
-export const ACTIVE_MODEL_IDS = Object.freeze(ACTIVE_MODEL_DEFINITIONS.map((item) => item.id))
+export function sanitizeExtraParams(raw) {
+  if (!raw) return {}
+  let obj = raw
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return {}
+    obj = JSON.parse(trimmed)
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('扩展参数 extraParams 必须是 JSON 对象。')
+  }
+  const clean = {}
+  for (const [key, val] of Object.entries(obj)) {
+    if (['__proto__', 'constructor', 'prototype', 'apiKey', 'api_key'].includes(key)) continue
+    clean[key] = val
+  }
+  return clean
+}
+
+export function normalizeCustomModelDefinition(input = {}) {
+  const id = String(input.id || '').trim()
+  if (!id || !/^[\w.:/-]{2,80}$/.test(id)) {
+    throw new Error('自定义模型 ID 需为 2~80 位字母、数字、点、横线或斜杠。')
+  }
+  const provider = PROVIDERS[input.provider] ? input.provider : 'custom-openai'
+  const customSize = Boolean(input.customSize)
+  const transparent = Boolean(input.transparent)
+  const allowedQualities = ['auto', 'low', 'medium', 'high', 'xhigh', 'max']
+  const qualities = Array.isArray(input.qualities) && input.qualities.length
+    ? [...new Set(input.qualities.filter((q) => allowedQualities.includes(q)))]
+    : ['auto', 'low', 'medium', 'high']
+  const defaultQuality = qualities.includes(input.defaultQuality) ? input.defaultQuality : qualities[0]
+  const basePriceMicros = Number.isFinite(Number(input.basePriceMicros)) && Number(input.basePriceMicros) >= 0
+    ? Math.round(Number(input.basePriceMicros))
+    : 30_000
+  return {
+    id,
+    provider,
+    status: 'active',
+    isCustom: true,
+    label: String(input.label || id).trim().slice(0, 60) || id,
+    customSize,
+    transparent,
+    sizes: [...(customSize ? LARGE_SIZES : BASE_SIZES), 'auto'],
+    qualities,
+    defaultQuality,
+    limits: CUSTOM_LIMITS,
+    allowDatedAlias: false,
+    extraParamsSupported: true,
+    basePriceMicros,
+    authHeader: String(input.authHeader || 'bearer').trim(),
+    extraParams: sanitizeExtraParams(input.extraParams),
+    features: {
+      generate: input.features?.generate !== false,
+      edit: input.features?.edit !== false,
+      mask: input.features?.mask !== false,
+      multiImageEdit: Boolean(input.features?.multiImageEdit),
+      usageReporting: Boolean(input.features?.usageReporting),
+    },
+  }
+}
 
 export function getProviderDefinition(providerId = '') {
   return PROVIDERS[String(providerId || '').trim()] || null
 }
 
-export function listModels({ includePlanned = false, provider = '' } = {}) {
+export function listModels({ includePlanned = false, provider = '', customModels = [] } = {}) {
   const providerFilter = String(provider || '').trim()
-  return MODEL_REGISTRY.filter((entry) => {
+  const normalizedCustom = Array.isArray(customModels)
+    ? customModels.map((item) => { try { return normalizeCustomModelDefinition(item) } catch { return null } }).filter(Boolean)
+    : []
+  const merged = [
+    ...BUILTIN_MODEL_DEFINITIONS,
+    ...normalizedCustom.filter((cm) => !BUILTIN_MODEL_DEFINITIONS.some((bm) => bm.id === cm.id)),
+  ]
+  return merged.filter((entry) => {
     if (!includePlanned && entry.status !== 'active') return false
     if (providerFilter && entry.provider !== providerFilter) return false
     return true
   })
 }
 
-export function findModelDefinition(model = '', { includePlanned = false } = {}) {
+export function findModelDefinition(model = '', { includePlanned = false, customModels = [] } = {}) {
   const normalized = String(model || '').trim()
   if (!normalized) return null
-  const pool = includePlanned ? MODEL_REGISTRY : ACTIVE_MODEL_DEFINITIONS
+  const pool = listModels({ includePlanned, customModels })
   return pool.find((entry) => {
     if (normalized === entry.id) return true
     if (!entry.allowDatedAlias) return false
@@ -221,8 +295,8 @@ export function findModelDefinition(model = '', { includePlanned = false } = {})
   }) || null
 }
 
-export function resolveModelCapabilities(model = '') {
-  const entry = findModelDefinition(model, { includePlanned: false })
+export function resolveModelCapabilities(model = '', customModels = []) {
+  const entry = findModelDefinition(model, { includePlanned: false, customModels })
   if (!entry) {
     return {
       id: '',
@@ -241,6 +315,7 @@ export function resolveModelCapabilities(model = '') {
     id: entry.id,
     provider: entry.provider,
     known: true,
+    isCustom: Boolean(entry.isCustom),
     customSize: entry.customSize,
     limits: entry.limits,
     transparent: entry.transparent,
@@ -248,5 +323,6 @@ export function resolveModelCapabilities(model = '') {
     qualities: [...entry.qualities],
     defaultQuality: entry.defaultQuality,
     label: entry.label,
+    basePriceMicros: entry.basePriceMicros,
   }
 }

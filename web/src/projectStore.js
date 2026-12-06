@@ -1,23 +1,71 @@
 import { sanitizeWorkspace } from '../shared/project-schema.mjs'
 import {readLibrary,updateLibrary,migrateProjectTemplates} from '../shared/template-library.mjs'
 
-// All project mutations and application templates share one atomic IndexedDB transaction.
+// All project mutations, templates, and content-addressed image blobs share one atomic IndexedDB transaction.
+// Decoupling heavy data:image/* strings into the 'assets' store eliminates 50MB JSON serialization stalls during typing.
+function fastContentHash(text) {
+  let h1 = 0xdeadbeef ^ text.length
+  let h2 = 0x41c6ce57 ^ text.length
+  const step = Math.max(1, Math.floor(text.length / 4096))
+  for (let i = 0; i < text.length; i += step) {
+    const ch = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `asset_${text.length}_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`
+}
+
+function deflateWorkspaceAssets(node, assetMap) {
+  if (typeof node === 'string' && node.length > 2048 && /^data:image\/[\w.+-]+;base64,/.test(node)) {
+    const key = fastContentHash(node)
+    assetMap.set(key, node)
+    return { __studioWebAsset: key }
+  }
+  if (Array.isArray(node)) return node.map((item) => deflateWorkspaceAssets(item, assetMap))
+  if (node && typeof node === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(node)) out[k] = deflateWorkspaceAssets(v, assetMap)
+    return out
+  }
+  return node
+}
+
+function inflateWorkspaceAssets(node, assetLookup) {
+  if (node && typeof node === 'object' && typeof node.__studioWebAsset === 'string') {
+    return assetLookup.get(node.__studioWebAsset) || ''
+  }
+  if (Array.isArray(node)) return node.map((item) => inflateWorkspaceAssets(item, assetLookup))
+  if (node && typeof node === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(node)) out[k] = inflateWorkspaceAssets(v, assetLookup)
+    return out
+  }
+  return node
+}
+
 async function browserDatabase() {
   return new Promise((resolve,reject)=>{
-    const request=indexedDB.open('image-new-projects',2)
-    request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('projects'))db.createObjectStore('projects',{keyPath:'id'});if(!db.objectStoreNames.contains('library'))db.createObjectStore('library')}
+    const request=indexedDB.open('image-new-projects',3)
+    request.onupgradeneeded=()=>{
+      const db=request.result
+      if(!db.objectStoreNames.contains('projects'))db.createObjectStore('projects',{keyPath:'id'})
+      if(!db.objectStoreNames.contains('library'))db.createObjectStore('library')
+      if(!db.objectStoreNames.contains('assets'))db.createObjectStore('assets')
+    }
     request.onerror=()=>reject(request.error);request.onsuccess=()=>resolve(request.result)
   })
 }
 async function databaseOperation(mode,operation) {
   const db=await browserDatabase()
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(['projects','library'],mode),store=tx.objectStore('projects'),libraryStore=tx.objectStore('library')
+    const tx=db.transaction(['projects','library','assets'],mode),store=tx.objectStore('projects'),libraryStore=tx.objectStore('library'),assetStore=tx.objectStore('assets')
     let result,cause
     const fail=error=>{cause=error;tx.abort()}
     const recordsRequest=store.getAll(),libraryRequest=libraryStore.get('catalog')
     let records,library
-    const ready=()=>{if(records===undefined || library===undefined)return;try{result=operation({store,libraryStore,records,library:readLibrary(library),writeLibrary:next=>{const value={...next,revision:next.revision+1};libraryStore.put(value,'catalog');return value}})}catch(error){fail(error)}}
+    const ready=()=>{if(records===undefined || library===undefined)return;try{result=operation({store,libraryStore,assetStore,records,library:readLibrary(library),writeLibrary:next=>{const value={...next,revision:next.revision+1};libraryStore.put(value,'catalog');return value}})}catch(error){fail(error)}}
     recordsRequest.onsuccess=()=>{records=recordsRequest.result;ready()}
     libraryRequest.onsuccess=()=>{library=libraryRequest.result || null;ready()}
     tx.oncomplete=()=>{db.close();resolve(result)}
@@ -37,19 +85,47 @@ export const projectStore={
   },
   async list(options){
     if(window.desktopBridge?.projects)return window.desktopBridge.projects.list(options)
-    return databaseOperation('readonly',({records})=>listRecords(records).map(item=>options?.includeBytes?{...item,bytes:new Blob([JSON.stringify(records.find(record=>record.id===item.id))]).size,estimatedBytes:true}:item))
+    return databaseOperation('readonly',({records})=>listRecords(records).map(item=>{const rec=records.find(record=>record.id===item.id);return options?.includeBytes?{...item,bytes:rec?.estimatedBytesValue || new Blob([JSON.stringify(rec)]).size,estimatedBytes:true}:item}))
   },
-  async load(id){if(window.desktopBridge?.projects)return window.desktopBridge.projects.load(id);return databaseOperation('readonly',({records})=>{const record=records.find(item=>item.id===id);if(!record)throw new Error('项目不存在。');return record})},
+  async load(id){
+    if(window.desktopBridge?.projects)return window.desktopBridge.projects.load(id)
+    const db=await browserDatabase()
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(['projects','assets'],'readonly'),store=tx.objectStore('projects'),assetStore=tx.objectStore('assets')
+      const req=store.get(id)
+      let loaded=null
+      req.onsuccess=()=>{
+        const record=req.result
+        if(!record){tx.abort();reject(new Error('项目不存在。'));return}
+        const keys=new Set()
+        ;(function scan(n){if(!n||typeof n!=='object')return;if(typeof n.__studioWebAsset==='string'){keys.add(n.__studioWebAsset);return}for(const v of Object.values(n))scan(v)})(record.workspace)
+        if(!keys.size){loaded=record;return}
+        const lookup=new Map();let pending=keys.size
+        for(const k of keys){
+          const ar=assetStore.get(k)
+          ar.onsuccess=()=>{if(ar.result)lookup.set(k,ar.result);if(--pending===0){loaded={...record,workspace:inflateWorkspaceAssets(record.workspace,lookup)}}}
+          ar.onerror=()=>reject(ar.error)
+        }
+      }
+      req.onerror=()=>reject(req.error)
+      tx.oncomplete=()=>{db.close();resolve(loaded)}
+      tx.onerror=()=>{db.close();reject(tx.error)}
+    })
+  },
   async save(input){
     const safe={...input,workspace:sanitizeWorkspace(input.workspace)}
     if(window.desktopBridge?.projects)return window.desktopBridge.projects.save(safe)
-    return databaseOperation('readwrite',({store,records,library,writeLibrary})=>{
+    const assetMap=new Map()
+    const deflatedWorkspace=deflateWorkspaceAssets(safe.workspace,assetMap)
+    let rawAssetBytes=0;for(const v of assetMap.values())rawAssetBytes+=v.length
+    return databaseOperation('readwrite',({store,assetStore,records,library,writeLibrary})=>{
       const previous=records.find(item=>item.id===safe.id)
       if(previous?.deletedAt || library.deletedProjectIds.includes(safe.id))throw new Error('项目已删除，请先恢复；自动保存不会重新创建此项目。')
       if((previous?.revision || 0)!==safe.revision)throw new Error('项目已被更新，请重新打开。')
-      const record={...safe,version:1,revision:safe.revision+1,updatedAt:new Date().toISOString()}
+      for(const [k,v] of assetMap)assetStore.put(v,k)
+      const migrated=migrateProjectTemplates(library,[safe]);if(JSON.stringify(migrated)!==JSON.stringify(library))writeLibrary(migrated)
+      const record={...safe,workspace:deflatedWorkspace,estimatedBytesValue:rawAssetBytes+JSON.stringify(deflatedWorkspace).length,version:1,revision:safe.revision+1,updatedAt:new Date().toISOString()}
       delete record.deletedAt
-      const migrated=migrateProjectTemplates(library,[record]);if(JSON.stringify(migrated)!==JSON.stringify(library))writeLibrary(migrated)
       store.put(record);return metadata(record)
     })
   },

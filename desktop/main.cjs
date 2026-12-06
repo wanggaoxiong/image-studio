@@ -1,12 +1,37 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } = require('electron')
 const { spawn } = require('node:child_process')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
 const http = require('node:http')
 const net = require('node:net')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 const { createHistoryStore } = require('./history-store.cjs')
 const { createProjectStore } = require('./project-store.cjs')
 const { createExportStore } = require('./export-store.cjs')
 const fileExports = createExportStore()
+
+function resolveDesktopMasterKey(userDataDir) {
+  if (process.env.IMAGE_STUDIO_MASTER_KEY) return process.env.IMAGE_STUDIO_MASTER_KEY
+  if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || !safeStorage.isEncryptionAvailable()) {
+    return ''
+  }
+  const keyFile = path.join(userDataDir, 'image-studio.safestorage.key')
+  try {
+    const encrypted = fs.readFileSync(keyFile)
+    const unsealed = safeStorage.decryptString(encrypted)
+    if (unsealed && unsealed.length >= 32) return unsealed
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('系统钥匙串密钥解密失败，已停止覆盖现有凭据。')
+  }
+  fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 })
+  const fresh = crypto.randomBytes(32).toString('base64url')
+  const sealed = safeStorage.encryptString(fresh)
+  const tmp = `${keyFile}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmp, sealed, { mode: 0o600 })
+  fs.renameSync(tmp, keyFile)
+  return fresh
+}
 
 // Independent identities for the shipped app and its development instance.
 app.setName('Image Studio')
@@ -68,11 +93,14 @@ function startPackagedServer() {
     const port = await getAvailablePort()
     const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..')
     const serverScript = app.isPackaged ? path.join(resources, 'server.mjs') : path.join(__dirname, 'server.mjs')
+    const masterKey = resolveDesktopMasterKey(app.getPath('userData'))
     const child = spawn(process.execPath, [serverScript], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', PORT: String(port),
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
         CONFIG_PATH: path.join(app.getPath('userData'), 'image-studio.config.json'),
+        USER_DATA_DIR: app.getPath('userData'),
         BUILD_INFO_PATH: path.join(resources, 'build-info.json'),
+        ...(masterKey ? { IMAGE_STUDIO_MASTER_KEY: masterKey } : {}),
         ALLOWED_ORIGINS: '',
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -179,6 +207,23 @@ ipcMain.handle('external:open', async (event, url) => {
   assertSender(event)
   if (!['https:', 'http:'].includes(new URL(url).protocol)) throw new Error('不允许的链接协议')
   await shell.openExternal(url)
+})
+ipcMain.handle('assets:gc-scan', async (event, options) => {
+  assertSender(event)
+  const gcPath = fs.existsSync(path.join(__dirname, 'lib/asset-gc.mjs'))
+    ? path.join(__dirname, 'lib/asset-gc.mjs')
+    : path.join(process.resourcesPath, 'lib/asset-gc.mjs')
+  const { scanOrphanAssets } = await import(pathToFileURL(gcPath).href)
+  return scanOrphanAssets(app.getPath('userData'), options)
+})
+ipcMain.handle('assets:gc-sweep', async (event, options) => {
+  assertSender(event)
+  if (workspaceBusy) throw new Error('任务处理中，暂不能清理孤儿资产。')
+  const gcPath = fs.existsSync(path.join(__dirname, 'lib/asset-gc.mjs'))
+    ? path.join(__dirname, 'lib/asset-gc.mjs')
+    : path.join(process.resourcesPath, 'lib/asset-gc.mjs')
+  const { sweepOrphanAssets } = await import(pathToFileURL(gcPath).href)
+  return sweepOrphanAssets(app.getPath('userData'), options)
 })
 app.on('before-quit', (event) => {
   if (mainWindow && rendererReady && !closeApproved) {

@@ -13,12 +13,12 @@ export const MODEL_IDS = [...ACTIVE_MODEL_IDS]
 export const BASE_SIZES = [...REGISTRY_BASE_SIZES]
 export const CUSTOM_LIMITS = REGISTRY_CUSTOM_LIMITS
 
-export function canonicalModel(model = '') {
-  return findModelDefinition(model, { includePlanned: false })?.id || ''
+export function canonicalModel(model = '', customModels = []) {
+  return findModelDefinition(model, { includePlanned: false, customModels })?.id || ''
 }
 
-export function getModelCapabilities(model = '') {
-  return resolveModelCapabilities(model)
+export function getModelCapabilities(model = '', customModels = []) {
+  return resolveModelCapabilities(model, customModels)
 }
 
 export function parseDimensions(size) {
@@ -26,9 +26,9 @@ export function parseDimensions(size) {
   return match ? { width: Number(match[1]), height: Number(match[2]) } : null
 }
 
-export function validateSize(model, size) {
+export function validateSize(model, size, customModels = []) {
   if (size === 'auto') return ''
-  const caps = getModelCapabilities(model)
+  const caps = getModelCapabilities(model, customModels)
   if (!caps.customSize) return BASE_SIZES.includes(size) ? '' : '当前模型仅支持标准尺寸或自动尺寸。'
   const dimensions = parseDimensions(size)
   if (!dimensions) return '请输入完整的宽度和高度。'
@@ -65,9 +65,9 @@ export function fitDimensions(width, height) {
   return best
 }
 
-export function validateImageOptions(model, payload) {
-  const caps = getModelCapabilities(model)
-  const error = validateSize(model, payload.size || '1024x1024')
+export function validateImageOptions(model, payload, customModels = []) {
+  const caps = getModelCapabilities(model, customModels)
+  const error = validateSize(model, payload.size || '1024x1024', customModels)
   if (error) return error
   if (!caps.qualities.includes(payload.quality || caps.defaultQuality)) return '当前模型不支持所选质量档位。'
   if (!['auto', 'transparent', 'opaque'].includes(payload.background || 'auto')) return '输出背景参数无效。'
@@ -76,10 +76,10 @@ export function validateImageOptions(model, payload) {
 }
 
 // Switching a connection never rewrites a project's output settings.
-export function outputCompatibilityErrors(model, {size, quality, background, customSize = false}) {
-  const caps=getModelCapabilities(model),errors=[]
+export function outputCompatibilityErrors(model, {size, quality, background, customSize = false}, customModels = []) {
+  const caps=getModelCapabilities(model, customModels),errors=[]
   if(customSize && !caps.customSize)errors.push('当前模型不支持自定义尺寸，请手动选择标准尺寸或切换连接。')
-  else {const error=validateSize(model,size);if(error)errors.push(`尺寸：${error}`)}
+  else {const error=validateSize(model,size,customModels);if(error)errors.push(`尺寸：${error}`)}
   if(!caps.qualities.includes(quality))errors.push(`当前模型不支持质量 ${quality}，请手动选择支持的质量档位。`)
   if(background==='transparent' && !caps.transparent)errors.push('当前模型不支持透明背景，请手动选择其他背景或切换连接。')
   return errors

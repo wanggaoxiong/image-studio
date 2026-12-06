@@ -2,10 +2,10 @@ export const PROJECT_FIELDS = [
   'trash', 'recipes', 'delivery', 'exportPreferences', 'workflow', 'industryScene', 'selectedPromptReference', 'processingScope', 'subjectRegionMap',
   'subjectRuns', 'prompt', 'promptMode', 'size', 'customSizeDraft', 'quality', 'resultCount',
   'background', 'activeWorkspaceTab', 'batchFiles', 'selectedMap', 'referenceMap', 'maskMap',
-  'feedbackMap', 'activeImageId', 'activeResultId', 'activeOriginalInputId', 'history',
+  'feedbackMap', 'layersMap', 'spatialPinsMap', 'activeImageId', 'activeResultId', 'activeOriginalInputId', 'history',
   'maskEnabled', 'brushSize', 'historyPage', 'historyPageSize', 'connection', 'taskStatus',
 ]
-const maps = ['exportPreferences','delivery','subjectRegionMap', 'subjectRuns', 'customSizeDraft', 'selectedMap', 'referenceMap', 'maskMap', 'feedbackMap', 'connection']
+const maps = ['exportPreferences','delivery','subjectRegionMap', 'subjectRuns', 'customSizeDraft', 'selectedMap', 'referenceMap', 'maskMap', 'feedbackMap', 'layersMap', 'spatialPinsMap', 'connection']
 const enums = {
   workflow: ['cutout', 'redesign', 'retouch', 'generate'],
   processingScope: ['whole', 'subjects'], activeWorkspaceTab: ['compare', 'refine', 'history'],

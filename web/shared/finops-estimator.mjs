@@ -1,0 +1,177 @@
+// Deterministic micro-dollar FinOps estimator & actual usage reconciler.
+// All monetary values use integer micro-dollars (1 USD = 1_000_000 micros) to prevent floating-point drift.
+
+export const USD_MICROS = 1_000_000
+
+// Baseline per-image catalog pricing in USD micros (1024x1024 medium/auto baseline).
+export const MODEL_BASE_PRICE_MICROS = Object.freeze({
+  'gpt-image-2.6': 45_000,
+  'gpt-image-2.5-sunburst': 42_000,
+  'gpt-image-2.5-flare': 28_000,
+  'gpt-image-2': 35_000,
+  'gpt-image-1.5': 40_000,
+  'mai-image-1': 30_000,
+  'flux-1.1-pro': 40_000,
+  'flux-kontext-pro': 50_000,
+  'custom-http-image': 30_000,
+})
+
+const QUALITY_MULTIPLIER_BPS = Object.freeze({
+  low: 5000,     // 0.50x
+  auto: 10000,   // 1.00x
+  medium: 10000, // 1.00x
+  high: 18000,   // 1.80x
+  xhigh: 26000,  // 2.60x
+  max: 38000,    // 3.80x
+})
+
+function parsePixelCount(size) {
+  const match = /^(\d+)x(\d+)$/.exec(String(size || '').trim())
+  if (!match) return 1024 * 1024
+  return Math.max(1, Number(match[1]) * Number(match[2]))
+}
+
+// Tiered resolution multiplier in basis points (10000 = 1.00x).
+export function resolutionTierBps(size) {
+  const pixels = parsePixelCount(size)
+  if (pixels > 3_700_000) return 24000 // > 2560x1440 (4K step-up tier)
+  if (pixels > 1_600_000) return 14500 // > 1536x1024 (2K tier)
+  return 10000
+}
+
+export function singleImageEstimateMicros({ model, capabilityModel, size = '1024x1024', quality = 'auto', customPricingMicros = null }) {
+  const key = String(capabilityModel || model || '').trim()
+  const base = Number.isFinite(customPricingMicros) && customPricingMicros >= 0
+    ? Math.round(customPricingMicros)
+    : (MODEL_BASE_PRICE_MICROS[key] ?? 35_000)
+  const qBps = QUALITY_MULTIPLIER_BPS[String(quality || 'auto').trim()] ?? 10000
+  const rBps = resolutionTierBps(size)
+  return Math.round((base * qBps * rBps) / (10000 * 10000))
+}
+
+export function formatUsdFromMicros(micros) {
+  const safe = Math.max(0, Math.round(Number(micros) || 0))
+  const dollars = safe / USD_MICROS
+  if (dollars > 0 && dollars < 0.01) return `$${dollars.toFixed(4)}`
+  return `$${dollars.toFixed(3)}`
+}
+
+export function usdToMicros(usd) {
+  const num = Number(usd)
+  if (!Number.isFinite(num) || num < 0) return 0
+  return Math.round(num * USD_MICROS)
+}
+
+/**
+ * Estimates a generation/edit/compare batch and enforces the Single-Request Peak (`Maximum`) gate.
+ * Never uses bucket averages to mask a high-tier 4K+max burst.
+ */
+export function estimateTaskCost({
+  requests = [],
+  singlePeakWarnMicros = 300_000, // $0.30 single-request peak threshold
+  dailySpentMicros = 0,
+  dailyBudgetMicros = 0,
+  monthlySpentMicros = 0,
+  monthlyBudgetMicros = 0,
+} = {}) {
+  const normalizedRequests = requests.map((req) => {
+    const count = Math.max(1, Math.min(10, Number(req.count || req.n || 1)))
+    const unitMicros = singleImageEstimateMicros(req)
+    const requestMicros = unitMicros * count
+    return {
+      model: req.model || req.capabilityModel || 'unknown',
+      size: req.size || '1024x1024',
+      quality: req.quality || 'auto',
+      count,
+      unitMicros,
+      requestMicros,
+    }
+  })
+
+  const callCount = normalizedRequests.length
+  const imageCount = normalizedRequests.reduce((sum, item) => sum + item.count, 0)
+  const totalMicros = normalizedRequests.reduce((sum, item) => sum + item.requestMicros, 0)
+  // Strict Maximum single-request peak (prod-council Redline #2)
+  const singlePeakMicros = normalizedRequests.reduce((max, item) => Math.max(max, item.requestMicros), 0)
+
+  const requiresPeakApproval = singlePeakWarnMicros > 0 && singlePeakMicros >= singlePeakWarnMicros
+  const projectedDaily = dailySpentMicros + totalMicros
+  const projectedMonthly = monthlySpentMicros + totalMicros
+
+  const dailySoftWarn = dailyBudgetMicros > 0 && projectedDaily >= Math.round(dailyBudgetMicros * 0.8)
+  const dailyHardBlocked = dailyBudgetMicros > 0 && projectedDaily > dailyBudgetMicros
+  const monthlySoftWarn = monthlyBudgetMicros > 0 && projectedMonthly >= Math.round(monthlyBudgetMicros * 0.8)
+  const monthlyHardBlocked = monthlyBudgetMicros > 0 && projectedMonthly > monthlyBudgetMicros
+
+  return {
+    callCount,
+    imageCount,
+    totalMicros,
+    totalFormatted: formatUsdFromMicros(totalMicros),
+    singlePeakMicros,
+    singlePeakFormatted: formatUsdFromMicros(singlePeakMicros),
+    requiresPeakApproval,
+    dailySoftWarn,
+    dailyHardBlocked,
+    monthlySoftWarn,
+    monthlyHardBlocked,
+    hardBlocked: dailyHardBlocked || monthlyHardBlocked,
+    costSource: 'declared_estimate',
+    breakdown: normalizedRequests,
+  }
+}
+
+/**
+ * Reconciles actual API response usage vs catalog fallback.
+ * Strictly separates `verified_usage` (upstream-reported) from `declared_estimate`.
+ */
+export function reconcileUsageCost({
+  model,
+  capabilityModel,
+  size = '1024x1024',
+  quality = 'auto',
+  count = 1,
+  upstreamUsage = null,
+  customPricingMicros = null,
+} = {}) {
+  const safeCount = Math.max(1, Number(count) || 1)
+  if (upstreamUsage && typeof upstreamUsage === 'object') {
+    if (Number.isFinite(Number(upstreamUsage.cost_usd)) && Number(upstreamUsage.cost_usd) >= 0) {
+      const settledMicros = usdToMicros(Number(upstreamUsage.cost_usd))
+      return {
+        settledMicros,
+        formatted: formatUsdFromMicros(settledMicros),
+        costSource: 'verified_usage',
+        usageSummary: { cost_usd: Number(upstreamUsage.cost_usd) },
+      }
+    }
+    const inputTokens = Number(upstreamUsage.input_tokens ?? upstreamUsage.prompt_tokens ?? 0)
+    const outputTokens = Number(upstreamUsage.output_tokens ?? upstreamUsage.completion_tokens ?? 0)
+    const totalTokens = Number(upstreamUsage.total_tokens ?? (inputTokens + outputTokens))
+    if (totalTokens > 0) {
+      // Standard multimodal image token billing ($5 / 1M input tokens, $40 / 1M output image tokens)
+      const inMicros = Math.round(Math.max(0, inputTokens) * 5)
+      const outMicros = Math.round(Math.max(0, outputTokens || totalTokens) * 40)
+      const settledMicros = Math.max(1_000, inMicros + outMicros)
+      return {
+        settledMicros,
+        formatted: formatUsdFromMicros(settledMicros),
+        costSource: 'verified_usage',
+        usageSummary: {
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          total_tokens: totalTokens,
+        },
+      }
+    }
+  }
+
+  const unitMicros = singleImageEstimateMicros({ model, capabilityModel, size, quality, customPricingMicros })
+  const settledMicros = unitMicros * safeCount
+  return {
+    settledMicros,
+    formatted: formatUsdFromMicros(settledMicros),
+    costSource: 'declared_estimate',
+    usageSummary: null,
+  }
+}

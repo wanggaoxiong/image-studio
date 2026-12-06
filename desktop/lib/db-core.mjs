@@ -1,0 +1,805 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+export function generateHighEntropyToken(length = 16) {
+  const bytes = crypto.randomBytes(length * 2)
+  let out = ''
+  for (let i = 0; i < bytes.length && out.length < length; i += 1) {
+    // Rejection sampling below 232 (58 * 4) avoids modulo bias.
+    if (bytes[i] < 232) {
+      out += BASE58_ALPHABET[bytes[i] % 58]
+    }
+  }
+  while (out.length < length) {
+    out += generateHighEntropyToken(length - out.length)
+  }
+  return out.slice(0, length)
+}
+
+export function generateSortableId(prefix = 'id') {
+  const ts = Date.now().toString(36).padStart(9, '0')
+  const rand = generateHighEntropyToken(10)
+  return `${prefix}_${ts}_${rand}`
+}
+
+function hasColumn(db, tableName, columnName) {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all()
+  return cols.some((col) => col.name === columnName)
+}
+
+function runAdditiveMigrations(coreDb, telemetryDb) {
+  coreDb.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `)
+
+  const coreMigrations = [
+    {
+      version: 1,
+      name: 'init_core_oltp_tables',
+      up: (db) => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS system_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('owner','admin','creator','viewer')),
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','frozen')),
+            monthly_quota_usd_micros INTEGER NOT NULL DEFAULT 10000000,
+            session_epoch INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS user_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            session_epoch INTEGER NOT NULL,
+            csrf_token TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            ip_hint TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            revoked_at TEXT,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+
+          CREATE TABLE IF NOT EXISTS user_byok_vault (
+            user_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL DEFAULT 'azure-openai',
+            base_url TEXT NOT NULL,
+            model TEXT NOT NULL,
+            capability_model TEXT NOT NULL DEFAULT '',
+            api_version TEXT NOT NULL DEFAULT '',
+            auth_header TEXT NOT NULL DEFAULT '',
+            encrypted_api_key TEXT NOT NULL,
+            extra_params_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+          );
+
+          CREATE TABLE IF NOT EXISTS custom_models (
+            id TEXT PRIMARY KEY,
+            definition_json TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT 'system',
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS web_projects (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1,
+            is_demo INTEGER NOT NULL DEFAULT 0,
+            deleted_at TEXT,
+            workspace_json TEXT NOT NULL,
+            asset_count INTEGER NOT NULL DEFAULT 0,
+            result_count INTEGER NOT NULL DEFAULT 0,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_web_projects_owner ON web_projects(owner_user_id, updated_at DESC);
+
+          CREATE TABLE IF NOT EXISTS share_links (
+            token TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL DEFAULT '',
+            owner_user_id TEXT NOT NULL DEFAULT 'local',
+            title TEXT NOT NULL,
+            workflow_label TEXT NOT NULL DEFAULT '',
+            prompt_excerpt TEXT NOT NULL DEFAULT '',
+            before_data_url TEXT NOT NULL DEFAULT '',
+            after_data_url TEXT NOT NULL,
+            width INTEGER NOT NULL DEFAULT 1024,
+            height INTEGER NOT NULL DEFAULT 1024,
+            expires_at TEXT,
+            revoked_at TEXT,
+            view_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS usage_ledger (
+            id TEXT PRIMARY KEY,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            trace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL DEFAULT 'local',
+            billing_source TEXT NOT NULL CHECK(billing_source IN ('platform','byok','local')),
+            status TEXT NOT NULL CHECK(status IN ('reserved','settled','released')),
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            workflow TEXT NOT NULL DEFAULT 'generate',
+            image_count INTEGER NOT NULL DEFAULT 1,
+            size TEXT NOT NULL DEFAULT '1024x1024',
+            quality TEXT NOT NULL DEFAULT 'auto',
+            reserved_usd_micros INTEGER NOT NULL DEFAULT 0,
+            settled_usd_micros INTEGER NOT NULL DEFAULT 0,
+            cost_source TEXT NOT NULL DEFAULT 'declared_estimate' CHECK(cost_source IN ('verified_usage','declared_estimate')),
+            usage_json TEXT NOT NULL DEFAULT '{}',
+            release_reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            settled_at TEXT
+          );
+          CREATE INDEX IF NOT EXISTS idx_usage_ledger_user_time ON usage_ledger(user_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_usage_ledger_created ON usage_ledger(created_at DESC);
+        `)
+      },
+    },
+    {
+      version: 2,
+      name: 'additive_brand_and_audit_columns',
+      up: (db) => {
+        // Rollback-safe additive column example (Expand-and-Contract pattern)
+        if (!hasColumn(db, 'share_links', 'is_demo')) {
+          db.exec('ALTER TABLE share_links ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0')
+        }
+      },
+    },
+  ]
+
+  const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
+  const insertMigStmt = coreDb.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+  for (const mig of coreMigrations) {
+    if (!appliedStmt.get(mig.version)) {
+      coreDb.exec('BEGIN IMMEDIATE')
+      try {
+        mig.up(coreDb)
+        insertMigStmt.run(mig.version, mig.name, new Date().toISOString())
+        coreDb.exec('COMMIT')
+      } catch (err) {
+        coreDb.exec('ROLLBACK')
+        throw err
+      }
+    }
+  }
+
+  telemetryDb.exec(`
+    CREATE TABLE IF NOT EXISTS telemetry_business_events (
+      id TEXT PRIMARY KEY,
+      trace_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL DEFAULT 'local',
+      actor_role TEXT NOT NULL DEFAULT 'creator',
+      event_name TEXT NOT NULL,
+      entity_id TEXT NOT NULL DEFAULT '',
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tel_biz_time ON telemetry_business_events(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS telemetry_ops_reach (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      action_name TEXT NOT NULL,
+      actor_id TEXT NOT NULL DEFAULT 'local',
+      saved_seconds_est INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tel_ops_time ON telemetry_ops_reach(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS telemetry_system_logs (
+      id TEXT PRIMARY KEY,
+      trace_id TEXT NOT NULL,
+      endpoint TEXT NOT NULL,
+      method TEXT NOT NULL,
+      status_code INTEGER NOT NULL,
+      latency_ms INTEGER NOT NULL,
+      provider TEXT NOT NULL DEFAULT '',
+      error_code TEXT NOT NULL DEFAULT '',
+      git_sha TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tel_sys_time ON telemetry_system_logs(created_at DESC);
+  `)
+}
+
+/**
+ * Storage & Cloud Identity Abstraction (SQLite WAL local / PostgreSQL / Azure Blob Managed Identity / S3).
+ */
+export async function fetchAzureManagedIdentityToken(resource = 'https://storage.azure.com/', fetchFn = globalThis.fetch) {
+  const identityEndpoint = process.env.IDENTITY_ENDPOINT
+  const identityHeader = process.env.IDENTITY_HEADER
+  if (identityEndpoint && identityHeader) {
+    // Azure Container Apps / App Service Managed Identity endpoint
+    const url = `${identityEndpoint}?api-version=2019-08-01&resource=${encodeURIComponent(resource)}`
+    const res = await fetchFn(url, { headers: { 'X-IDENTITY-HEADER': identityHeader }, signal: AbortSignal.timeout(5000) })
+    if (!res.ok) throw new Error(`ACA Managed Identity token failed: ${res.status}`)
+    return (await res.json()).access_token
+  }
+  // Azure VM IMDS fallback
+  const imdsUrl = `http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=${encodeURIComponent(resource)}`
+  const res = await fetchFn(imdsUrl, { headers: { Metadata: 'true' }, signal: AbortSignal.timeout(3000) })
+  if (!res.ok) throw new Error(`Azure IMDS Managed Identity token failed: ${res.status}`)
+  return (await res.json()).access_token
+}
+
+export function describeDeploymentTopology(env = process.env) {
+  const dbDriver = env.DATABASE_URL ? 'postgres' : 'sqlite-wal'
+  const assetDriver = env.ASSET_STORAGE || (env.AZURE_STORAGE_ACCOUNT ? 'azure-blob' : env.S3_BUCKET ? 's3' : 'local-disk')
+  const managedIdentity = env.AZURE_USE_MANAGED_IDENTITY === '1' || Boolean(env.IDENTITY_ENDPOINT)
+  return {
+    studioMode: env.STUDIO_MODE === 'web' ? 'web' : 'desktop',
+    dbDriver,
+    assetDriver,
+    managedIdentity,
+    litestreamConfigured: Boolean(env.LITESTREAM_REPLICA_URL),
+    sidecarConfigured: Boolean(env.GUARDIAN_SIDECAR_URL),
+  }
+}
+
+export function createStudioDatabases(dataDir, options = {}) {
+  const root = path.resolve(dataDir)
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+  const corePath = path.join(root, 'core_oltp.db')
+  const telemetryPath = path.join(root, 'telemetry.db')
+
+  const coreDb = new DatabaseSync(corePath)
+  coreDb.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
+
+  const telemetryDb = new DatabaseSync(telemetryPath)
+  telemetryDb.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;')
+
+  runAdditiveMigrations(coreDb, telemetryDb)
+
+  const getMetaStmt = coreDb.prepare('SELECT value FROM system_meta WHERE key = ?')
+  const setMetaStmt = coreDb.prepare(`
+    INSERT INTO system_meta (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `)
+
+  function getMeta(key, fallback = null) {
+    const row = getMetaStmt.get(key)
+    return row ? row.value : fallback
+  }
+
+  function setMeta(key, value) {
+    setMetaStmt.run(key, String(value), new Date().toISOString())
+  }
+
+  function getSystemSettings() {
+    return {
+      allowByok: getMeta('allow_byok', '1') !== '0',
+      productionCleanSlate: getMeta('production_clean_slate', '0') === '1',
+      cleanSlateAt: getMeta('clean_slate_at', ''),
+      cleanSlateBackup: getMeta('clean_slate_backup', ''),
+      singlePeakWarnMicros: Number(getMeta('single_peak_warn_micros', '300000')),
+      dailyBudgetMicros: Number(getMeta('daily_budget_micros', '0')),
+      monthlyBudgetMicros: Number(getMeta('monthly_budget_micros', '0')),
+      defaultUserQuotaMicros: Number(getMeta('default_user_quota_micros', '10000000')),
+      brandSettings: (() => {
+        try { return JSON.parse(getMeta('brand_settings', 'null')) } catch { return null }
+      })(),
+    }
+  }
+
+  function updateSystemSettings(patch = {}) {
+    if (patch.allowByok !== undefined) setMeta('allow_byok', patch.allowByok ? '1' : '0')
+    if (patch.singlePeakWarnMicros !== undefined) setMeta('single_peak_warn_micros', Math.max(0, Math.round(Number(patch.singlePeakWarnMicros) || 0)))
+    if (patch.dailyBudgetMicros !== undefined) setMeta('daily_budget_micros', Math.max(0, Math.round(Number(patch.dailyBudgetMicros) || 0)))
+    if (patch.monthlyBudgetMicros !== undefined) setMeta('monthly_budget_micros', Math.max(0, Math.round(Number(patch.monthlyBudgetMicros) || 0)))
+    if (patch.defaultUserQuotaMicros !== undefined) setMeta('default_user_quota_micros', Math.max(0, Math.round(Number(patch.defaultUserQuotaMicros) || 0)))
+    if (patch.brandSettings !== undefined) setMeta('brand_settings', JSON.stringify(patch.brandSettings))
+    return getSystemSettings()
+  }
+
+  // Seed optional demo record ONLY when explicitly requested AND production_clean_slate !== '1'.
+  function seedDemoDataIfAllowed(ownerUserId = 'demo') {
+    if (getMeta('production_clean_slate', '0') === '1') {
+      return { seeded: false, reason: 'production_clean_slate_locked' }
+    }
+    const existing = coreDb.prepare('SELECT COUNT(*) AS cnt FROM web_projects').get()
+    if (Number(existing?.cnt || 0) > 0) return { seeded: false, reason: 'not_empty' }
+    const now = new Date().toISOString()
+    const id = crypto.randomUUID()
+    const workspace = JSON.stringify({
+      schemaVersion: 1,
+      workflow: 'generate',
+      prompt: '极简现代工业设计台灯，置于暖灰混凝土桌面，柔和自然侧光。',
+      history: [],
+    })
+    coreDb.prepare(`
+      INSERT INTO web_projects (id, owner_user_id, name, revision, is_demo, workspace_json, asset_count, result_count, bytes, updated_at)
+      VALUES (?, ?, ?, 1, 1, ?, 0, 0, ?, ?)
+    `).run(id, ownerUserId, '示例项目 · 极简产品视觉', workspace, Buffer.byteLength(workspace), now)
+    return { seeded: true, id }
+  }
+
+  function executeProductionCleanSlate() {
+    const backupDir = path.join(root, 'backups')
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const backupFile = path.join(backupDir, `pre-clean-slate-${stamp}.db`)
+    // Create verified consistent backup BEFORE deleting demo data or writing lock.
+    const escapedBackup = backupFile.replaceAll("'", "''")
+    coreDb.exec(`VACUUM INTO '${escapedBackup}'`)
+    const stat = fs.statSync(backupFile)
+    if (stat.size <= 0) throw new Error('净库前数据库备份校验失败，已中止净库操作。')
+
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const removedProjects = coreDb.prepare('DELETE FROM web_projects WHERE is_demo = 1').run().changes
+      const removedShares = coreDb.prepare('DELETE FROM share_links WHERE is_demo = 1').run().changes
+      const now = new Date().toISOString()
+      setMetaStmt.run('production_clean_slate', '1', now)
+      setMetaStmt.run('clean_slate_at', now, now)
+      setMetaStmt.run('clean_slate_backup', path.basename(backupFile), now)
+      coreDb.exec('COMMIT')
+      return {
+        ok: true,
+        cleanSlateLocked: true,
+        backupFilename: path.basename(backupFile),
+        backupBytes: stat.size,
+        removedDemoProjects: Number(removedProjects || 0),
+        removedDemoShares: Number(removedShares || 0),
+      }
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  function checkpointAll() {
+    coreDb.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    telemetryDb.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    const check = coreDb.prepare('PRAGMA quick_check').get()
+    const ok = check?.quick_check === 'ok'
+    return { ok, quickCheck: check?.quick_check || 'unknown', at: new Date().toISOString() }
+  }
+
+  function monthStartIso(now = new Date()) {
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
+  }
+
+  function dayStartIso(now = new Date()) {
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString()
+  }
+
+  // --- Immutable Usage Ledger (Reserve -> Settle / Release) ---
+  function reserveLedger({
+    idempotencyKey,
+    traceId = generateSortableId('tr'),
+    userId = 'local',
+    billingSource = 'local',
+    provider = 'azure-openai',
+    model = 'gpt-image-2.5-flare',
+    workflow = 'generate',
+    imageCount = 1,
+    size = '1024x1024',
+    quality = 'auto',
+    reservedMicros = 0,
+    userQuotaMicros = 0,
+  }) {
+    const idem = String(idempotencyKey || generateSortableId('idem')).trim()
+    const existing = coreDb.prepare('SELECT * FROM usage_ledger WHERE idempotency_key = ?').get(idem)
+    if (existing) return existing
+
+    const settings = getSystemSettings()
+    const now = new Date()
+    const nowIso = now.toISOString()
+    const safeMicros = Math.max(0, Math.round(Number(reservedMicros) || 0))
+
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      if (billingSource === 'platform') {
+        const mStart = monthStartIso(now)
+        const dStart = dayStartIso(now)
+
+        if (userQuotaMicros > 0) {
+          const userSpentRow = coreDb.prepare(`
+            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+            FROM usage_ledger
+            WHERE user_id = ? AND billing_source = 'platform' AND created_at >= ?
+          `).get(userId, mStart)
+          if (Number(userSpentRow?.used || 0) + safeMicros > userQuotaMicros) {
+            throw Object.assign(new Error('当前账号本月平台配额不足，请联系管理员调整或使用个人 BYOK 密钥。'), { status: 402 })
+          }
+        }
+
+        if (settings.dailyBudgetMicros > 0) {
+          const dailyRow = coreDb.prepare(`
+            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+            FROM usage_ledger
+            WHERE billing_source = 'platform' AND created_at >= ?
+          `).get(dStart)
+          if (Number(dailyRow?.used || 0) + safeMicros > settings.dailyBudgetMicros) {
+            throw Object.assign(new Error('已达平台今日总预算硬上限，暂停新的平台池调用。'), { status: 402 })
+          }
+        }
+
+        if (settings.monthlyBudgetMicros > 0) {
+          const monthlyRow = coreDb.prepare(`
+            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+            FROM usage_ledger
+            WHERE billing_source = 'platform' AND created_at >= ?
+          `).get(mStart)
+          if (Number(monthlyRow?.used || 0) + safeMicros > settings.monthlyBudgetMicros) {
+            throw Object.assign(new Error('已达平台当月总预算硬上限，暂停新的平台池调用。'), { status: 402 })
+          }
+        }
+      } else if (billingSource === 'local') {
+        const dStart = dayStartIso(now)
+        const mStart = monthStartIso(now)
+        if (settings.dailyBudgetMicros > 0) {
+          const dailyRow = coreDb.prepare(`
+            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+            FROM usage_ledger WHERE created_at >= ?
+          `).get(dStart)
+          if (Number(dailyRow?.used || 0) + safeMicros > settings.dailyBudgetMicros) {
+            throw Object.assign(new Error('已达本机今日预算硬上限，可在成本设置中调整上限后继续。'), { status: 402 })
+          }
+        }
+        if (settings.monthlyBudgetMicros > 0) {
+          const monthlyRow = coreDb.prepare(`
+            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+            FROM usage_ledger WHERE created_at >= ?
+          `).get(mStart)
+          if (Number(monthlyRow?.used || 0) + safeMicros > settings.monthlyBudgetMicros) {
+            throw Object.assign(new Error('已达本机当月预算硬上限，可在成本设置中调整上限后继续。'), { status: 402 })
+          }
+        }
+      }
+
+      const id = generateSortableId('ldg')
+      coreDb.prepare(`
+        INSERT INTO usage_ledger (
+          id, idempotency_key, trace_id, user_id, billing_source, status,
+          provider, model, workflow, image_count, size, quality,
+          reserved_usd_micros, settled_usd_micros, cost_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, 0, 'declared_estimate', ?)
+      `).run(
+        id, idem, traceId, userId, billingSource,
+        provider, model, workflow, Math.max(1, Number(imageCount) || 1),
+        size || '1024x1024', quality || 'auto', safeMicros, nowIso,
+      )
+      coreDb.exec('COMMIT')
+      return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(id)
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  function settleLedger(ledgerId, { settledMicros = 0, costSource = 'declared_estimate', usageSummary = null } = {}) {
+    const safeCostSource = costSource === 'verified_usage' ? 'verified_usage' : 'declared_estimate'
+    const safeMicros = Math.max(0, Math.round(Number(settledMicros) || 0))
+    const nowIso = new Date().toISOString()
+    coreDb.prepare(`
+      UPDATE usage_ledger
+      SET status = 'settled',
+          settled_usd_micros = ?,
+          cost_source = ?,
+          usage_json = ?,
+          settled_at = ?
+      WHERE id = ? AND status = 'reserved'
+    `).run(safeMicros, safeCostSource, JSON.stringify(usageSummary || {}), nowIso, ledgerId)
+    return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
+  }
+
+  function releaseLedger(ledgerId, reason = 'upstream_failed') {
+    const nowIso = new Date().toISOString()
+    coreDb.prepare(`
+      UPDATE usage_ledger
+      SET status = 'released',
+          settled_usd_micros = 0,
+          release_reason = ?,
+          settled_at = ?
+      WHERE id = ? AND status = 'reserved'
+    `).run(String(reason || '').slice(0, 200), nowIso, ledgerId)
+    return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
+  }
+
+  // --- Custom Models Store ---
+  function listCustomModels() {
+    const rows = coreDb.prepare('SELECT definition_json FROM custom_models ORDER BY updated_at DESC').all()
+    return rows.map((row) => { try { return JSON.parse(row.definition_json) } catch { return null } }).filter(Boolean)
+  }
+
+  function saveCustomModel(definition, createdBy = 'local') {
+    coreDb.prepare(`
+      INSERT INTO custom_models (id, definition_json, created_by, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET definition_json = excluded.definition_json, updated_at = excluded.updated_at
+    `).run(definition.id, JSON.stringify(definition), createdBy, new Date().toISOString())
+    return listCustomModels()
+  }
+
+  function deleteCustomModel(modelId) {
+    coreDb.prepare('DELETE FROM custom_models WHERE id = ?').run(String(modelId || '').trim())
+    return listCustomModels()
+  }
+
+  // --- Read-Only Share Links ---
+  function createShareLink({ projectId = '', ownerUserId = 'local', title = 'Image Studio 作品对比', workflowLabel = '', promptExcerpt = '', beforeDataUrl = '', afterDataUrl, width = 1024, height = 1024, ttlHours = 168, isDemo = false }) {
+    if (!afterDataUrl || !String(afterDataUrl).startsWith('data:image/')) {
+      throw Object.assign(new Error('分享需要有效的结果图片数据。'), { status: 400 })
+    }
+    const token = generateHighEntropyToken(16)
+    const now = Date.now()
+    const expiresAt = ttlHours > 0 ? new Date(now + ttlHours * 3600_000).toISOString() : null
+    coreDb.prepare(`
+      INSERT INTO share_links (
+        token, project_id, owner_user_id, title, workflow_label, prompt_excerpt,
+        before_data_url, after_data_url, width, height, expires_at, created_at, is_demo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      token,
+      String(projectId || ''),
+      String(ownerUserId || 'local'),
+      String(title || 'Image Studio 作品对比').slice(0, 100),
+      String(workflowLabel || '').slice(0, 40),
+      String(promptExcerpt || '').slice(0, 280),
+      String(beforeDataUrl || ''),
+      String(afterDataUrl),
+      Number(width) || 1024,
+      Number(height) || 1024,
+      expiresAt,
+      new Date(now).toISOString(),
+      isDemo ? 1 : 0,
+    )
+    return { token, expiresAt }
+  }
+
+  function getActiveShareLink(token, incrementView = false) {
+    const clean = String(token || '').trim()
+    if (!/^[1-9A-HJ-NP-Za-km-z]{12,32}$/.test(clean)) return null
+    const row = coreDb.prepare('SELECT * FROM share_links WHERE token = ?').get(clean)
+    if (!row || row.revoked_at) return null
+    if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return null
+    if (incrementView) {
+      coreDb.prepare('UPDATE share_links SET view_count = view_count + 1 WHERE token = ?').run(clean)
+      row.view_count += 1
+    }
+    return row
+  }
+
+  function revokeShareLink(token, ownerUserId = null, isAdminOrOwner = false) {
+    const row = coreDb.prepare('SELECT owner_user_id FROM share_links WHERE token = ?').get(String(token || '').trim())
+    if (!row) throw Object.assign(new Error('分享链接不存在。'), { status: 404 })
+    if (!isAdminOrOwner && ownerUserId && row.owner_user_id !== ownerUserId) {
+      throw Object.assign(new Error('无权撤回他人的分享链接。'), { status: 403 })
+    }
+    coreDb.prepare('UPDATE share_links SET revoked_at = ? WHERE token = ?').run(new Date().toISOString(), String(token).trim())
+    return { ok: true }
+  }
+
+  function listShareLinks(ownerUserId = null, includeAll = false) {
+    const rows = includeAll || !ownerUserId
+      ? coreDb.prepare('SELECT token, title, workflow_label, expires_at, revoked_at, view_count, created_at, owner_user_id FROM share_links ORDER BY created_at DESC LIMIT 50').all()
+      : coreDb.prepare('SELECT token, title, workflow_label, expires_at, revoked_at, view_count, created_at, owner_user_id FROM share_links WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 50').all(ownerUserId)
+    return rows
+  }
+
+  // --- 4-Layer Telemetry Recording & Querying ---
+  function recordBusinessEvent({ traceId = generateSortableId('tr'), actorId = 'local', actorRole = 'creator', eventName, entityId = '', meta = {} }) {
+    try {
+      telemetryDb.prepare(`
+        INSERT INTO telemetry_business_events (id, trace_id, actor_id, actor_role, event_name, entity_id, meta_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(generateSortableId('biz'), traceId, actorId, actorRole, eventName, entityId, JSON.stringify(meta || {}), new Date().toISOString())
+    } catch { /* Non-blocking telemetry */ }
+  }
+
+  function recordOpsReach({ channel, actionName, actorId = 'local', savedSecondsEst = 0 }) {
+    try {
+      telemetryDb.prepare(`
+        INSERT INTO telemetry_ops_reach (id, channel, action_name, actor_id, saved_seconds_est, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(generateSortableId('ops'), channel, actionName, actorId, Math.max(0, Math.round(Number(savedSecondsEst) || 0)), new Date().toISOString())
+    } catch { /* Non-blocking telemetry */ }
+  }
+
+  function recordSystemLog({ traceId = generateSortableId('tr'), endpoint, method, statusCode, latencyMs, provider = '', errorCode = '', gitSha = '' }) {
+    try {
+      telemetryDb.prepare(`
+        INSERT INTO telemetry_system_logs (id, trace_id, endpoint, method, status_code, latency_ms, provider, error_code, git_sha, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(generateSortableId('sys'), traceId, endpoint, method, Number(statusCode) || 200, Math.max(0, Math.round(Number(latencyMs) || 0)), provider, errorCode, gitSha, new Date().toISOString())
+    } catch { /* Non-blocking telemetry */ }
+  }
+
+  function getTodaySummary(userId = null) {
+    const now = new Date()
+    const dStart = dayStartIso(now)
+    const mStart = monthStartIso(now)
+    const settings = getSystemSettings()
+
+    const whereUser = userId ? 'AND user_id = ?' : ''
+    const paramsDay = userId ? [dStart, userId] : [dStart]
+    const paramsMonth = userId ? [mStart, userId] : [mStart]
+
+    const dayRow = coreDb.prepare(`
+      SELECT
+        COUNT(*) FILTER (WHERE status = 'settled') AS completedCount,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN image_count ELSE 0 END), 0) AS imageCount,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS todayMicros,
+        COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE reserved_usd_micros END), 0) AS maxSinglePeakMicros
+      FROM usage_ledger
+      WHERE created_at >= ? ${whereUser}
+    `).get(...paramsDay)
+
+    const monthRow = coreDb.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS monthMicros
+      FROM usage_ledger
+      WHERE created_at >= ? ${whereUser}
+    `).get(...paramsMonth)
+
+    return {
+      completedCount: Number(dayRow?.completedCount || 0),
+      imageCount: Number(dayRow?.imageCount || 0),
+      todayMicros: Number(dayRow?.todayMicros || 0),
+      monthMicros: Number(monthRow?.monthMicros || 0),
+      maxSinglePeakMicros: Number(dayRow?.maxSinglePeakMicros || 0),
+      dailyBudgetMicros: settings.dailyBudgetMicros,
+      monthlyBudgetMicros: settings.monthlyBudgetMicros,
+      singlePeakWarnMicros: settings.singlePeakWarnMicros,
+    }
+  }
+
+  function queryFourLayerTelemetry({ windowHours = 24 } = {}) {
+    const hours = Math.max(1, Math.min(720, Number(windowHours) || 24))
+    const sinceIso = new Date(Date.now() - hours * 3600_000).toISOString()
+
+    // Layer 1: Business Funnel
+    const funnelRows = telemetryDb.prepare(`
+      SELECT event_name AS eventName, COUNT(*) AS count
+      FROM telemetry_business_events
+      WHERE created_at >= ?
+      GROUP BY event_name
+      ORDER BY count DESC
+    `).all(sinceIso)
+
+    // Layer 2: Ops Reach & Saved Time
+    const opsRows = telemetryDb.prepare(`
+      SELECT channel, COUNT(*) AS count, COALESCE(SUM(saved_seconds_est), 0) AS savedSeconds
+      FROM telemetry_ops_reach
+      WHERE created_at >= ?
+      GROUP BY channel
+      ORDER BY count DESC
+    `).all(sinceIso)
+
+    // Layer 3: System Health & Latency
+    const sysSummary = telemetryDb.prepare(`
+      SELECT
+        COUNT(*) AS totalRequests,
+        COUNT(*) FILTER (WHERE status_code >= 500) AS error5xx,
+        COUNT(*) FILTER (WHERE status_code >= 400 AND status_code < 500) AS error4xx,
+        COALESCE(ROUND(AVG(latency_ms)), 0) AS avgLatencyMs,
+        COALESCE(MAX(latency_ms), 0) AS maxLatencyMs
+      FROM telemetry_system_logs
+      WHERE created_at >= ?
+    `).get(sinceIso)
+
+    // Layer 4: FinOps Ledger (strictly uses MAX for single-call peak, separates verified_usage vs declared_estimate)
+    const finopsSummary = coreDb.prepare(`
+      SELECT
+        COUNT(*) FILTER (WHERE status = 'settled') AS settledCalls,
+        COUNT(*) FILTER (WHERE status = 'released') AS releasedCalls,
+        COUNT(*) FILTER (WHERE status = 'reserved') AS inFlightCalls,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS totalSettledMicros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND cost_source = 'verified_usage' THEN settled_usd_micros ELSE 0 END), 0) AS verifiedUsageMicros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND cost_source = 'declared_estimate' THEN settled_usd_micros ELSE 0 END), 0) AS declaredEstimateMicros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS byokSettledMicros,
+        COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE reserved_usd_micros END), 0) AS maxSinglePeakMicros
+      FROM usage_ledger
+      WHERE created_at >= ?
+    `).get(sinceIso)
+
+    const byModel = coreDb.prepare(`
+      SELECT
+        model,
+        provider,
+        COUNT(*) FILTER (WHERE status = 'settled') AS calls,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN image_count ELSE 0 END), 0) AS images,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS totalMicros,
+        COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS peakMicros
+      FROM usage_ledger
+      WHERE created_at >= ?
+      GROUP BY model, provider
+      ORDER BY totalMicros DESC
+    `).all(sinceIso)
+
+    const byUser = coreDb.prepare(`
+      SELECT
+        user_id AS userId,
+        billing_source AS billingSource,
+        COUNT(*) FILTER (WHERE status = 'settled') AS calls,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS totalMicros
+      FROM usage_ledger
+      WHERE created_at >= ?
+      GROUP BY user_id, billing_source
+      ORDER BY totalMicros DESC
+    `).all(sinceIso)
+
+    const recentLedger = coreDb.prepare(`
+      SELECT id, trace_id AS traceId, user_id AS userId, billing_source AS billingSource, status,
+             provider, model, workflow, image_count AS imageCount, size, quality,
+             settled_usd_micros AS settledMicros, cost_source AS costSource, created_at AS createdAt
+      FROM usage_ledger
+      ORDER BY created_at DESC
+      LIMIT 25
+    `).all()
+
+    return {
+      windowHours: hours,
+      sinceIso,
+      windowStamp: `${hours}h:${Date.now()}`,
+      layer1BusinessFunnel: funnelRows,
+      layer2OpsReach: opsRows,
+      layer3SystemHealth: sysSummary,
+      layer4FinOps: {
+        summary: finopsSummary,
+        byModel,
+        byUser,
+        recentLedger,
+      },
+    }
+  }
+
+  function close() {
+    try { coreDb.close() } catch {}
+    try { telemetryDb.close() } catch {}
+  }
+
+  return {
+    coreDb,
+    telemetryDb,
+    dataDir: root,
+    getMeta,
+    setMeta,
+    getSystemSettings,
+    updateSystemSettings,
+    seedDemoDataIfAllowed,
+    executeProductionCleanSlate,
+    checkpointAll,
+    reserveLedger,
+    settleLedger,
+    releaseLedger,
+    listCustomModels,
+    saveCustomModel,
+    deleteCustomModel,
+    createShareLink,
+    getActiveShareLink,
+    revokeShareLink,
+    listShareLinks,
+    recordBusinessEvent,
+    recordOpsReach,
+    recordSystemLog,
+    getTodaySummary,
+    queryFourLayerTelemetry,
+    close,
+  }
+}
