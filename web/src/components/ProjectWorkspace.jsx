@@ -5,6 +5,7 @@ import ToolbarMenu from './workflow/ToolbarMenu.jsx'
 import WorkflowModal from './workflow/WorkflowModal.jsx'
 import ProjectManager from './workflow/ProjectManager.jsx'
 import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
+import { unlockStudioAccess } from '../api.js'
 import { projectStore, libraryStore, embedProjectImages } from '../projectStore.js'
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
@@ -18,6 +19,10 @@ export default function ProjectWorkspace() {
   const [library,setLibrary]=useState(null)
   const [managerOpen,setManagerOpen]=useState(false)
   const [versionOpen,setVersionOpen]=useState(false)
+  const [accessPrompt,setAccessPrompt]=useState('')
+  const [accessDraft,setAccessDraft]=useState('')
+  const [accessBusy,setAccessBusy]=useState(false)
+  const [accessError,setAccessError]=useState('')
   const [ready,setReady]=useState(false)
   const operationLock=useRef(false)
   const suspendedProject=useRef(null)
@@ -182,6 +187,20 @@ export default function ProjectWorkspace() {
   }, [prepareClose, save])
 
   useEffect(()=>{
+    const onRequired=event=>{setAccessPrompt(event.detail?.message || '请输入访问口令以解锁 Web 工作台');setAccessError('')}
+    const onUnlocked=()=>{setAccessPrompt('');setAccessDraft('');setAccessError('')}
+    window.addEventListener('studio:access-required',onRequired)
+    window.addEventListener('studio:access-unlocked',onUnlocked)
+    return()=>{window.removeEventListener('studio:access-required',onRequired);window.removeEventListener('studio:access-unlocked',onUnlocked)}
+  },[])
+  async function submitAccess(event){
+    event.preventDefault();if(!accessDraft.trim() || accessBusy)return
+    setAccessBusy(true);setAccessError('')
+    try{await unlockStudioAccess(accessDraft)}
+    catch(cause){setAccessError(cause.message || '访问口令验证失败')}
+    finally{setAccessBusy(false)}
+  }
+  useEffect(()=>{
     if(!restored || interrupted)return
     const timer=setTimeout(()=>setRestored(false),4500)
     return()=>clearTimeout(timer)
@@ -211,9 +230,10 @@ export default function ProjectWorkspace() {
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
         <App headerTarget={headerTarget} templates={library?.templates || []} onTemplateCommand={updateTemplates} projectName={name} key={project.id} initialWorkspace={project.workspace} onWorkspaceChange={changed} onCheckpoint={checkpoint} onBusyChange={onBusy} />
-      </div> : <div className="project-home"><h1>Image Studio</h1><p>{ready?'选择一个项目继续，或创建新项目。我的模板可在所有项目中使用。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button onClick={()=>switchProject('')} disabled={switching}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button><button onClick={()=>setVersionOpen(true)}>版本与构建</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
+      </div> : <div className="project-home"><h1>Image Studio</h1><p>{ready?'选择一个项目继续，或创建新项目。我的模板可在所有项目中使用。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button className="primary-btn" onClick={()=>switchProject('')} disabled={switching}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button><button onClick={()=>setVersionOpen(true)}>版本与构建</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
+      {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 
     </div>
   )

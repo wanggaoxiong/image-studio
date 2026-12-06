@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/promises'
+import net from 'node:net'
 import path from 'node:path'
 import { existsSync } from 'node:fs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -37,6 +38,9 @@ const defaultModel = process.env.AZURE_OPENAI_IMAGE_MODEL || 'gpt-image-2.5-flar
 const defaultApiVersion = process.env.AZURE_OPENAI_API_VERSION || ''
 const defaultPreviewImageApiVersion = '2025-04-01-preview'
 const maxEditInputImages = 48
+const lockServerConfig = process.env.LOCK_SERVER_CONFIG === '1'
+const allowSessionByok = process.env.ALLOW_SESSION_BYOK !== '0'
+const studioAccessToken = String(process.env.STUDIO_ACCESS_TOKEN || '').trim()
 
 const mimeTypes = {
   '.css': 'text/css; charset=utf-8',
@@ -56,7 +60,7 @@ function sendJson(response, status, payload) {
     ...(response.allowedOrigin ? {
       'Access-Control-Allow-Origin': response.allowedOrigin,
       'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type,X-Image-Studio-Token,X-Image-New-Token',
+      'Access-Control-Allow-Headers': 'Content-Type,X-Image-Studio-Token,X-Image-New-Token,X-Studio-Access-Token',
       'Vary': 'Origin',
     } : {}),
   })
@@ -296,7 +300,8 @@ async function getRuntimeConfig() {
     source: activeStoredProfile ? 'saved-config' : 'env-default',
     hasApiKey: Boolean((effectiveProfile.apiKey)),
     maskedApiKey: maskSecret(effectiveProfile.apiKey),
-    canEdit: true,
+    canEdit: !lockServerConfig,
+    allowSessionByok,
     activeProfileId: activeStoredProfile?.id || envProfile.id,
     activeProfileName: activeStoredProfile?.name || envProfile.name,
     profiles,
@@ -305,7 +310,92 @@ async function getRuntimeConfig() {
   }
 }
 
+function isPrivateOrReservedIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number)
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    if (a >= 224) return true
+    return false
+  }
+  if (net.isIPv6(ip)) {
+    const normalized = ip.toLowerCase()
+    if (normalized === '::' || normalized === '::1') return true
+    if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) return true
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true
+    if (normalized.startsWith('::ffff:')) return true
+    return false
+  }
+  return false
+}
+
+function assertSafeEndpointUrl(rawUrl) {
+  const value = String(rawUrl || '').trim()
+  if (!value) {
+    throw Object.assign(new Error('请输入 Azure OpenAI endpoint'), { status: 400 })
+  }
+  let endpoint
+  try {
+    endpoint = new URL(value)
+  } catch {
+    throw Object.assign(new Error('Endpoint URL 格式无效。'), { status: 400 })
+  }
+  if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw Object.assign(new Error('Endpoint 不允许嵌入凭据、查询参数或片段。'), { status: 400 })
+  }
+  const hostname = endpoint.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const allowHttpLoopback = process.env.ALLOW_HTTP_LOOPBACK === '1' && hostname === '127.0.0.1'
+  if (endpoint.protocol !== 'https:' && !allowHttpLoopback) {
+    throw Object.assign(new Error('Endpoint 必须使用 HTTPS。'), { status: 400 })
+  }
+  if (!allowHttpLoopback) {
+    if (
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal') ||
+      hostname === 'metadata' ||
+      hostname === 'instance-data' ||
+      isPrivateOrReservedIp(hostname)
+    ) {
+      throw Object.assign(new Error('安全限制：Endpoint 不允许指向本地回环、内网网段或云元数据地址。'), { status: 400 })
+    }
+  }
+  return endpoint
+}
+
+function resolveSessionRuntimeOverride(runtimeConfig, sessionConnection) {
+  if (!sessionConnection || typeof sessionConnection !== 'object') {
+    return runtimeConfig
+  }
+  if (!allowSessionByok) {
+    throw Object.assign(new Error('当前服务端已禁用会话级自定义密钥（BYOK）。'), { status: 403 })
+  }
+  const normalized = normalizeEditableConfig(sessionConnection)
+  assertSafeEndpointUrl(normalized.baseUrl)
+  if (!normalized.apiKey) {
+    throw Object.assign(new Error('请输入当前会话的 API Key'), { status: 400 })
+  }
+  if (!normalized.model) {
+    throw Object.assign(new Error('请输入当前会话的模型名称'), { status: 400 })
+  }
+  return {
+    ...runtimeConfig,
+    baseUrl: normalized.baseUrl,
+    apiKey: normalized.apiKey,
+    model: normalized.model,
+    capabilityModel: normalized.capabilityModel || canonicalModel(normalized.model),
+    apiVersion: normalized.apiVersion,
+    provider: 'session-byok',
+    source: 'session-byok',
+  }
+}
+
 function getEndpoint(pathname, runtimeConfig) {
+  assertSafeEndpointUrl(runtimeConfig.baseUrl)
   const baseUrl = runtimeConfig.baseUrl
   const url = new URL(`${baseUrl}${pathname}`)
   const isV1Endpoint = /\/openai\/v1\/?$/.test(baseUrl)
@@ -316,6 +406,7 @@ function getEndpoint(pathname, runtimeConfig) {
 }
 
 function getPreviewDeploymentEndpoint(pathname, runtimeConfig) {
+  assertSafeEndpointUrl(runtimeConfig.baseUrl)
   const baseUrl = String(runtimeConfig.baseUrl || '').trim().replace(/\/+$/, '')
   const openaiIndex = baseUrl.indexOf('/openai/')
   const root = openaiIndex >= 0 ? baseUrl.slice(0, openaiIndex) : baseUrl
@@ -464,18 +555,19 @@ function resolveEditQuality(runtimeConfig, payload) {
 }
 
 function logAzureImageResponse(runtimeConfig, pathname, data, endpointOverride = '') {
-  if (String(runtimeConfig?.model || '').trim() !== 'gpt-image-2') {
+  if (process.env.DEBUG_AZURE_IMAGE !== '1' || String(runtimeConfig?.model || '').trim() !== 'gpt-image-2') {
     return
   }
 
   try {
-    const endpoint = endpointOverride || getEndpoint(pathname, runtimeConfig).toString()
+    const endpointUrl = new URL(endpointOverride || getEndpoint(pathname, runtimeConfig).toString())
+    const imageCount = Array.isArray(data?.data) ? data.data.length : Array.isArray(data?.output) ? data.output.length : 0
     console.log(
-      `[azure-image-debug] model=${runtimeConfig.model} endpoint=${endpoint}\n${JSON.stringify(data, null, 2)}`,
+      `[azure-image-debug] model=${runtimeConfig.model} endpoint=${endpointUrl.origin}${endpointUrl.pathname} images=${imageCount} error=${data?.error?.code || 'none'}`,
     )
   } catch (error) {
     console.log(
-      `[azure-image-debug] model=${runtimeConfig?.model || ''} failed to stringify response: ${error.message || error}`,
+      `[azure-image-debug] model=${runtimeConfig?.model || ''} summary failed: ${error.message || error}`,
     )
   }
 }
@@ -543,6 +635,7 @@ async function callAzureJson(pathname, payload, runtimeConfig) {
   }
   const response = await fetch(getEndpoint(pathname, runtimeConfig), {
     method: 'POST',
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/json',
       'api-key': runtimeConfig.apiKey,
@@ -665,6 +758,7 @@ async function callAzureMultipart(pathname, payload, runtimeConfig) {
       try {
         response = await fetch(attempt.endpoint, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'api-key': runtimeConfig.apiKey,
             connection: 'close',
@@ -784,8 +878,15 @@ async function serveStatic(request, response) {
       response.writeHead(403); response.end('Forbidden'); return true
     }
     const body = await readFile(targetPath)
+    const relativeStatic = path.relative(path.resolve(staticDir), targetPath).replaceAll(path.sep, '/')
+    const cacheControl = relativeStatic.startsWith('assets/')
+      ? 'public, max-age=31536000, immutable'
+      : path.extname(targetPath) === '.html'
+        ? 'no-cache'
+        : 'public, max-age=3600'
     response.writeHead(200, {
       'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': cacheControl,
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'",
       'Content-Type': mimeTypes[path.extname(targetPath)] || 'application/octet-stream',
     })
@@ -795,6 +896,9 @@ async function serveStatic(request, response) {
     try {
       const indexBody = await readFile(path.join(staticDir, 'index.html'))
       response.writeHead(200, {
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-cache',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'",
         'Content-Type': 'text/html; charset=utf-8',
       })
       response.end(indexBody)
@@ -895,37 +999,133 @@ async function readSystemVersionPayload() {
       },
       {
         id: 'ubuntu-selfhost',
-        label: 'Ubuntu VM / 自建 Web 服务',
+        label: 'Ubuntu VM · Docker 容器一键部署（推荐）',
         category: 'server',
-        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && npm run install:web && npm run build:web && HOST=127.0.0.1 PORT=8798 node desktop/server.mjs`,
-        sourceCommand: `unzip Image-Studio-source-*.zip && cd Image-Studio && npm run install:web && npm run build:web && HOST=127.0.0.1 PORT=8798 node desktop/server.mjs`,
-        notes: '当前可直接运行单机 Web 服务；Phase 3 将提供统一多架构 GHCR Docker Compose 镜像与 Guardian Sidecar 自愈更新。',
+        gitCommand: `git clone ${repositoryUrl}.git && cd image-studio && cp .env.docker.example .env && docker compose up -d --build`,
+        sourceCommand: `unzip Image-Studio-source-*.zip && cd Image-Studio && cp .env.docker.example .env && docker compose up -d --build`,
+        notes: '支持 linux/amd64 与 linux/arm64；默认监听 127.0.0.1:8798，对外网/局域网开放前请在 .env 设置 STUDIO_ACCESS_TOKEN 与 ALLOWED_HOSTS。也可用 npm run install:web && npm run build:web && node desktop/server.mjs 裸机启动。',
       },
     ],
   }
 }
 
 const sessionToken = process.env.SESSION_TOKEN || randomBytes(32).toString('hex')
-const trustedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').filter(Boolean))
-function validToken(token) {
-  const a = Buffer.from(String(token || '')), b = Buffer.from(sessionToken)
-  return a.length === b.length && timingSafeEqual(a, b)
+const trustedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map((item) => item.trim()).filter(Boolean))
+const configuredAllowedHosts = new Set((process.env.ALLOWED_HOSTS || '').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean))
+
+function constantTimeEquals(input, expected) {
+  const a = Buffer.from(String(input || ''))
+  const b = Buffer.from(String(expected || ''))
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b)
 }
+
+function validToken(token) {
+  return constantTimeEquals(token, sessionToken)
+}
+
+function validAccessToken(token) {
+  if (!studioAccessToken) return true
+  return constantTimeEquals(token, studioAccessToken)
+}
+
+function isLoopbackHostHeader(rawHost, actualPort) {
+  const normalized = String(rawHost || '').trim().toLowerCase()
+  const loopbackHosts = new Set([
+    `127.0.0.1:${actualPort}`,
+    `localhost:${actualPort}`,
+    `[::1]:${actualPort}`,
+  ])
+  if (actualPort === 80 || actualPort === 443) {
+    loopbackHosts.add('127.0.0.1')
+    loopbackHosts.add('localhost')
+    loopbackHosts.add('[::1]')
+  }
+  return loopbackHosts.has(normalized)
+}
+
+function isAllowedHostHeader(rawHost, actualPort) {
+  const normalized = String(rawHost || '').trim().toLowerCase()
+  if (!normalized || /[/?#@\\\s]/.test(normalized)) return false
+  if (isLoopbackHostHeader(normalized, actualPort)) return true
+  if (host && host !== '0.0.0.0' && host !== '::' && normalized === `${host.toLowerCase()}:${actualPort}`) {
+    return true
+  }
+  if (configuredAllowedHosts.has('*') || configuredAllowedHosts.has(normalized)) return true
+  const bareHost = normalized.startsWith('[')
+    ? normalized.slice(0, normalized.indexOf(']') + 1)
+    : normalized.split(':')[0]
+  return Boolean(bareHost && configuredAllowedHosts.has(bareHost))
+}
+
+function hasPublicProxyHeaders(headers) {
+  return Boolean(
+    headers['cf-connecting-ip'] ||
+    headers['x-forwarded-for'] ||
+    headers['x-real-ip'] ||
+    headers['forwarded'],
+  )
+}
+
+function formatConfigPayload(runtimeConfig, extra = {}) {
+  return {
+    ...extra,
+    provider: runtimeConfig.provider,
+    model: runtimeConfig.model,
+    capabilityModel: runtimeConfig.capabilityModel,
+    baseUrl: runtimeConfig.baseUrl,
+    apiVersion: runtimeConfig.apiVersion || 'v1',
+    hasApiKey: runtimeConfig.hasApiKey,
+    maskedApiKey: runtimeConfig.maskedApiKey,
+    source: runtimeConfig.source,
+    canEdit: runtimeConfig.canEdit,
+    allowSessionByok: runtimeConfig.allowSessionByok,
+    activeProfileId: runtimeConfig.activeProfileId,
+    activeProfileName: runtimeConfig.activeProfileName,
+    profiles: runtimeConfig.profiles,
+    requiresSetup: runtimeConfig.requiresSetup,
+  }
+}
+
+function assertServerConfigEditable() {
+  if (lockServerConfig) {
+    throw Object.assign(
+      new Error('服务端已锁定全局连接配置，请切换为「仅当前浏览器会话生效」使用自定义密钥。'),
+      { status: 403 },
+    )
+  }
+}
+
 async function handleRequest(request, response) {
   try {
-    const ownOrigin = `http://${host}:${server.address().port}`
-    if (request.headers.host !== new URL(ownOrigin).host) {
+    const actualPort = server.address().port
+    const requestHost = String(request.headers.host || '').trim()
+    if (!isAllowedHostHeader(requestHost, actualPort)) {
       sendJson(response, 403, { error: '不允许的 Host' }); return
     }
+    if (request.method === 'GET' && request.url === '/api/health') {
+      if (isLoopbackHostHeader(requestHost, actualPort) && hasPublicProxyHeaders(request.headers)) {
+        sendJson(response, 403, { error: '不允许通过代理头伪造本地健康探针' }); return
+      }
+      sendJson(response, 200, { ok: true }); return
+    }
     const origin = request.headers.origin
-    if ((origin && origin !== ownOrigin && !trustedOrigins.has(origin)) || request.headers['sec-fetch-site'] === 'cross-site') {
+    const sameHostHttp = `http://${requestHost}`
+    const sameHostHttps = `https://${requestHost}`
+    const isSameHostOrigin = origin === sameHostHttp || origin === sameHostHttps
+    if ((origin && !isSameHostOrigin && !trustedOrigins.has(origin)) || request.headers['sec-fetch-site'] === 'cross-site') {
       sendJson(response, 403, { error: '不允许跨站访问本地服务' }); return
     }
     if (origin && trustedOrigins.has(origin)) response.allowedOrigin = origin
     if (request.method === 'OPTIONS') { sendJson(response, 204, {}); return }
-    if (request.method === 'GET' && request.url === '/api/health') { sendJson(response, 200, { ok: true }); return }
     if (request.method === 'GET' && request.url === '/api/session') {
-      sendJson(response, 200, { token: sessionToken }); return
+      if (!validAccessToken(request.headers['x-studio-access-token'])) {
+        sendJson(response, 401, {
+          error: '请输入访问口令以解锁 Image Studio Web 工作台',
+          requiresAccessToken: true,
+        })
+        return
+      }
+      sendJson(response, 200, { token: sessionToken, accessProtected: Boolean(studioAccessToken) }); return
     }
     let downloadBody
     if (request.url === '/api/download-file' && request.method === 'POST') {
@@ -940,25 +1140,12 @@ async function handleRequest(request, response) {
     }
     if (request.method === 'GET' && request.url === '/api/config') {
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, {
-        provider: runtimeConfig.provider,
-        model: runtimeConfig.model,
-        capabilityModel: runtimeConfig.capabilityModel,
-        baseUrl: runtimeConfig.baseUrl,
-        apiVersion: runtimeConfig.apiVersion || 'v1',
-        hasApiKey: runtimeConfig.hasApiKey,
-        maskedApiKey: runtimeConfig.maskedApiKey,
-        source: runtimeConfig.source,
-        canEdit: runtimeConfig.canEdit,
-        activeProfileId: runtimeConfig.activeProfileId,
-        activeProfileName: runtimeConfig.activeProfileName,
-        profiles: runtimeConfig.profiles,
-        requiresSetup: runtimeConfig.requiresSetup,
-      })
+      sendJson(response, 200, formatConfigPayload(runtimeConfig))
       return
     }
 
     if (request.method === 'POST' && request.url === '/api/config') {
+      assertServerConfigEditable()
       const body = await parseJsonBody(request)
       const stored = (await readStoredConfig()) || normalizeStoredConfigShape({})
       const incoming = normalizeEditableConfig(body)
@@ -978,19 +1165,12 @@ async function handleRequest(request, response) {
         updatedAt: new Date().toISOString(),
       })
 
-      if (!nextProfile.baseUrl) {
-        throw new Error('请输入 Azure OpenAI endpoint')
-      }
-      const endpoint = new URL(nextProfile.baseUrl)
-      if (endpoint.protocol !== 'https:' && !(process.env.ALLOW_HTTP_LOOPBACK === '1' && endpoint.hostname === '127.0.0.1')) {
-        throw new Error('Endpoint 必须使用 HTTPS。')
-      }
-      if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Endpoint 不允许嵌入凭据、查询参数或片段。')
+      assertSafeEndpointUrl(nextProfile.baseUrl)
       if (!nextProfile.apiKey) {
-        throw new Error('请输入 Azure OpenAI API Key')
+        throw Object.assign(new Error('请输入 Azure OpenAI API Key'), { status: 400 })
       }
       if (!nextProfile.model) {
-        throw new Error('请输入模型名称')
+        throw Object.assign(new Error('请输入模型名称'), { status: 400 })
       }
 
       const profiles = shouldCreateNew
@@ -1005,32 +1185,18 @@ async function handleRequest(request, response) {
         profiles,
       })
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, {
-        ok: true,
-        provider: runtimeConfig.provider,
-        model: runtimeConfig.model,
-        capabilityModel: runtimeConfig.capabilityModel,
-        baseUrl: runtimeConfig.baseUrl,
-        apiVersion: runtimeConfig.apiVersion || 'v1',
-        hasApiKey: runtimeConfig.hasApiKey,
-        maskedApiKey: runtimeConfig.maskedApiKey,
-        source: runtimeConfig.source,
-        canEdit: runtimeConfig.canEdit,
-        activeProfileId: runtimeConfig.activeProfileId,
-        activeProfileName: runtimeConfig.activeProfileName,
-        profiles: runtimeConfig.profiles,
-        requiresSetup: runtimeConfig.requiresSetup,
-      })
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }))
       return
     }
 
     if (request.method === 'POST' && request.url === '/api/config/select') {
+      assertServerConfigEditable()
       const body = await parseJsonBody(request)
       const stored = (await readStoredConfig()) || normalizeStoredConfigShape({})
       const profileId = String(body.profileId || '').trim()
       const exists = stored.profiles.find((profile) => profile.id === profileId)
       if (!exists) {
-        throw new Error('未找到对应的连接环境')
+        throw Object.assign(new Error('未找到对应的连接环境'), { status: 404 })
       }
 
       await saveStoredConfig({
@@ -1039,33 +1205,19 @@ async function handleRequest(request, response) {
         profiles: stored.profiles,
       })
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, {
-        ok: true,
-        provider: runtimeConfig.provider,
-        model: runtimeConfig.model,
-        capabilityModel: runtimeConfig.capabilityModel,
-        baseUrl: runtimeConfig.baseUrl,
-        apiVersion: runtimeConfig.apiVersion || 'v1',
-        hasApiKey: runtimeConfig.hasApiKey,
-        maskedApiKey: runtimeConfig.maskedApiKey,
-        source: runtimeConfig.source,
-        canEdit: runtimeConfig.canEdit,
-        activeProfileId: runtimeConfig.activeProfileId,
-        activeProfileName: runtimeConfig.activeProfileName,
-        profiles: runtimeConfig.profiles,
-        requiresSetup: runtimeConfig.requiresSetup,
-      })
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }))
       return
     }
 
     if (request.method === 'POST' && request.url === '/api/config/delete') {
+      assertServerConfigEditable()
       const body = await parseJsonBody(request)
       const stored = (await readStoredConfig()) || normalizeStoredConfigShape({})
       const profileId = String(body.profileId || '').trim()
       const profiles = stored.profiles.filter((profile) => profile.id !== profileId)
 
       if (profiles.length === stored.profiles.length) {
-        throw new Error('未找到需要删除的连接环境')
+        throw Object.assign(new Error('未找到需要删除的连接环境'), { status: 404 })
       }
 
       await saveStoredConfig({
@@ -1074,22 +1226,7 @@ async function handleRequest(request, response) {
         profiles,
       })
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, {
-        ok: true,
-        provider: runtimeConfig.provider,
-        model: runtimeConfig.model,
-        capabilityModel: runtimeConfig.capabilityModel,
-        baseUrl: runtimeConfig.baseUrl,
-        apiVersion: runtimeConfig.apiVersion || 'v1',
-        hasApiKey: runtimeConfig.hasApiKey,
-        maskedApiKey: runtimeConfig.maskedApiKey,
-        source: runtimeConfig.source,
-        canEdit: runtimeConfig.canEdit,
-        activeProfileId: runtimeConfig.activeProfileId,
-        activeProfileName: runtimeConfig.activeProfileName,
-        profiles: runtimeConfig.profiles,
-        requiresSetup: runtimeConfig.requiresSetup,
-      })
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }))
       return
     }
 
@@ -1105,33 +1242,25 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'POST' && request.url === '/api/config/import') {
+      assertServerConfigEditable()
       const body = await parseJsonBody(request)
+      const incoming = normalizeStoredConfigShape(body || {})
+      for (const imported of incoming.profiles) {
+        if (imported.baseUrl) {
+          assertSafeEndpointUrl(imported.baseUrl)
+        }
+      }
       const stored = await readStoredConfig()
       const merged = mergeImportedProfiles(stored, body)
       await saveStoredConfig(merged)
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, {
-        ok: true,
-        provider: runtimeConfig.provider,
-        model: runtimeConfig.model,
-        capabilityModel: runtimeConfig.capabilityModel,
-        baseUrl: runtimeConfig.baseUrl,
-        apiVersion: runtimeConfig.apiVersion || 'v1',
-        hasApiKey: runtimeConfig.hasApiKey,
-        maskedApiKey: runtimeConfig.maskedApiKey,
-        source: runtimeConfig.source,
-        canEdit: runtimeConfig.canEdit,
-        activeProfileId: runtimeConfig.activeProfileId,
-        activeProfileName: runtimeConfig.activeProfileName,
-        profiles: runtimeConfig.profiles,
-        requiresSetup: runtimeConfig.requiresSetup,
-      })
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }))
       return
     }
 
     if (request.method === 'POST' && request.url === '/api/images/generate') {
       const body = await parseJsonBody(request)
-      const runtimeConfig = await getRuntimeConfig()
+      const runtimeConfig = resolveSessionRuntimeOverride(await getRuntimeConfig(), body.sessionConnection)
       const validationError = validateImageOptions(runtimeConfig.capabilityModel, body)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
       const resultCount = normalizeImageCount(body.n)
@@ -1153,7 +1282,7 @@ async function handleRequest(request, response) {
 
     if (request.method === 'POST' && request.url === '/api/images/edit') {
       const body = await parseJsonBody(request)
-      const runtimeConfig = await getRuntimeConfig()
+      const runtimeConfig = resolveSessionRuntimeOverride(await getRuntimeConfig(), body.sessionConnection)
       const validationError = validateImageOptions(runtimeConfig.capabilityModel, body)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
       const resultCount = normalizeImageCount(body.n)
@@ -1226,5 +1355,9 @@ const server = createServer((request, response) => {
 if (process.send) process.on('disconnect', () => process.exit(0))
 
 server.listen(port, host, () => {
-  console.log(`Image Studio desktop server ready on http://${host}:${server.address().port}`)
+  const actualPort = server.address().port
+  console.log(`Image Studio desktop server ready on http://${host}:${actualPort}`)
+  if ((host === '0.0.0.0' || host === '::') && !studioAccessToken) {
+    console.warn('[security] Server is listening on all interfaces without STUDIO_ACCESS_TOKEN. Keep Docker port bound to 127.0.0.1 or set STUDIO_ACCESS_TOKEN before exposing on a network.')
+  }
 })

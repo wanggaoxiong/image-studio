@@ -76,7 +76,7 @@ export default function BuildVersionDialog({ onClose }) {
         <header>
           <div>
             <h2>{info?.productName || 'Image Studio'} · 版本与构建</h2>
-            <p>查看当前运行版本元数据、GitHub Releases 安装包与最小源码包下载入口，以及跨平台一键编译/部署命令。</p>
+            <p>查看当前运行版本信息、下载发布产物与跨平台一键编译或部署命令。</p>
           </div>
           <button type="button" onClick={onClose}>关闭</button>
         </header>
@@ -115,9 +115,9 @@ export default function BuildVersionDialog({ onClose }) {
 
             <section className="build-release-bar" aria-label="源码包与安装包发布入口">
               <div>
-                <strong>GitHub Releases（四平台安装包 + 最小源码包）</strong>
+                <strong>GitHub Releases（四平台安装包 + 源码包）</strong>
                 <small>
-                  最小源码包：{info.releases?.sourceBundleFilename || 'Image-Studio-source.zip'} · 同页提供 {info.releases?.checksumsFilename || 'SHA256SUMS.txt'} 校验文件；解压后可运行 <code>node scripts/verify-source.mjs</code> 校验完整性。
+                  源码包：{info.releases?.sourceBundleFilename || 'Image-Studio-source.zip'} · 含 {info.releases?.checksumsFilename || 'SHA256SUMS.txt'}；解压后可运行 <code>node scripts/verify-source.mjs</code> 校验完整性。
                 </small>
               </div>
               <div className="workflow-toolbar">
@@ -127,12 +127,6 @@ export default function BuildVersionDialog({ onClose }) {
                   onClick={() => openExternalUrl(info.releases?.latestReleaseUrl)}
                 >
                   打开最新 Release / 下载源码包
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openExternalUrl(info.releases?.releasesUrl)}
-                >
-                  历史版本列表
                 </button>
                 <button
                   type="button"

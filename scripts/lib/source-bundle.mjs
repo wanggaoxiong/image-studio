@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {createHash} from 'node:crypto'
-const files = ['package.json','package-lock.json','.gitignore','README.md','START_HERE.md',
+const files = ['package.json','package-lock.json','.gitignore','.dockerignore','.env.docker.example','Dockerfile','docker-compose.yml','README.md','START_HERE.md',
   'web/package.json','web/package-lock.json','web/index.html','web/vite.config.js','web/server.js','web/.env.example',
   'build/icon.ico','build/icon.icns','build/icon.svg',
   'docs/ARCHITECTURE_ROADMAP.md','docs/BUILDING.md','docs/WORKFLOW_GUIDE.md','docs/PROJECT_TEMPLATE_GUIDE.md']

@@ -21,7 +21,7 @@ import ImageDimensions from './components/workflow/ImageDimensions.jsx'
 import {exportSettings} from '../shared/export-settings.mjs'
 import { connectionMatches } from '../shared/project-schema.mjs'
 import OutputSettings from './components/OutputSettings.jsx'
-import { apiFetch, getSessionToken } from './api.js'
+import { apiFetch, getSessionToken, setSessionByokConnection, clearSessionByokConnection, getSessionByokSummary } from './api.js'
 import { BASE_SIZES, MODEL_IDS, canonicalModel, getModelCapabilities, fitDimensions, validateSize, outputCompatibilityErrors } from '../shared/model-capabilities.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
 
@@ -2121,7 +2121,14 @@ function connectionFromService(meta) {
 function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCommand, projectName = '未命名项目', onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
-  const [serviceMeta, setServiceMeta] = useState(null)
+  const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
+  const [serverServiceMeta, setServiceMeta] = useState(null)
+  const [sessionByokMeta, setSessionByokMeta] = useState(() => getSessionByokSummary())
+  const [sessionByokMode, setSessionByokMode] = useState(false)
+  const serviceMeta = useMemo(
+    () => (sessionByokMeta && serverServiceMeta ? { ...serverServiceMeta, ...sessionByokMeta } : serverServiceMeta || sessionByokMeta),
+    [serverServiceMeta, sessionByokMeta],
+  )
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [configDraft, setConfigDraft] = useState(createConfigDraft(null))
   const [settingsProfileId, setSettingsProfileId] = useState('')
@@ -2263,8 +2270,14 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
       }
     }
     loadMeta()
+    const onUnlocked = () => {
+      setRequestError('')
+      loadMeta()
+    }
+    window.addEventListener('studio:access-unlocked', onUnlocked)
     return () => {
       ignore = true
+      window.removeEventListener('studio:access-unlocked', onUnlocked)
     }
   }, [])
 
@@ -2809,15 +2822,47 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   }
 
   const openSettings = () => {
-    setSettingsProfileId(serviceMeta?.activeProfileId || '')
-    setConfigDraft(createConfigDraft(serviceMeta, serviceMeta?.activeProfileId))
+    const useByok = Boolean(sessionByokMeta) || serverServiceMeta?.canEdit === false
+    setSessionByokMode(useByok)
+    const sourceMeta = useByok && sessionByokMeta ? sessionByokMeta : serverServiceMeta || serviceMeta
+    setSettingsProfileId(sourceMeta?.activeProfileId || '')
+    setConfigDraft(
+      useByok && sessionByokMeta
+        ? {
+            profileId: 'session-byok',
+            profileName: sessionByokMeta.activeProfileName || '当前会话密钥',
+            baseUrl: sessionByokMeta.baseUrl || '',
+            apiKey: '',
+            model: sessionByokMeta.model || 'gpt-image-2.5-flare',
+            capabilityModel: sessionByokMeta.capabilityModel || canonicalModel(sessionByokMeta.model),
+            apiVersion: sessionByokMeta.apiVersion === 'v1' ? '' : sessionByokMeta.apiVersion || '',
+          }
+        : createConfigDraft(serverServiceMeta || serviceMeta, serverServiceMeta?.activeProfileId),
+    )
     setConfigNotice('')
     setSettingsOpen(true)
   }
 
+  const handleClearSessionByok = () => {
+    clearSessionByokConnection()
+    setSessionByokMeta(null)
+    if (serverServiceMeta?.canEdit !== false) {
+      setSessionByokMode(false)
+    }
+    if (serverServiceMeta) {
+      setSettingsProfileId(serverServiceMeta.activeProfileId || '')
+      setConfigDraft(createConfigDraft(serverServiceMeta, serverServiceMeta.activeProfileId))
+    }
+    setConfigNotice('已清除当前浏览器会话临时密钥，已恢复服务端默认连接。')
+    setGlobalStatus('已恢复默认连接')
+  }
+
   const handleProfilePick = (profileId) => {
+    if (serverServiceMeta?.canEdit !== false) {
+      setSessionByokMode(false)
+    }
     setSettingsProfileId(profileId)
-    setConfigDraft(createConfigDraft(serviceMeta, profileId))
+    setConfigDraft(createConfigDraft(serverServiceMeta || serviceMeta, profileId))
     setConfigNotice('')
   }
 
@@ -2840,6 +2885,15 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
     setConfigNotice('')
     setRequestError('')
     try {
+      if (sessionByokMode || serverServiceMeta?.canEdit === false) {
+        const summary = setSessionByokConnection(configDraft)
+        setSessionByokMeta(summary)
+        setSavedConnection(connectionFromService(summary))
+        setConfigNotice('当前浏览器会话密钥已启用（仅内存生效，关闭页面即销毁，不写入服务器磁盘）。')
+        setSettingsOpen(false)
+        setGlobalStatus('当前会话密钥已启用')
+        return
+      }
       const response = await apiFetch('/api/config', {
         method: 'POST',
         headers: {
@@ -2854,6 +2908,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
       if (!response.ok) {
         throw new Error(payload.error || '连接设置保存失败')
       }
+      clearSessionByokConnection()
+      setSessionByokMeta(null)
       setServiceMeta(payload)
       setSavedConnection(connectionFromService(payload))
       setSettingsProfileId(payload.activeProfileId || '')
@@ -2869,7 +2925,7 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
   }
 
   const handleProfileActivate = async () => {
-    if (!settingsProfileId || settingsProfileId === serviceMeta?.activeProfileId) {
+    if (!settingsProfileId || (settingsProfileId === serverServiceMeta?.activeProfileId && !sessionByokMeta)) {
       return
     }
     setConfigBusy(true)
@@ -2889,6 +2945,9 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
       if (!response.ok) {
         throw new Error(payload.error || '环境切换失败')
       }
+      clearSessionByokConnection()
+      setSessionByokMeta(null)
+      setSessionByokMode(false)
       setServiceMeta(payload)
       setSavedConnection(connectionFromService(payload))
       setSettingsProfileId(payload.activeProfileId || '')
@@ -4811,9 +4870,8 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
           <section aria-label="连接设置" className="settings-dialog panel">
             <div className="settings-hero">
               <div className="settings-hero-copy">
-                <span className="panel-tag">连接设置</span>
-                <h2>配置可分发版本的 Azure 连接</h2>
-                <p>在当前设备上保存 Azure endpoint、模型和 API Key，并支持导入导出模板给团队协作使用。</p>
+                <h2>配置 Azure / 模型连接</h2>
+                <p>在当前设备保存连接，或切换为仅当前会话生效的内存模式，支持无密钥模板导入导出。</p>
               </div>
               <button
                 aria-label="关闭连接设置"
@@ -4866,6 +4924,36 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
               </aside>
 
               <div className="settings-form settings-form-card">
+                {(isWebBrowserMode || serverServiceMeta?.canEdit === false || sessionByokMeta) && serverServiceMeta?.allowSessionByok !== false ? (
+                  <div className="session-byok-bar" role="group" aria-label="密钥保存方式">
+                    {serverServiceMeta?.canEdit === false ? (
+                      <small className="workflow-muted">服务端全局配置已锁定 · 当前为仅本会话内存生效模式</small>
+                    ) : (
+                      <div className="shape-toggle">
+                        <button
+                          type="button"
+                          className={!sessionByokMode ? 'shape-chip active' : 'shape-chip'}
+                          onClick={() => setSessionByokMode(false)}
+                        >
+                          保存在当前服务端
+                        </button>
+                        <button
+                          type="button"
+                          className={sessionByokMode ? 'shape-chip active' : 'shape-chip'}
+                          onClick={() => setSessionByokMode(true)}
+                        >
+                          仅当前会话生效（不落盘）
+                        </button>
+                      </div>
+                    )}
+                    {sessionByokMeta ? (
+                      <button type="button" className="toolbar-link" onClick={handleClearSessionByok}>
+                        恢复默认环境
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 <div className="settings-grid">
                   <label className="field compact-field">
                     <span>环境名称</span>
@@ -4949,24 +5037,28 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
                   <label className="field compact-field">
                     <span>
                       API Key
-                      {selectedSettingsProfile?.maskedApiKey
-                        ? ` · 当前 ${selectedSettingsProfile.maskedApiKey}`
+                      {(sessionByokMode ? sessionByokMeta?.maskedApiKey : selectedSettingsProfile?.maskedApiKey)
+                        ? ` · 当前 ${sessionByokMode ? sessionByokMeta?.maskedApiKey : selectedSettingsProfile?.maskedApiKey}`
                         : ''}
                     </span>
                     <input
                       autoCapitalize="off"
-                      autoComplete="new-password"
+                      autoComplete="off"
                       autoCorrect="off"
-                      className="text-input"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      className="text-input masked-secret-input"
                       name="image-tools-api-key"
                       onChange={(event) => handleConfigFieldChange('apiKey', event.target.value)}
                       placeholder={
-                        selectedSettingsProfile?.maskedApiKey
-                          ? `留空则沿用当前环境已有 Key（${selectedSettingsProfile.maskedApiKey}）`
-                          : '请输入当前环境的 API Key'
+                        sessionByokMode
+                          ? '请输入仅当前浏览器会话使用的 API Key'
+                          : selectedSettingsProfile?.maskedApiKey
+                            ? `留空则沿用当前环境已有 Key（${selectedSettingsProfile.maskedApiKey}）`
+                            : '请输入当前环境的 API Key'
                       }
                       spellCheck={false}
-                      type="password"
+                      type="text"
                       value={configDraft.apiKey}
                     />
                   </label>
@@ -4975,7 +5067,11 @@ function App({ headerTarget, initialWorkspace = {}, templates = [], onTemplateCo
             </div>
 
             <div className="settings-note">
-              <span>配置仅保存在当前设备本机，不会写入安装包。首次启动若未配置 Key，会自动弹出此面板引导填写。</span>
+              <span>
+                {sessionByokMode || serverServiceMeta?.canEdit === false
+                  ? '当前为浏览器会话级自定义密钥（BYOK）：API Key 仅保存在本标签页内存，不写入服务器磁盘或项目文件，关闭页面即销毁。'
+                  : '配置仅保存在当前设备/服务端本机，不会写入安装包或导出模板。首次启动若未配置 Key，会自动弹出此面板引导填写。'}
+              </span>
             </div>
 
             <div className="settings-template-bar">

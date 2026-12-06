@@ -45,6 +45,24 @@ Windows 数据在 Electron 的用户 AppData 目录下对应的独立子目录�
 - **最小源码包**：运行 `npm run bundle:source`（`scripts/create-source-bundle.mjs`）生成最小可编译源码 ZIP 与 `.sha256` 校验文件，排除 `node_modules`、`release`、`output`、`.local`、`.git` 与 `docs/technical-assets`。
 - **四平台自动发布**：推送 `v*.*.*` Tag 或手动触发 `.github/workflows/release.yml` 即可自动校验单测、构建 macOS ARM64 / macOS x64 / Windows x64 / Windows ARM64 安装包与最小源码包、生成 `SHA256SUMS.txt` 并发布至 GitHub Release。
 
+## Ubuntu 服务器容器化 Web 部署与测试
+
+内置多架构（`linux/amd64` / `linux/arm64`）零运行时 npm 依赖的精简 `Dockerfile` 与加固 `docker-compose.yml`（非 root 运行、只读根文件系统、健康探针、严格 SSRF/IMDS 防护）：
+
+```sh
+git clone https://github.com/wanggaoxiong/image-studio.git
+cd image-studio
+cp .env.docker.example .env
+# 按需编辑 .env：
+# - 本机/SSH 隧道或 Nginx/Caddy 反代：保持 BIND_HOST=127.0.0.1
+# - 局域网/公网 IP 直测：设置 BIND_HOST=0.0.0.0、ALLOWED_HOSTS=<你的IP:8798或域名>、STUDIO_ACCESS_TOKEN=<强口令>
+# - 密钥支持双模式：可在 .env 填入 AZURE_OPENAI_*（并可设 LOCK_SERVER_CONFIG=1 锁死服务端配置），或在网页「连接设置」切换「仅当前会话生效（不落盘）」使用浏览器内存级 BYOK。
+docker compose up -d --build
+docker compose ps
+```
+
+> 同机混跑其他容器时，建议在 Ubuntu 宿主机阻断容器访问云主机元数据端点：`sudo iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP`。
+
 ## 输出参数
 
 - Flare / Sunburst：`auto`、`low`、`medium`、`high`、`xhigh`、`max`。
