@@ -692,19 +692,19 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     <section className={`workflow-dialog admin-console-dialog ${standalonePage ? 'ops-standalone-console' : 'td-fixed-console'}`}>
       <header className="td-modal-header">
         <div>
-          <h2>{standalonePage ? 'Image Studio · 创始人运营驾驶舱 (/ops)' : '平台总控与商业一本账'}</h2>
+          <h2>{standalonePage ? '运营驾驶舱' : '平台总控'}</h2>
           <p>
-            一人掌控商业收支总账、多源 <code>Foundry Guard</code> 抗 429 调度、服务器容量与全链路 Trace 合规审计。
-            {vInfo ? ` · 当前运行 v${vInfo.version}${vInfo.gitShortSha ? ` (${vInfo.gitShortSha})` : ''}` : ''}
+            {vInfo ? `v${vInfo.version}${vInfo.gitShortSha ? ` (${vInfo.gitShortSha})` : ''}` : 'Image Studio'}
+            {' · 商业账本 · 模型池 · SRE 审计'}
           </p>
         </div>
         <div className="workflow-toolbar">
           <button type="button" className="secondary-btn slim" disabled={busy} onClick={loadCockpitAndOverview}>
-            刷新大盘
+            刷新
           </button>
           {onClose && (
             <button type="button" className="td-close-btn" onClick={onClose}>
-              {standalonePage ? '← 返回创作工作台' : '关闭'}
+              {standalonePage ? '← 工作台' : '关闭'}
             </button>
           )}
         </div>
@@ -713,12 +713,12 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
       <div className="td-console-shell">
         <nav className="td-console-nav" role="tablist" aria-label="管理端分区">
           {[
-            ['cockpit', '商务 · 总账与客户', '充值 / 消耗 / 成本 / 续费雷达'],
-            ['upstreams', '模型池 · 429 防线', 'Foundry Guard / 多源接管'],
-            ['sre', 'SRE · 容量与审计', 'VM 承载 / Trace / 内容风控'],
-            ['team', '组织 · 成员与邀请', '首登短链 / 角色配额'],
-            ['releases', '发版 · 自愈与净库', `v${vInfo?.version || '1.5'} / 平滑升级回滚`],
-            ...(vInfo?.canViewSourceBuild === true ? [['source', '源码 · 多端编译包', '仅超管可见 / 各平台脚本']] : []),
+            ['cockpit', '商业总账', '客户 / 充值 / 毛利'],
+            ['upstreams', '模型池', 'Foundry Guard / 429'],
+            ['sre', 'SRE 审计', '容量 / Trace / 风控'],
+            ['team', '账号邀请', '首登短链 / 配额'],
+            ['releases', '版本发布', `v${vInfo?.version || '1.5'} / 平滑回滚`],
+            ...(vInfo?.canViewSourceBuild === true ? [['source', '源码编译', '源码包 / 多端脚本']] : []),
           ].map(([key, title, sub]) => (
             <button
               key={key}
@@ -741,50 +741,47 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
           {tab === 'cockpit' && (
             <div className="td-section-stack">
               <div className="td-card-head">
-                <div>
-                  <strong>平台商业一本账（100 算力点 = $1.00 USD）</strong>
-                  <p className="workflow-muted">清晰区分客户付费充值、获客赠送消耗、账面待履约余量、我方真实上游 API 成本与净毛利。</p>
-                </div>
+                <strong>商业总账（100 算力点 = $1.00）</strong>
                 <button type="button" className="secondary-btn slim" onClick={handleExportLedgerCsv}>
-                  导出 30 天财务对账单 (.csv)
+                  导出对账单 (.csv)
                 </button>
               </div>
 
               <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(168px, 1fr))' }}>
                 <div className="td-kpi-box">
-                  <span>累计付费充值 ({ledgerSummary.paidCustomers || 0}/{ledgerSummary.totalCustomers || 0} 户)</span>
+                  <span>累计充值 ({ledgerSummary.paidCustomers || 0}/{ledgerSummary.totalCustomers || 0} 户)</span>
                   <strong>{formatCreditsFromMicros(ledgerSummary.totalCashRechargedMicros)}</strong>
-                  <small className="workflow-muted">{formatUsdFromMicros(ledgerSummary.totalCashRechargedMicros)} 实收</small>
+                  <small className="workflow-muted">{formatUsdFromMicros(ledgerSummary.totalCashRechargedMicros)}</small>
                 </div>
                 <div className="td-kpi-box">
-                  <span>客户累计已消耗</span>
+                  <span>累计已消耗</span>
                   <strong>{formatCreditsFromMicros(ledgerSummary.totalConsumedMicros)}</strong>
                   <small className="workflow-muted">
-                    付费桶 {formatCreditsFromMicros(ledgerSummary.paidConsumedMicros, '点')} · 赠金 {formatCreditsFromMicros(ledgerSummary.promoConsumedMicros, '点')}
+                    付费 {formatCreditsFromMicros(ledgerSummary.paidConsumedMicros, '点')} · 赠金 {formatCreditsFromMicros(ledgerSummary.promoConsumedMicros, '点')}
                   </small>
                 </div>
                 <div className="td-kpi-box">
-                  <span>客户账户剩余总额</span>
+                  <span>账面剩余</span>
                   <strong>{formatCreditsFromMicros(ledgerSummary.remainingLiabilityMicros)}</strong>
                   <small className="workflow-muted">
-                    待履约付费桶 {formatCreditsFromMicros(ledgerSummary.paidRemainingLiabilityMicros, '点')}
+                    付费桶 {formatCreditsFromMicros(ledgerSummary.paidRemainingLiabilityMicros, '点')}
                   </small>
                 </div>
                 <div className="td-kpi-box">
-                  <span>我方真实上游成本</span>
+                  <span>上游成本</span>
                   <strong>{formatUsdFromMicros(ledgerSummary.totalUpstreamCostMicros)}</strong>
-                  <small className="workflow-muted">约 {formatCreditsFromMicros(ledgerSummary.totalUpstreamCostMicros)}</small>
+                  <small className="workflow-muted">{formatCreditsFromMicros(ledgerSummary.totalUpstreamCostMicros)}</small>
                 </div>
                 <div className="td-kpi-box">
-                  <span>已实现净毛利 ({ledgerSummary.grossMarginPct ?? 0}%)</span>
+                  <span>净毛利 ({ledgerSummary.grossMarginPct ?? 0}%)</span>
                   <strong>{formatUsdFromMicros(ledgerSummary.realizedGrossProfitMicros)}</strong>
-                  <small className="workflow-muted">付费消耗减全部上游成本</small>
+                  <small className="workflow-muted">付费消耗减上游成本</small>
                 </div>
               </div>
 
               {renewalRadar.length > 0 && (
                 <div className="td-card td-highlight-card">
-                  <strong>续费提醒雷达（{renewalRadar.length} 个活跃客户算力不足 15% 或即将到期）</strong>
+                  <strong>待续费提醒（{renewalRadar.length}）</strong>
                   <div className="td-list">
                     {renewalRadar.map((r) => (
                       <div key={r.id} className="td-list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -818,7 +815,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
               )}
 
               <div className="td-card">
-                <strong>客户空间一本账明细（按个人 / 企业查看套餐、消耗、成本与三桶余量）</strong>
+                <strong>客户空间明细</strong>
                 {customers.length === 0 ? (
                   <p className="workflow-muted">暂无客户空间，新用户通过邮箱/短信验证码登录时自动建户。</p>
                 ) : (
@@ -946,7 +943,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
               </div>
 
               <form className="td-card" onSubmit={handleIssueCodes}>
-                <strong>签发自助充值卡密 / 套餐激活码（客户输入即兑，页面零明文防截屏）</strong>
+                <strong>签发充值卡密 / 套餐激活码</strong>
                 <div className="td-form-grid-3">
                   <label className="td-field">
                     <span>解锁套餐档位</span>
@@ -1032,7 +1029,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
               )}
 
               <form className="td-card" onSubmit={handleSaveUpstreamGateway}>
-                <strong>挂载多源模型节点 / Foundry Guard 并发防线（按优先级数字从小到大调度）</strong>
+                <strong>挂载多源模型节点（按优先级调度）</strong>
                 <div className="td-form-grid-3">
                   <label className="td-field">
                     <span>节点名称</span>

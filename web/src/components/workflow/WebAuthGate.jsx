@@ -220,17 +220,15 @@ export default function WebAuthGate({
   if (firstLoginToken) {
     return (
       <div className="web-auth-gate">
-        <section className="workflow-dialog web-auth-card" aria-label="首次登录激活账号">
-          <header className="web-auth-header">
+        <section className="workflow-dialog web-auth-card" aria-label="激活账号">
+          <header className="web-auth-header centered">
             <img src={logoSrc} alt="" className="web-auth-logo" aria-hidden="true" />
-            <div>
-              <h2>{firstLoginInfo ? `欢迎加入，${firstLoginInfo.displayName || firstLoginInfo.username}` : '首次登录账号激活'}</h2>
-              <p>请设置您的个人登录口令以完成激活，此单次激活链接将在完成后立即失效。</p>
-            </div>
+            <h2>{firstLoginInfo ? `欢迎，${firstLoginInfo.displayName || firstLoginInfo.username}` : '激活账号'}</h2>
+            <p>设置个人登录口令（8 位以上）</p>
           </header>
           <form onSubmit={handleCompleteFirstLoginLink}>
             <label>
-              <span>设置个人口令（至少 8 位）{newPassword.length > 0 && newPassword.length < 8 ? ` · 还差 ${8 - newPassword.length} 位` : ''}</span>
+              <span>新口令{newPassword.length > 0 && newPassword.length < 8 ? ` · 差 ${8 - newPassword.length} 位` : ''}</span>
               <input
                 type="text"
                 autoFocus
@@ -240,12 +238,12 @@ export default function WebAuthGate({
                 className="masked-secret-input"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="请输入至少 8 位个人口令"
+                placeholder="至少 8 位字符"
                 disabled={!firstLoginInfo}
               />
             </label>
             <label>
-              再次确认口令
+              确认口令
               <input
                 type="text"
                 autoComplete="off"
@@ -254,13 +252,13 @@ export default function WebAuthGate({
                 className="masked-secret-input"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="再次输入相同的口令"
+                placeholder="再次输入口令"
                 disabled={!firstLoginInfo}
               />
             </label>
             {error && <p className="project-save-error" role="alert">{error}</p>}
-            <button type="submit" className="primary-btn" disabled={busy || !firstLoginInfo || newPassword.length < 8 || !confirmPassword}>
-              {busy ? '激活中…' : '完成激活并进入工作台'}
+            <button type="submit" className="primary-btn auth-submit-btn" disabled={busy || !firstLoginInfo || newPassword.length < 8 || !confirmPassword}>
+              {busy ? '激活中…' : '完成激活'}
             </button>
           </form>
         </section>
@@ -271,17 +269,15 @@ export default function WebAuthGate({
   if (forcePasswordChange) {
     return (
       <div className="web-auth-gate">
-        <section className="workflow-dialog web-auth-card" aria-label="首次登录强制更新口令">
-          <header className="web-auth-header">
+        <section className="workflow-dialog web-auth-card" aria-label="更新登录口令">
+          <header className="web-auth-header centered">
             <img src={logoSrc} alt="" className="web-auth-logo" aria-hidden="true" />
-            <div>
-              <h2>请设置您的个人专属口令</h2>
-              <p>您刚刚使用的是一次性临时口令。为保障不可抵赖与账号安全，设置新口令后将自动废止临时口令并进入工作台。</p>
-            </div>
+            <h2>更新个人口令</h2>
+            <p>首次登录请重设口令（8 位以上）</p>
           </header>
           <form onSubmit={handleForcePasswordRotation}>
             <label>
-              设置新口令（至少 8 位）
+              新口令
               <input
                 type="text"
                 autoFocus
@@ -291,11 +287,11 @@ export default function WebAuthGate({
                 className="masked-secret-input"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="请输入不少于 8 位的新口令"
+                placeholder="至少 8 位字符"
               />
             </label>
             <label>
-              再次确认新口令
+              确认口令
               <input
                 type="text"
                 autoComplete="off"
@@ -304,14 +300,14 @@ export default function WebAuthGate({
                 className="masked-secret-input"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="再次输入相同的新口令"
+                placeholder="再次输入口令"
               />
             </label>
             {error && <p className="project-save-error" role="alert">{error}</p>}
             <div className="workflow-toolbar" style={{ justifyContent: 'space-between' }}>
-              {onLogout && <button type="button" onClick={onLogout}>退出重登</button>}
+              {onLogout && <button type="button" onClick={onLogout}>退出</button>}
               <button type="submit" className="primary-btn" disabled={busy || newPassword.length < 8 || !confirmPassword}>
-                {busy ? '正在加密更新…' : '保存新口令并进入工作台'}
+                {busy ? '保存中…' : '保存并进入'}
               </button>
             </div>
           </form>
@@ -322,73 +318,56 @@ export default function WebAuthGate({
 
   return (
     <div className="web-auth-gate">
-      <section className="workflow-dialog web-auth-card" aria-label={initialized ? `登录 ${brandTitle}` : '初始化 Owner 管理员'}>
-        <header className="web-auth-header">
+      <section className="workflow-dialog web-auth-card" aria-label={initialized ? `登录 ${brandTitle}` : '创建管理员'}>
+        <header className="web-auth-header centered">
           <img src={logoSrc} alt="" className="web-auth-logo" aria-hidden="true" />
-          <div>
-            <h2>{initialized ? `登录 ${brandTitle}` : `初始化 ${brandTitle} 管理员`}</h2>
-            <p>
-              {initialized
-                ? (isSaas ? '支持邮箱/手机免密秒进、口令或企业 SSO；新账号自动开通个人空间与创世体验礼金。' : '支持成员验证码免密、账号口令或企业 SSO 登录，空间项目与配额独立隔离。')
-                : '首次启动服务，请创建唯一超级管理员（Owner）以统管模型池、租户与系统升级。'}
-            </p>
-          </div>
+          <h2>{initialized ? brandTitle : '创建超级管理员'}</h2>
+          {!initialized && <p>首次启动初始化</p>}
         </header>
 
         {inviteInfo && (
-          <div className="td-alert ok" style={{ marginBottom: 0 }}>
-            您正受邀加入空间 <strong>「{inviteInfo.workspaceName}」</strong>（预设角色：{inviteInfo.role}），完成下方验证即自动入驻。
+          <div className="td-alert ok" style={{ marginBottom: 0, textAlign: 'center' }}>
+            加入空间 <strong>{inviteInfo.workspaceName}</strong>（{inviteInfo.role}）
           </div>
         )}
 
         {initialized ? (
           <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="登录方式">
             <button type="button" role="tab" aria-selected={authTab === 'otp'} className={`mode-pill ${authTab === 'otp' ? 'active' : ''}`} onClick={() => { setAuthTab('otp'); setError('') }}>
-              验证码免密
+              验证码
             </button>
             <button type="button" role="tab" aria-selected={authTab === 'password'} className={`mode-pill ${authTab === 'password' ? 'active' : ''}`} onClick={() => { setAuthTab('password'); setError('') }}>
-              口令登录
+              口令
             </button>
             <button type="button" role="tab" aria-selected={authTab === 'sso'} className={`mode-pill ${authTab === 'sso' ? 'active' : ''}`} onClick={() => { setAuthTab('sso'); setError('') }}>
               企业 SSO
             </button>
           </div>
         ) : isSaas ? (
-          <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="管理员初始化方式">
+          <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="初始化方式">
             <button type="button" role="tab" aria-selected={authTab === 'password'} className={`mode-pill ${authTab === 'password' ? 'active' : ''}`} onClick={() => { setAuthTab('password'); setError('') }}>
-              账号口令初始化（推荐）
+              账号口令
             </button>
             <button type="button" role="tab" aria-selected={authTab === 'otp'} className={`mode-pill ${authTab === 'otp' ? 'active' : ''}`} onClick={() => { setAuthTab('otp'); setError('') }}>
-              邮箱/手机免密初始化
+              验证码免密
             </button>
           </div>
         ) : null}
 
-        {((!initialized && authTab === 'password') || (initialized && authTab === 'password')) && (
+        {authTab === 'password' && (
           <form onSubmit={handlePasswordSubmit}>
             <label>
-              {initialized ? '用户名 / 已绑邮箱或手机' : '管理员用户名（3~40位）'}
+              {initialized ? '账号' : '管理员账号'}
               <input
                 autoFocus
                 autoComplete="off"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder={initialized ? '例如：owner 或 jay@studio.com' : '例如：owner'}
+                placeholder={initialized ? '用户名 / 邮箱 / 手机号' : '如 admin'}
               />
             </label>
-            {!initialized && (
-              <label>
-                显示名称（可选）
-                <input
-                  autoComplete="off"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="例如：平台主理人"
-                />
-              </label>
-            )}
             <label>
-              <span>登录口令（至少 8 位）{password.length > 0 && password.length < 8 ? ` · 还差 ${8 - password.length} 位` : ''}</span>
+              <span>口令{password.length > 0 && password.length < 8 ? ` · 差 ${8 - password.length} 位` : ''}</span>
               <input
                 type="text"
                 autoComplete="off"
@@ -397,12 +376,12 @@ export default function WebAuthGate({
                 className="masked-secret-input"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="请输入至少 8 位口令"
+                placeholder="至少 8 位字符"
               />
             </label>
             {error && <p className="project-save-error" role="alert">{error}</p>}
-            <button type="submit" className="primary-btn" disabled={busy || !username.trim() || password.length < 8}>
-              {busy ? '验证中…' : (initialized ? '进入工作台' : '创建管理员并进入')}
+            <button type="submit" className="primary-btn auth-submit-btn" disabled={busy || !username.trim() || password.length < 8}>
+              {busy ? '处理中…' : (initialized ? '登录' : '完成创建')}
             </button>
           </form>
         )}
@@ -417,7 +396,7 @@ export default function WebAuthGate({
                   autoComplete="off"
                   value={contact}
                   onChange={(e) => setContact(e.target.value)}
-                  placeholder="jay@brand.com 或 13800138000"
+                  placeholder="name@example.com 或手机号"
                 />
                 <button
                   type="button"
@@ -425,35 +404,35 @@ export default function WebAuthGate({
                   disabled={busy || !contact.trim() || cooldownSec > 0}
                   onClick={handleRequestOtp}
                 >
-                  {cooldownSec > 0 ? `${cooldownSec}s 后重发` : '获取验证码'}
+                  {cooldownSec > 0 ? `${cooldownSec}s` : '获取验证码'}
                 </button>
               </div>
             </label>
 
             {otpSentInfo?.devSandboxCode && (
-              <div className="td-subtle-note" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <span>本地开发免网关沙箱已生成验证码</span>
-                <button type="button" className="secondary-btn" onClick={() => setOtpCode(otpSentInfo.devSandboxCode)}>
-                  一键填入沙箱验证码
+              <div className="td-subtle-note" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px' }}>
+                <span>本地测试验证码已就绪</span>
+                <button type="button" className="secondary-btn slim" onClick={() => setOtpCode(otpSentInfo.devSandboxCode)}>
+                  一键填入
                 </button>
               </div>
             )}
 
             <label>
-              6 位数字验证码
+              验证码
               <input
                 autoComplete="one-time-code"
                 inputMode="numeric"
                 maxLength={6}
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="输入 6 位验证码"
+                placeholder="6 位数字"
               />
             </label>
 
             {error && <p className="project-save-error" role="alert">{error}</p>}
-            <button type="submit" className="primary-btn" disabled={busy || !contact.trim() || otpCode.length !== 6}>
-              {busy ? '核验中…' : (!initialized ? '验证并创建超级管理员' : (isSaas ? '验证并进入（新号自动开通空间）' : '验证并登录'))}
+            <button type="submit" className="primary-btn auth-submit-btn" disabled={busy || !contact.trim() || otpCode.length !== 6}>
+              {busy ? '验证中…' : (!initialized ? '完成创建' : '进入工作台')}
             </button>
           </form>
         )}
@@ -461,19 +440,18 @@ export default function WebAuthGate({
         {initialized && authTab === 'sso' && (
           <form onSubmit={handleSsoSubmit}>
             <label>
-              企业工作邮箱或空间 SSO 标识
+              企业邮箱或空间标识
               <input
                 autoFocus
                 autoComplete="off"
                 value={ssoIdentifier}
                 onChange={(e) => setSsoIdentifier(e.target.value)}
-                placeholder="例如：jay@acme.com 或 acme-corp"
+                placeholder="name@company.com 或空间标识"
               />
             </label>
-            <small className="workflow-muted">支持已绑定 OIDC 协议的企业微信、飞书、Microsoft Entra ID 与 Okta 单点登录。</small>
             {error && <p className="project-save-error" role="alert">{error}</p>}
-            <button type="submit" className="primary-btn" disabled={busy || !ssoIdentifier.trim()}>
-              {busy ? '正在跳转企业认证…' : '前往企业身份中心认证 →'}
+            <button type="submit" className="primary-btn auth-submit-btn" disabled={busy || !ssoIdentifier.trim()}>
+              {busy ? '跳转中…' : '继续单点登录'}
             </button>
           </form>
         )}

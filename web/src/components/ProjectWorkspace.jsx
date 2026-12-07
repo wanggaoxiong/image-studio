@@ -890,7 +890,49 @@ export default function ProjectWorkspace() {
         ) : (
           <App headerTarget={headerTarget} brandLogo={brandLogo} templates={library?.templates || []} onTemplateCommand={updateTemplates} projectId={project.id} projectName={name} readOnly={isViewerOnly} onGenerationSettled={refreshTodaySummary} key={project.id} initialWorkspace={project.workspace} onWorkspaceChange={changed} onCheckpoint={checkpoint} onBusyChange={onBusy} />
         )}
-      </div> : <div className="project-home"><div className="project-home-brand"><img src={effectiveLogoUrl} alt="" className="project-home-logo" /><h1>{effectiveBrandName}</h1></div><p>{ready?'选择一个项目继续创作，或新建空白工作台。模板库在所有项目间自动共享。':'正在读取本机项目与模板…'}</p>{error && <p className="project-save-error">{error}</p>}{ready?<><div className="workflow-toolbar"><button className="primary-btn" onClick={()=>switchProject('')} disabled={switching || isViewerOnly}>新建项目开始</button><button onClick={openManager} disabled={switching}>查看所有项目 / 最近删除</button></div><div className="project-list">{projects.filter(item=>!item.deletedAt).map(item=><article key={item.id}><strong>{item.name}</strong><button disabled={switching} onClick={()=>switchProject(item.id)}>继续此项目</button></article>)}</div></>:error && <button onClick={()=>location.reload()}>重新读取</button>}</div>}
+      </div> : (
+        <div className="project-home">
+          <div className="project-home-brand">
+            <img src={effectiveLogoUrl} alt="" className="project-home-logo" />
+            <h1>{effectiveBrandName}</h1>
+          </div>
+          <p>{ready ? '新建项目开始创作' : '正在加载工作台…'}</p>
+          {error && <p className="project-save-error">{error}</p>}
+          {ready ? (
+            <>
+              <div className="workflow-toolbar project-home-actions">
+                <button className="primary-btn" onClick={() => switchProject('')} disabled={switching || isViewerOnly}>
+                  新建项目开始
+                </button>
+                <button className="secondary-btn" onClick={openManager} disabled={switching}>
+                  项目管理
+                </button>
+                {isPlatformSuperadmin && (
+                  <button
+                    className="secondary-btn"
+                    onClick={() => {
+                      setOpsStandalone(true)
+                      try { window.history.pushState(null, '', '/ops') } catch {}
+                    }}
+                  >
+                    运营驾驶舱 (/ops)
+                  </button>
+                )}
+              </div>
+              {projects.some((item) => !item.deletedAt) && (
+                <div className="project-list">
+                  {projects.filter((item) => !item.deletedAt).map((item) => (
+                    <article key={item.id}>
+                      <strong>{item.name}</strong>
+                      <button className="secondary-btn slim" disabled={switching} onClick={() => switchProject(item.id)}>打开</button>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : error && <button className="secondary-btn" onClick={() => location.reload()}>重新加载</button>}
+        </div>
+      )}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
       {logoModalOpen && <BrandLogoModal currentLogo={brandLogo} onApplyLogo={applyCustomLogo} onClose={()=>setLogoModalOpen(false)}/>}
