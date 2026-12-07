@@ -226,6 +226,11 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
     return { status: res.status, json, cookie: extractCookie(res) }
   }
 
+  // 0. Fresh SaaS boot BEFORE owner setup MUST report initialized: false so Founder sees the Owner Bootstrap screen!
+  const preInitStatus = (await callApi('/api/auth/status')).json
+  assert.equal(preInitStatus.initialized, false)
+  assert.equal(preInitStatus.hasPlatformOwner, false)
+
   // 1. Bootstrap Platform Founder (SuperAdmin)
   const bootRes = await callApi('/api/auth/bootstrap-owner', {
     method: 'POST',

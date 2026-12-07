@@ -16,8 +16,8 @@ export default function WebAuthGate({
   const brandTitle = brandLogo?.brandName || 'Image Studio'
   const logoSrc = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor)
 
-  // Auth tabs: 'otp' (Email / SMS 6-digit passwordless), 'password', 'sso'
-  const [authTab, setAuthTab] = useState(() => (isSaas ? 'otp' : 'password'))
+  // Auth tabs: when uninitialized, default to 'password' so Founder explicitly sets Owner credentials (or switches to OTP in SaaS mode)
+  const [authTab, setAuthTab] = useState(() => (!initialized ? 'password' : (isSaas ? 'otp' : 'password')))
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -41,6 +41,10 @@ export default function WebAuthGate({
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!initialized) setAuthTab('password')
+  }, [initialized])
 
   useEffect(() => {
     if (cooldownSec <= 0) return undefined
@@ -337,7 +341,7 @@ export default function WebAuthGate({
           </div>
         )}
 
-        {initialized && (
+        {initialized ? (
           <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="登录方式">
             <button type="button" role="tab" aria-selected={authTab === 'otp'} className={`mode-pill ${authTab === 'otp' ? 'active' : ''}`} onClick={() => { setAuthTab('otp'); setError('') }}>
               验证码免密
@@ -349,9 +353,18 @@ export default function WebAuthGate({
               企业 SSO
             </button>
           </div>
-        )}
+        ) : isSaas ? (
+          <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="管理员初始化方式">
+            <button type="button" role="tab" aria-selected={authTab === 'password'} className={`mode-pill ${authTab === 'password' ? 'active' : ''}`} onClick={() => { setAuthTab('password'); setError('') }}>
+              账号口令初始化（推荐）
+            </button>
+            <button type="button" role="tab" aria-selected={authTab === 'otp'} className={`mode-pill ${authTab === 'otp' ? 'active' : ''}`} onClick={() => { setAuthTab('otp'); setError('') }}>
+              邮箱/手机免密初始化
+            </button>
+          </div>
+        ) : null}
 
-        {(!initialized || authTab === 'password') && (
+        {((!initialized && authTab === 'password') || (initialized && authTab === 'password')) && (
           <form onSubmit={handlePasswordSubmit}>
             <label>
               {initialized ? '用户名 / 已绑邮箱或手机' : '管理员用户名（3~40位）'}
@@ -394,7 +407,7 @@ export default function WebAuthGate({
           </form>
         )}
 
-        {initialized && authTab === 'otp' && (
+        {(initialized || isSaas) && authTab === 'otp' && (
           <form onSubmit={handleVerifyOtp}>
             <label>
               邮箱或手机号
@@ -440,7 +453,7 @@ export default function WebAuthGate({
 
             {error && <p className="project-save-error" role="alert">{error}</p>}
             <button type="submit" className="primary-btn" disabled={busy || !contact.trim() || otpCode.length !== 6}>
-              {busy ? '核验中…' : (isSaas ? '验证并进入（新号自动开通空间）' : '验证并登录')}
+              {busy ? '核验中…' : (!initialized ? '验证并创建超级管理员' : (isSaas ? '验证并进入（新号自动开通空间）' : '验证并登录'))}
             </button>
           </form>
         )}
