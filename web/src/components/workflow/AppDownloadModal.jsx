@@ -4,6 +4,7 @@ import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { copyTextSafely } from '../../clipboard.mjs'
 import { encodePngBuffersToIco, getDefaultBrandLogoUrl } from '../../../shared/brand-logo.mjs'
+import { detectBrowserEnvironment, getBrowserInstallGuide } from '../../../shared/browser-install-guide.mjs'
 import { renderQrCodeSvg } from '../../../shared/qr-svg.mjs'
 
 const PWA_META_KEY = 'image-studio-pwa-install-meta'
@@ -23,15 +24,7 @@ export function writePwaInstallMeta(meta) {
   } catch {}
 }
 
-function detectClientPlatform() {
-  if (typeof navigator === 'undefined') return { os: 'desktop', label: '桌面设备' }
-  const ua = navigator.userAgent || ''
-  if (/iPhone|iPad|iPod/i.test(ua)) return { os: 'ios', label: 'iPhone / iPad (iOS)' }
-  if (/Android/i.test(ua)) return { os: 'android', label: 'Android 手机/平板' }
-  if (/Mac OS X|Macintosh/i.test(ua)) return { os: 'mac', label: 'macOS (Mac 电脑)' }
-  if (/Windows/i.test(ua)) return { os: 'win', label: 'Windows 电脑' }
-  return { os: 'linux', label: 'Linux / Ubuntu 桌面' }
-}
+export { detectBrowserEnvironment, getBrowserInstallGuide }
 
 async function logoUrlToPngBytes(srcUrl, size) {
   const img = new Image()
@@ -54,8 +47,16 @@ export default function AppDownloadModal({
   onOpenBrandStudio,
   onClose,
 }) {
-  const platform = useMemo(detectClientPlatform, [])
-  const [tab, setTab] = useState(() => (platform.os === 'ios' || platform.os === 'android' ? 'mobile' : 'webapp'))
+  const env = useMemo(
+    () => detectBrowserEnvironment(
+      typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+    ),
+    [],
+  )
+  // Always open on Current Browser tab first regardless of mobile or desktop!
+  const [tab, setTab] = useState('current')
+  const [selectedGuideKey, setSelectedGuideKey] = useState(() => env.guideKey)
   const [versionInfo, setVersionInfo] = useState(null)
   const [relatedInstalled, setRelatedInstalled] = useState(false)
   const [savedInstallMeta, setSavedInstallMeta] = useState(readPwaInstallMeta)
@@ -67,7 +68,7 @@ export default function AppDownloadModal({
 
   const brandName = brandLogo?.brandName?.trim() || 'Image Studio'
   const appIconUrl = brandLogo?.darkSvgDataUrl || brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', 'dark')
-  const isChromiumBrowser = typeof window !== 'undefined' && /Chrome|Chromium|Edg\//i.test(navigator.userAgent || '') && !/OPR\//i.test(navigator.userAgent || '')
+  const isChromiumDesktop = (env.browser === 'chrome' || env.browser === 'edge') && env.os !== 'ios' && env.os !== 'android'
   const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.desktopBridge)
 
   useEffect(() => {
@@ -97,12 +98,11 @@ export default function AppDownloadModal({
   const currentBrandHash = versionInfo?.brandHash || 'default'
   const currentVersion = versionInfo?.version || '1.5.0'
 
-  // Detect whether Web App is already installed on this machine (eliminates "vanished install button" confusion!)
   const likelyAlreadyInstalledOnBrowser =
     !isElectronDesktop &&
     !isStandalonePwa &&
     !pwaPrompt &&
-    (relatedInstalled || Boolean(savedInstallMeta) || (isChromiumBrowser && platform.os !== 'ios'))
+    (relatedInstalled || Boolean(savedInstallMeta))
 
   const hasConflictOrUpdate = Boolean(
     savedInstallMeta && (
@@ -111,6 +111,33 @@ export default function AppDownloadModal({
       savedInstallMeta.brandName !== brandName
     ),
   )
+
+  const guideSwitcherOptions = useMemo(() => {
+    const prefix = env.browser === 'wechat' ? [['wechat', '微信']] : []
+    if (env.os === 'ios') {
+      return [
+        ...prefix,
+        ['ios-safari', 'Safari'],
+        ['ios-edge', 'Edge'],
+        ['ios-chrome', 'Chrome'],
+      ]
+    }
+    if (env.os === 'android') {
+      return [
+        ...prefix,
+        ['android-chrome', 'Chrome'],
+        ['android-edge', 'Edge'],
+      ]
+    }
+    return [
+      ...prefix,
+      ...(env.os === 'mac' ? [['mac-safari', 'Safari']] : []),
+      ['desktop-edge', 'Edge'],
+      ['desktop-chrome', 'Chrome'],
+    ]
+  }, [env.browser, env.os])
+
+  const activeGuide = getBrowserInstallGuide(selectedGuideKey)
 
   async function handleInstallClick() {
     if (!pwaPrompt) return
@@ -123,7 +150,7 @@ export default function AppDownloadModal({
     if (accepted) {
       const nextMeta = readPwaInstallMeta()
       setSavedInstallMeta(nextMeta)
-      setNotice(`✓ 已将「${brandName}」安装到系统应用列表，桌面与启动台已同步当前自定义图标！`)
+      setNotice(`✓ 已将「${brandName}」安装到桌面，图标已同步！`)
     }
   }
 
@@ -159,7 +186,7 @@ export default function AppDownloadModal({
       zip.file('icon-512.png', png512)
       zip.file('apple-touch-icon.png', png180)
       zip.file('brand-logo.ico', icoBytes)
-      zip.file('README.txt', `${brandName} 全平台应用图标资产包\n- icon-192.png / icon-512.png: Web App / Android / Linux 图标\n- apple-touch-icon.png: iOS / iPadOS 主屏幕图标\n- brand-logo.ico: Windows 原生安装包多尺寸图标\n`)
+      zip.file('README.txt', `${brandName} 应用图标包\n`)
       const blob = await zip.generateAsync({ type: 'blob' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -167,7 +194,7 @@ export default function AppDownloadModal({
       a.download = `${brandName.replace(/\s+/g, '-')}-app-icons.zip`
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 500)
-      setNotice('✓ 已导出当前自定义品牌全端应用图标包 (.zip)')
+      setNotice('✓ 已导出应用图标包 (.zip)')
     } finally {
       setBusyZip(false)
     }
@@ -176,32 +203,32 @@ export default function AppDownloadModal({
   const qrSvg = useMemo(() => {
     const target = mobileUrlDraft.trim() || (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8798')
     try {
-      return renderQrCodeSvg(target, { pixelSize: 164 })
+      return renderQrCodeSvg(target, { pixelSize: 156 })
     } catch {
       return ''
     }
   }, [mobileUrlDraft])
 
   return (
-    <WorkflowModal label="下载与多端应用安装中心" onClose={onClose}>
+    <WorkflowModal label="应用安装与多端下载" onClose={onClose}>
       <section className="workflow-dialog app-hub-dialog">
         <header className="td-modal-header">
           <div>
-            <h2>应用下载与多端安装中心</h2>
-            <p>支持将当前 Web 工作台一键安装为桌面/手机独立应用（自动继承您设定的自定义品牌 Logo 与名称），或下载 Mac / Windows 原生安装包。</p>
+            <h2>安装到桌面 / 主屏幕</h2>
+            <p>已识别当前环境：{env.osLabel} · {env.browserLabel}</p>
           </div>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
-        <div className="mode-switch-bar app-hub-tabs" role="tablist" aria-label="终端安装类型">
+        <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="终端安装类型">
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'webapp'}
-            className={`mode-pill ${tab === 'webapp' ? 'active' : ''}`}
-            onClick={() => setTab('webapp')}
+            aria-selected={tab === 'current'}
+            className={`mode-pill ${tab === 'current' ? 'active' : ''}`}
+            onClick={() => setTab('current')}
           >
-            当前设备直装应用 (Web App)
+            当前浏览器
           </button>
           <button
             type="button"
@@ -210,35 +237,31 @@ export default function AppDownloadModal({
             className={`mode-pill ${tab === 'native' ? 'active' : ''}`}
             onClick={() => setTab('native')}
           >
-            Mac / Windows 原生客户端
+            电脑安装包
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'mobile'}
-            className={`mode-pill ${tab === 'mobile' ? 'active' : ''}`}
-            onClick={() => setTab('mobile')}
+            aria-selected={tab === 'qrcode'}
+            className={`mode-pill ${tab === 'qrcode' ? 'active' : ''}`}
+            onClick={() => setTab('qrcode')}
           >
-            手机与平板端 (iOS / Android)
+            跨设备扫码
           </button>
         </div>
 
         {notice && <div className="td-alert ok" role="status">{notice}</div>}
 
-        {tab === 'webapp' && (
+        {tab === 'current' && (
           <div className="app-hub-pane">
-            {/* Live Custom App Icon Preview Card */}
             <div className="app-icon-showcase">
               <img src={appIconUrl} alt={brandName} className="app-icon-dock-preview" />
               <div className="app-icon-meta">
                 <div className="app-icon-title-row">
                   <strong>{brandName}</strong>
                   <span className="td-role-tag">v{currentVersion}</span>
-                  <span className="workflow-muted">当前识别设备：{platform.label}</span>
                 </div>
-                <p>
-                  安装后将在 <strong>{platform.os === 'mac' ? 'macOS 启动台 (Launchpad) 与程序坞' : platform.os === 'win' ? 'Windows 开始菜单与桌面' : '系统桌面'}</strong> 生成无浏览器地址栏的独立应用窗口，图标与名称自动采用左侧您自定义的品牌样式。
-                </p>
+                <p>添加后生成无地址栏的全屏独立图标，作品与算力实时同步。</p>
               </div>
               {onOpenBrandStudio && (
                 <button
@@ -246,103 +269,92 @@ export default function AppDownloadModal({
                   className="secondary-btn slim"
                   onClick={() => { onClose?.(); onOpenBrandStudio() }}
                 >
-                  修改 App 图标/名称
+                  换图标
                 </button>
               )}
             </div>
 
-            {/* Smart Conflict / Already-Installed / Ready-to-Install State Machine */}
             {isElectronDesktop ? (
               <div className="td-card">
-                <strong>✓ 当前已运行于原生独立桌面客户端（Electron）</strong>
-                <p className="workflow-muted">您正在使用完整的本机独立客户端，无需重复安装网页版应用。如需更新客户端安装包，请切换至上方「Mac / Windows 原生客户端」标签。</p>
+                <strong>✓ 当前已在原生桌面客户端中运行</strong>
+                <p className="workflow-muted">如需下载新版安装包，请切换至「电脑安装包」标签。</p>
               </div>
             ) : isStandalonePwa ? (
               <div className="td-card">
                 <div className="td-card-head">
                   <div>
-                    <strong>✓ 当前已在独立桌面应用（Web App）窗口中运行</strong>
+                    <strong>✓ 当前已在独立桌面应用窗口中运行</strong>
                     <p>
                       {hasConflictOrUpdate
-                        ? `检测到品牌图标或版本已更新（当前 ${brandName} · v${currentVersion}）。若系统任务栏/启动台仍缓存旧图标，可按下方步骤刷新注册。`
-                        : '功能、项目数据与服务端实时同步，自动热更新无需重新下载安装包。'}
+                        ? `检测到品牌图标或版本已更新（v${currentVersion}），可重装刷新桌面图标缓存。`
+                        : '功能与云端实时同步，自动热更新无需重装。'}
                     </p>
                   </div>
-                  <button type="button" className="secondary-btn slim" onClick={() => setShowUpgradeGuide((v) => !v)}>
-                    {showUpgradeGuide ? '收起图标刷新说明' : '图标未更新？查看同步方法'}
-                  </button>
+                  {isChromiumDesktop && (
+                    <button type="button" className="secondary-btn slim" onClick={() => setShowUpgradeGuide((v) => !v)}>
+                      {showUpgradeGuide ? '收起' : '刷新图标'}
+                    </button>
+                  )}
                 </div>
               </div>
             ) : pwaPrompt ? (
               <div className="td-card td-highlight-card">
-                {savedInstallMeta ? (
-                  <>
-                    <div className="conflict-banner">
-                      <strong>检测到本机曾安装过应用记录（{savedInstallMeta.brandName || '旧版'} · v{savedInstallMeta.version || '旧版'}）</strong>
-                      <p>您可以选择使用最新品牌图标（<strong>{brandName}</strong>）重新安装覆盖，或取消以保留当前环境。</p>
-                    </div>
-                    <div className="workflow-toolbar">
-                      <button type="button" className="primary-btn" onClick={handleInstallClick}>
-                        升级 / 使用新图标重新安装
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="td-card-head">
-                    <div>
-                      <strong>准备就绪 · 支持一键直装到本机桌面</strong>
-                      <p>体积不足 1MB，秒装秒开，项目与浏览器本地存储同源互通。</p>
-                    </div>
-                    <button type="button" className="primary-btn" onClick={handleInstallClick}>
-                      立即安装「{brandName}」应用
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : likelyAlreadyInstalledOnBrowser ? (
-              <div className="td-card conflict-card">
                 <div className="td-card-head">
                   <div>
-                    <strong>检测到本机已安装桌面应用（冲突与升级检测）</strong>
-                    <p>
-                      浏览器检测到您的电脑（如 macOS 启动台或 Chrome 应用列表）<strong>已存在已安装的同源应用实例</strong>，因此默认隐藏了重复安装弹窗以防图标冲突。
-                    </p>
+                    <strong>{savedInstallMeta ? `检测到新图标/版本（v${currentVersion}）` : '当前浏览器支持一键直装'}</strong>
+                    <p>免下载大体积安装包，秒装秒开。</p>
                   </div>
-                  <div className="workflow-toolbar">
-                    <button type="button" className="primary-btn slim" onClick={() => setShowUpgradeGuide((v) => !v)}>
-                      {showUpgradeGuide ? '收起换标步骤' : '换标升级步骤'}
-                    </button>
-                  </div>
+                  <button type="button" className="primary-btn" onClick={handleInstallClick}>
+                    {savedInstallMeta ? '重新安装更新图标' : `一键安装「${brandName}」`}
+                  </button>
                 </div>
               </div>
             ) : (
               <div className="td-card">
-                <strong>当前浏览器手动添加到桌面方法</strong>
-                <p className="workflow-muted">
-                  {platform.os === 'mac'
-                    ? 'macOS Safari：点击浏览器顶栏「文件 → 添加到程序坞 (Add to Dock…)」，即可生成带当前自定义 Logo 的独立桌面应用。'
-                    : '点击浏览器右上角菜单「⋯ → 应用 / 保存并分享 → 安装此站点为应用」，即可生成独立桌面图标。'}
-                </p>
+                <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <strong>{activeGuide.title}</strong>
+                  <div className="workflow-toolbar">
+                    {guideSwitcherOptions.map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={selectedGuideKey === key ? 'secondary-btn slim active-pill-outline' : 'secondary-btn slim'}
+                        onClick={() => setSelectedGuideKey(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <ol className="upgrade-steps-list" style={{ marginTop: 8 }}>
+                  {activeGuide.steps.map((stepText, idx) => (
+                    <li key={idx}>{stepText}</li>
+                  ))}
+                </ol>
+                {likelyAlreadyInstalledOnBrowser && isChromiumDesktop && (
+                  <div className="workflow-toolbar" style={{ marginTop: 8 }}>
+                    <small className="workflow-muted">本机已安装过同源应用？</small>
+                    <button type="button" className="secondary-btn slim" onClick={() => setShowUpgradeGuide((v) => !v)}>
+                      {showUpgradeGuide ? '收起换标说明' : '查看换标步骤'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
-            {showUpgradeGuide && (
+            {showUpgradeGuide && isChromiumDesktop && (
               <div className="td-card upgrade-steps-card">
-                <strong>如何将已安装的旧桌面应用（如旧粉色相机图标）升级为最新自定义 Logo？</strong>
+                <strong>更换已安装桌面图标步骤</strong>
                 <ol className="upgrade-steps-list">
-                  <li>
-                    <strong>第 1 步 · 移除旧图标缓存</strong>：在 Chrome / Edge 地址栏右侧点击「在应用中打开」图标打开旧窗口，点击窗口右上角 <code>⋮</code> → 选择 <strong>「卸载 {brandName}…」</strong>（或复制下方管理地址在浏览器新标签页打开，右键旧图标点卸载，<em>注：不要勾选清除浏览数据，您的项目作品 100% 安全保留</em>）。
-                  </li>
-                  <li>
-                    <strong>第 2 步 · 一键安装新图标版</strong>：卸载后回到当前页面刷新，上方即会出现蓝色的 <strong>「立即安装『{brandName}』应用」</strong> 按钮，点击后启动台与桌面即刻换上最新自定义品牌 Logo！
-                  </li>
+                  <li>在已安装的应用窗口右上角点 <code>⋮ / ⋯</code> → 选择「卸载 {brandName}」（不勾选清除数据）；</li>
+                  <li>回到本页刷新后点击一键安装即可换上新图标。</li>
                 </ol>
                 <div className="workflow-toolbar">
                   <button type="button" className="secondary-btn slim" onClick={() => handleCopyText('chrome-apps', 'chrome://apps')}>
-                    {copyId === 'chrome-apps' ? '✓ 已复制 chrome://apps' : '复制 chrome://apps'}
+                    {copyId === 'chrome-apps' ? '✓ 已复制' : '复制 chrome://apps'}
                   </button>
                   <button type="button" className="secondary-btn slim" onClick={() => handleCopyText('edge-apps', 'edge://apps')}>
-                    {copyId === 'edge-apps' ? '✓ 已复制 edge://apps' : '复制 edge://apps'}
+                    {copyId === 'edge-apps' ? '✓ 已复制' : '复制 edge://apps'}
                   </button>
                 </div>
               </div>
@@ -355,8 +367,8 @@ export default function AppDownloadModal({
             <div className="td-card td-highlight-card">
               <div className="td-card-head">
                 <div>
-                  <strong>独立桌面原生安装包（macOS .dmg / Windows .exe）</strong>
-                  <p>内置离线 Node + Electron 运行时与系统级 Keychain/DPAPI 密钥保险箱，与网页版应用物理隔离、互不冲突。</p>
+                  <strong>独立桌面客户端（macOS .dmg / Windows .exe）</strong>
+                  <p>内置离线运行时与系统级密钥保险箱，与网页版互不冲突。</p>
                 </div>
                 <div className="workflow-toolbar">
                   {versionInfo?.releases?.latestReleaseUrl && (
@@ -365,12 +377,12 @@ export default function AppDownloadModal({
                       className="primary-btn"
                       onClick={() => window.open(versionInfo.releases.latestReleaseUrl, '_blank', 'noopener,noreferrer')}
                     >
-                      前往 GitHub Releases 下载安装包
+                      下载客户端安装包
                     </button>
                   )}
                   {versionInfo?.canViewSourceBuild === true && (
                     <button type="button" className="secondary-btn" disabled={busyZip} onClick={handleExportBrandIconBundle}>
-                      {busyZip ? '打包中…' : '下载自定义品牌打包图标集 (.zip)'}
+                      {busyZip ? '打包中…' : '导出图标包 (.zip)'}
                     </button>
                   )}
                 </div>
@@ -383,13 +395,13 @@ export default function AppDownloadModal({
                   id: 'mac-arm64',
                   title: 'macOS · Apple Silicon (M1–M4)',
                   ext: '.dmg / .zip 安装包',
-                  recommended: platform.os === 'mac',
+                  recommended: env.os === 'mac',
                   canBuildFromSource: versionInfo?.canViewSourceBuild === true,
                   cmd: versionInfo?.buildCommands?.find((c) => c.id === 'mac-arm64')?.gitCommand || '',
                 },
                 {
                   id: 'mac-x64',
-                  title: 'macOS · Intel 处理器 (x64)',
+                  title: 'macOS · Intel (x64)',
                   ext: '.dmg / .zip 安装包',
                   recommended: false,
                   canBuildFromSource: versionInfo?.canViewSourceBuild === true,
@@ -399,13 +411,13 @@ export default function AppDownloadModal({
                   id: 'win-x64',
                   title: 'Windows 10/11 · 标准 x64',
                   ext: 'NSIS .exe 安装程序',
-                  recommended: platform.os === 'win',
+                  recommended: env.os === 'win',
                   canBuildFromSource: versionInfo?.canViewSourceBuild === true,
                   cmd: versionInfo?.buildCommands?.find((c) => c.id === 'win-x64')?.gitCommand || '',
                 },
                 {
                   id: 'win-arm64',
-                  title: 'Windows · Surface / ARM64',
+                  title: 'Windows · ARM64',
                   ext: 'NSIS .exe 安装程序',
                   recommended: false,
                   canBuildFromSource: versionInfo?.canViewSourceBuild === true,
@@ -418,14 +430,14 @@ export default function AppDownloadModal({
                       <strong>{item.title}</strong>
                       <small className="workflow-muted" style={{ display: 'block' }}>{item.ext}</small>
                     </div>
-                    {item.recommended && <span className="td-role-tag">当前设备匹配</span>}
+                    {item.recommended && <span className="td-role-tag">当前系统</span>}
                   </div>
                   {item.canBuildFromSource && item.cmd && (
                     <>
                       <pre className="td-code-block"><code>{item.cmd}</code></pre>
                       <div className="workflow-toolbar">
                         <button type="button" className="secondary-btn slim" onClick={() => handleCopyText(item.id, item.cmd)}>
-                          {copyId === item.id ? '✓ 已复制本机编译命令' : '复制本机一键编译命令'}
+                          {copyId === item.id ? '✓ 已复制' : '复制编译命令'}
                         </button>
                       </div>
                     </>
@@ -436,51 +448,25 @@ export default function AppDownloadModal({
           </div>
         )}
 
-        {tab === 'mobile' && (
+        {tab === 'qrcode' && (
           <div className="app-hub-pane">
-            <div className="mobile-install-grid">
-              <div className="td-card mobile-qr-card">
-                <strong>扫码在手机 / iPad 打开并安装</strong>
-                {qrSvg ? (
-                  <div className="qr-frame" dangerouslySetInnerHTML={{ __html: qrSvg }} />
-                ) : (
-                  <small className="workflow-muted">请输入有效访问地址</small>
-                )}
-                <label className="td-field" style={{ width: '100%' }}>
-                  <span>手机扫码访问地址（可切换局域网 IP 或公网域名）</span>
-                  <input
-                    type="text"
-                    value={mobileUrlDraft}
-                    onChange={(e) => setMobileUrlDraft(e.target.value)}
-                    placeholder="https://studio.example.com 或 http://192.168.1.x:8798"
-                  />
-                </label>
-                {versionInfo?.studioMode === 'desktop' && versionInfo?.listenHost === '127.0.0.1' && /192\.168\.|10\.|172\./.test(mobileUrlDraft) && (
-                  <small className="workflow-muted">
-                    提示：当前本机模式仅监听 <code>127.0.0.1</code>；若需手机同 Wi-Fi 扫码直连，可在终端运行 <code>npm run start:lan</code>。
-                  </small>
-                )}
-              </div>
-
-              <div className="mobile-steps-stack">
-                <div className="td-card">
-                  <strong>iPhone / iPad (iOS Safari) 安装步骤</strong>
-                  <ol className="upgrade-steps-list">
-                    <li>使用相机或 Safari 扫码打开上方工作台网址；</li>
-                    <li>点击 Safari 底部中央的 <strong>「分享 (向上箭头图标)」</strong>；</li>
-                    <li>上滑找到并点击 <strong>「添加到主屏幕 (Add to Home Screen)」</strong> → 点击右上角「添加」，手机桌面即刻生成带您自定义 Logo 的全屏应用！</li>
-                  </ol>
-                </div>
-
-                <div className="td-card">
-                  <strong>Android 手机 / 平板 (Chrome / Edge) 安装步骤</strong>
-                  <ol className="upgrade-steps-list">
-                    <li>使用 Chrome 或系统浏览器扫码打开网址；</li>
-                    <li>点击页面弹出的「安装应用」横幅，或点击右上角菜单 <code>⋮</code> → <strong>「安装应用 / 添加到主屏幕」</strong>；</li>
-                    <li>安装后拥有底部三栏单手原生交互壳层与 16px 防缩放输入体验。</li>
-                  </ol>
-                </div>
-              </div>
+            <div className="td-card mobile-qr-card" style={{ justifyItems: 'center', textAlign: 'center' }}>
+              <strong>用手机或平板扫码打开工作台</strong>
+              {qrSvg ? (
+                <div className="qr-frame" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+              ) : (
+                <small className="workflow-muted">请输入有效访问地址</small>
+              )}
+              <label className="td-field" style={{ width: '100%', maxWidth: 360, textAlign: 'left' }}>
+                <span>扫码目标地址</span>
+                <input
+                  type="text"
+                  value={mobileUrlDraft}
+                  onChange={(e) => setMobileUrlDraft(e.target.value)}
+                  placeholder="https://studio.example.com 或 http://192.168.x.x:8798"
+                />
+              </label>
+              <small className="workflow-muted">手机浏览器打开后，在「系统 ⌄ → 应用下载与多端安装」即可按当前浏览器步骤添加到主屏幕。</small>
             </div>
           </div>
         )}

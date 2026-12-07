@@ -41,6 +41,9 @@ export default function PromptComposer({value,onChange,templates,onTemplateComma
   const voice=useVoiceDictation({onInsert:insertVoiceDraft,disabled})
   return <section className="prompt-composer" aria-label="提示词编辑区">
     <div className="prompt-composer-heading"><label htmlFor={id}>提示词</label><div className="prompt-composer-actions">
+      {value.trim() && !disabled && (
+        <button type="button" className="clear-prompt-link" onClick={() => { onChange(''); focusEditor() }}>清空</button>
+      )}
       <VoiceDraftCapsule voice={voice} disabled={disabled}/>
       <button type="button" aria-haspopup="dialog" aria-expanded={sheet==='templates'} disabled={templatesDisabled} onClick={()=>setSheet('templates')}>工作模板</button>
       <button type="button" aria-haspopup="dialog" aria-expanded={sheet==='editor'} onClick={()=>setSheet('editor')}>展开编辑</button>
@@ -72,11 +75,6 @@ export default function PromptComposer({value,onChange,templates,onTemplateComma
             {preset.label}
           </button>
         ))}
-        {value.trim() && (
-          <button type="button" className="clear-prompt-chip" disabled={disabled} onClick={() => { onChange(''); focusEditor() }}>
-            清空重写
-          </button>
-        )}
       </div>
     )}
     {(disabled || voice.hint || notice || value.length > 0) && (

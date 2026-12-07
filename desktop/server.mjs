@@ -1681,8 +1681,8 @@ async function handleRequest(request, response) {
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        background_color: '#14161B',
-        theme_color: '#14161B',
+        background_color: '#F7F7F8',
+        theme_color: '#F7F7F8',
         icons: [
           {
             src: `/api/brand/icon-192.png?v=${vHash}`,

@@ -4626,6 +4626,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           {peakConfirmState && (
             <PeakApprovalModal
               estimate={peakConfirmState.estimate}
+              showUsd={serviceMeta?.canEdit !== false}
               onCancel={() => setPeakConfirmState(null)}
               onConfirm={() => {
                 const pendingIds = peakConfirmState.subjectIds
@@ -4634,7 +4635,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
               }}
             />
           )}
-          {workflowDialog==='clear-history' && <WorkflowModal label="清空历史确认" onClose={()=>setWorkflowDialog(null)}><section className="workflow-dialog rename-dialog"><header><h2>清空历史？</h2></header><p>将非星标历史结果移入最近删除（★ 星标定稿自动保留），项目素材和参数不受影响。之后可以在版本面板恢复。</p><div className="workflow-toolbar"><button onClick={()=>setWorkflowDialog(null)}>保留历史</button><button disabled={historyBusy || isRunning} onClick={()=>{handleClearHistory();setWorkflowDialog(null)}}>确认移入最近删除</button></div></section></WorkflowModal>}
+          {workflowDialog==='clear-history' && <WorkflowModal label="清空历史确认" onClose={()=>setWorkflowDialog(null)}><section className="workflow-dialog rename-dialog"><header className="td-modal-header"><h2>清空历史？</h2><button type="button" className="td-close-btn" aria-label="关闭" onClick={()=>setWorkflowDialog(null)}>×</button></header><p>将非星标历史结果移入最近删除（★ 星标定稿自动保留），之后可在版本面板恢复。</p><div className="workflow-toolbar"><button onClick={()=>setWorkflowDialog(null)}>取消</button><button className="danger" disabled={historyBusy || isRunning} onClick={()=>{handleClearHistory();setWorkflowDialog(null)}}>确认移入最近删除</button></div></section></WorkflowModal>}
           {workflowDialog==='inspect' && <InspectionViewer before={compareBeforeUrl} after={resultSource(activeBatchResult)} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
@@ -4644,7 +4645,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           <section className="mainstage">
             <section className="panel stage-panel">
               <div className="stage-head-stack">
-                <div className="studio-workbar">
+                <div className={`studio-workbar workbar-tab-${activeWorkspaceTab}`}>
                   <div className="workbar-left-cluster">
                     <button
                       type="button"
@@ -4663,13 +4664,13 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                       </svg>
                       {sidebarCollapsed && <span>参数栏</span>}
                     </button>
-                    <div className="stage-tabs" role="tablist" aria-label="workspace tabs">{[['compare','对比'],['refine','精修'],['history','历史']].map(([key,label])=><button key={key} className={activeWorkspaceTab===key?'stage-tab active':'stage-tab'} onClick={()=>{setSidebarUserPinned(false);setActiveWorkspaceTab(key)}} type="button">{label}</button>)}</div>
+                    <div className="stage-tabs" role="tablist" aria-label="workspace tabs">{[['compare','对比'],['refine','精修'],['history','历史']].map(([key,label])=><button key={key} data-stage-tab={key} className={activeWorkspaceTab===key?'stage-tab active':'stage-tab'} onClick={()=>{setSidebarUserPinned(false);setActiveWorkspaceTab(key)}} type="button">{label}</button>)}</div>
                   </div>
                   <div className="workbar-actions">
-                    {activeWorkspaceTab !== 'refine' && (
+                    {activeWorkspaceTab !== 'refine' && activeWorkspaceTab !== 'history' && (
                       <div className="canvas-actions" aria-label="画布编辑"><button title="撤销本地画布编辑（⌘Z），不撤销已提交的生成请求" aria-label="撤销" disabled={!canvasUndo.canUndo || isRunning} onClick={canvasUndo.undo}>↶</button><button title="重做本地画布编辑（⌘⇧Z）" aria-label="重做" disabled={!canvasUndo.canRedo || isRunning} onClick={canvasUndo.redo}>↷</button></div>
                     )}
-                    <button disabled={!activeBatchResult?.afterUrl} onClick={()=>setWorkflowDialog('inspect')}>验收查看</button>
+                    <button className="workbar-inspect-btn" disabled={!activeBatchResult?.afterUrl} onClick={()=>setWorkflowDialog('inspect')}>验收查看</button>
                     {currentDownloadItem?.afterUrl && (
                       <button type="button" onClick={() => setWorkflowDialog('share')}>分享审稿</button>
                     )}
@@ -4848,9 +4849,11 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                     <div className="result-caption-bar">
                       <div className="result-caption-main">
                         <span className="mini-chip">{getWorkflowMeta(activeHistory.workflow || workflow).label}</span>
-                        <code title={activeBatchResult?.filename || activeHistory.filename}>
-                          {getCompactFilenameLabel(activeBatchResult?.filename || activeHistory.filename, 20)}
-                        </code>
+                        {!/^(text-to-image-|mobile-)/.test(activeBatchResult?.filename || activeHistory.filename || '') && (
+                          <code title={activeBatchResult?.filename || activeHistory.filename}>
+                            {getCompactFilenameLabel(activeBatchResult?.filename || activeHistory.filename, 18)}
+                          </code>
+                        )}
                         <span className="result-caption-prompt">
                           {isResultPromptExpanded ? activeHistory.prompt : (activeHistory.prompt || '').slice(0, 88)}
                           {!isResultPromptExpanded && (activeHistory.prompt?.length || 0) > 88 ? '…' : ''}
@@ -4919,52 +4922,54 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
               {activeWorkspaceTab === 'history' ? (
                 history.length ? (
                   <div className="history-panel">
-                    <div className="history-toolbar">
+                    <div className="history-toolbar compact-history-head">
                       <div className="history-toolbar-meta">
-                        <strong>历史版本</strong>
+                        <strong>历史记录</strong>
                         <span>共 {historyGroups.length} 条</span>
                       </div>
-                      <div className="history-toolbar-actions">
-                        <label className="history-page-size">
-                          <span>每页</span>
-                          <select
-                            value={historyPageSize}
-                            onChange={(event) => {
-                              setHistoryPageSize(Number(event.target.value))
-                              setHistoryPage(1)
-                            }}
-                          >
-                            {[8, 12, 16, 24].map((item) => (
-                              <option key={item} value={item}>
-                                {item}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <div className="history-pagination">
-                          <button
-                            className="toolbar-link"
-                            disabled={historyPage <= 1}
-                            onClick={() => setHistoryPage((current) => Math.max(1, current - 1))}
-                            type="button"
-                          >
-                            上一页
-                          </button>
-                          <span>
-                            {historyPage} / {historyPageCount}
-                          </span>
-                          <button
-                            className="toolbar-link"
-                            disabled={historyPage >= historyPageCount}
-                            onClick={() =>
-                              setHistoryPage((current) => Math.min(historyPageCount, current + 1))
-                            }
-                            type="button"
-                          >
-                            下一页
-                          </button>
+                      {historyPageCount > 1 && (
+                        <div className="history-toolbar-actions">
+                          <label className="history-page-size">
+                            <span>每页</span>
+                            <select
+                              value={historyPageSize}
+                              onChange={(event) => {
+                                setHistoryPageSize(Number(event.target.value))
+                                setHistoryPage(1)
+                              }}
+                            >
+                              {[8, 12, 16, 24].map((item) => (
+                                <option key={item} value={item}>
+                                  {item}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <div className="history-pagination">
+                            <button
+                              className="toolbar-link"
+                              disabled={historyPage <= 1}
+                              onClick={() => setHistoryPage((current) => Math.max(1, current - 1))}
+                              type="button"
+                            >
+                              上一页
+                            </button>
+                            <span>
+                              {historyPage} / {historyPageCount}
+                            </span>
+                            <button
+                              className="toolbar-link"
+                              disabled={historyPage >= historyPageCount}
+                              onClick={() =>
+                                setHistoryPage((current) => Math.min(historyPageCount, current + 1))
+                              }
+                              type="button"
+                            >
+                              下一页
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
 
                     <div className="history-grid">
@@ -5019,9 +5024,8 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                                 <img alt={leadItem.filename} src={leadItem.afterUrl} />
                               </div>
                             )}
-                            <div className="history-meta">
-                              <strong>{getWorkflowMeta(leadItem.workflow || 'redesign').label}</strong>
-                              <span>{group.entries.length > 1 ? `${group.entries.length} 张结果` : leadItem.filename}</span>
+                            <div className="history-meta compact-row">
+                              <strong>{getWorkflowMeta(leadItem.workflow || 'redesign').label}{group.entries.length > 1 ? ` · ${group.entries.length} 张` : ''}</strong>
                               <span>{formatTime(leadItem.createdAt)}</span>
                             </div>
                           </button>

@@ -78,7 +78,7 @@ export default function BuildVersionDialog({ onClose }) {
             <h2>{info?.productName || 'Image Studio'} · 版本与构建</h2>
             <p>查看当前运行版本信息、下载发布产物与跨平台一键编译或部署命令。</p>
           </div>
-          <button type="button" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
         {loading && <p className="workflow-muted" role="status">正在读取当前实例版本信息…</p>}

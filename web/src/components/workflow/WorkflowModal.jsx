@@ -2,7 +2,7 @@ import React,{useEffect,useRef} from 'react'
 import {createPortal} from 'react-dom'
 // Portal avoids the studio's backdrop-filter creating a smaller fixed-position containing block.
 export default function WorkflowModal({label,onClose,busy=false,children}) {
-  const container=useRef(null),close=useRef(onClose),locked=useRef(busy)
+  const container=useRef(null),close=useRef(onClose),locked=useRef(busy),backdropDown=useRef(false)
   close.current=onClose;locked.current=busy
   useEffect(()=>{
     const previous=document.activeElement,root=document.getElementById('app'),wasInert=root?.inert
@@ -21,5 +21,18 @@ export default function WorkflowModal({label,onClose,busy=false,children}) {
     document.addEventListener('keydown',keydown,true)
     return()=>{document.removeEventListener('keydown',keydown,true);if(root)root.inert=wasInert;previous?.focus?.()}
   },[])
-  return createPortal(<div ref={container} className="workflow-modal" role="dialog" aria-modal="true" aria-label={label}>{children}</div>,document.body)
+  return createPortal(
+    <div
+      ref={container}
+      className="workflow-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      onMouseDown={e=>{backdropDown.current=(e.target===e.currentTarget)}}
+      onClick={e=>{if(backdropDown.current && e.target===e.currentTarget && !locked.current)close.current?.();backdropDown.current=false}}
+    >
+      {children}
+    </div>,
+    document.body,
+  )
 }

@@ -176,7 +176,7 @@ export default function PersonalAccountModal({
               {' · '}{user?.email || user?.phone || '多端云同步已开启（电脑 / 手机 / 平板实时漫游）'}
             </p>
           </div>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
         <div className="mode-switch-bar" role="tablist" aria-label="个人算力分页" style={{ marginBottom: 12 }}>

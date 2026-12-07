@@ -255,7 +255,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
             <h2>品牌标识与深浅双模换肤（White-Label）</h2>
             <p>自动生成「浅色底 / 深色底」双版本标志随日夜主题无缝切换，支持上传企业自有 SVG/PNG 并同步全站触点。</p>
           </div>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
         <div className="logo-studio-body">

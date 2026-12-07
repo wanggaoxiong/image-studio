@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { RateCardModal } from './TodayStatusStrip.jsx'
 import { apiFetch } from '../../api.js'
-import { estimateTaskCost, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
+import { estimateTaskCost, formatCreditsFromMicros, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
 
 const GATEWAY_DRAWING_MODELS = [
   { model: 'gpt-image-2.5-flare', label: 'GPT-Image 2.5 Flare', badge: '高速低耗' },
@@ -30,12 +30,19 @@ export default function CompareArenaModal({
   onClose,
 }) {
   const [rateOverrides, setRateOverrides] = useState({})
+  const [canEditRates, setCanEditRates] = useState(false)
+  const [showUsdPricing, setShowUsdPricing] = useState(false)
   const [rateModalOpen, setRateModalOpen] = useState(false)
   const [customModels, setCustomModels] = useState([])
 
   useEffect(() => {
     apiFetch('/api/finops/rates').then((r) => (r.ok ? r.json() : null)).then((d) => {
-      if (d?.rateOverrides) setRateOverrides(d.rateOverrides)
+      if (!d) return
+      // Non-founder SaaS roles receive retail-scaled `effectiveRates` with `wholesaleRedacted: true` and `canEdit: false`
+      const isFounderOrLocal = Boolean(d.canEdit && !d.wholesaleRedacted)
+      setCanEditRates(Boolean(d.canEdit))
+      setShowUsdPricing(isFounderOrLocal)
+      setRateOverrides(isFounderOrLocal ? (d.rateOverrides || {}) : (d.effectiveRates || {}))
     }).catch(() => {})
     apiFetch('/api/providers').then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (d?.customModels) setCustomModels(d.customModels)
@@ -52,14 +59,15 @@ export default function CompareArenaModal({
       const key = `${prof.id}::${prof.model}`
       if (seenKeys.has(key)) continue
       seenKeys.add(key)
+      const knownMeta = GATEWAY_DRAWING_MODELS.find((g) => g.model === prof.model)
       items.push({
         id: `prof_${prof.id}`,
         profileId: prof.id,
         model: prof.model,
         capabilityModel: prof.capabilityModel || prof.model,
         provider: prof.provider || 'azure-openai',
-        label: prof.model,
-        subLabel: prof.name || '已配置环境',
+        label: knownMeta?.label || prof.model,
+        subLabel: showUsdPricing ? (prof.name || '当前默认模型') : (knownMeta?.badge || '当前默认模型'),
       })
     }
 
@@ -73,7 +81,7 @@ export default function CompareArenaModal({
           capabilityModel: gm.model,
           provider: primaryProfile.provider || 'azure-openai',
           label: gm.label,
-          subLabel: `${gm.badge} · 复用当前网关`,
+          subLabel: showUsdPricing ? `${gm.badge} · 复用当前网关` : gm.badge,
         })
       }
       for (const cm of customModels) {
@@ -85,12 +93,12 @@ export default function CompareArenaModal({
           capabilityModel: cm.id,
           provider: cm.provider || 'custom-openai',
           label: cm.label || cm.id,
-          subLabel: '自定义注册模型',
+          subLabel: '扩展模型',
         })
       }
     }
     return items
-  }, [activeProfileId, customModels, profiles])
+  }, [activeProfileId, customModels, profiles, showUsdPricing])
 
   const [selectedIds, setSelectedIds] = useState(() => candidateTargets.slice(0, Math.min(2, candidateTargets.length)).map((t) => t.id))
   useEffect(() => {
@@ -212,14 +220,16 @@ export default function CompareArenaModal({
       <section className="workflow-dialog arena-v2-dialog">
         <header className="td-modal-header">
           <div>
-            <h2>多模型并行对比评测台（Compare Arena）</h2>
-            <p>勾选 2～4 个可调度画图模型同题并行出图，从「耗时、实测/校准单价、指令还原、光影质感、细节文字」五维盲测优选。</p>
+            <h2>多模型并行对比</h2>
+            <p>勾选 2～4 个模型同题盲测优选</p>
           </div>
           <div className="workflow-toolbar">
-            <button type="button" className="secondary-btn slim" onClick={() => setRateModalOpen(true)}>
-              单价设置
-            </button>
-            <button type="button" className="td-close-btn" disabled={running} onClick={onClose}>关闭</button>
+            {canEditRates && (
+              <button type="button" className="secondary-btn slim arena-rate-btn" onClick={() => setRateModalOpen(true)}>
+                单价
+              </button>
+            )}
+            <button type="button" className="td-close-btn" aria-label="关闭" disabled={running} onClick={onClose}>×</button>
           </div>
         </header>
 
@@ -249,7 +259,9 @@ export default function CompareArenaModal({
                   </div>
                   <div className="arena-model-card-meta">
                     <small>{item.subLabel}</small>
-                    <span className="arena-price-tag">{formatUsdFromMicros(estUnit)}/张</span>
+                    <span className="arena-price-tag">
+                      {showUsdPricing ? `${formatUsdFromMicros(estUnit)}/张` : `${formatCreditsFromMicros(estUnit, '算力点')}/张`}
+                    </span>
                   </div>
                 </button>
               )
@@ -296,11 +308,11 @@ export default function CompareArenaModal({
 
               <div className="arena-run-cluster">
                 <span className="arena-estimate-pill">
-                  共 {preflight.callCount} 路 · 预估 {preflight.totalFormatted}
+                  共 {preflight.callCount} 路 · 预估 {showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}
                 </span>
                 <button
                   type="button"
-                  className="primary-btn"
+                  className={results.length > 0 ? 'secondary-btn' : 'primary-btn'}
                   disabled={running || chosenTargets.length < 2}
                   onClick={runArena}
                 >
@@ -334,8 +346,8 @@ export default function CompareArenaModal({
                       <span>{(item.latencyMs / 1000).toFixed(1)}s</span>
                       {item.cost && (
                         <span>
-                          {formatUsdFromMicros(item.cost.micros)}
-                          {item.cost.costSource === 'verified_usage' ? ' 实测' : ''}
+                          {showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
+                          {showUsdPricing && item.cost.costSource === 'verified_usage' ? ' 实测' : ''}
                         </span>
                       )}
                       {totalScore !== null && <span className="score-badge">{totalScore}/15 分</span>}
@@ -387,7 +399,7 @@ export default function CompareArenaModal({
                         </button>
                         <button
                           type="button"
-                          className="primary-btn slim"
+                          className={isWinner ? 'primary-btn slim' : 'secondary-btn slim'}
                           onClick={() => {
                             onAdoptWinner?.({
                               dataUrl: item.image.dataUrl,

@@ -285,7 +285,7 @@ export default function WorkspaceSettingsModal({
               {' · '}您的权限：<strong>{workspace?.memberRole || user?.role}</strong>
             </p>
           </div>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
         <div className="td-console-shell">

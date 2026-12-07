@@ -231,7 +231,7 @@ export default function ShareDialog({
       <section className="workflow-dialog share-clean-dialog">
         <header className="td-modal-header">
           <h2>分享与审稿</h2>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
         <div className="share-clean-grid">

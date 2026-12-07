@@ -81,7 +81,7 @@ export function RateCardModal({ onClose, onSaved }) {
             <h2>模型基准单价设置（Rate Card）</h2>
             <p>当上游接口返回真实 Token 账单时优先按官方实测入账；未返回时按下方 1024×1024 标准质量单张基准价乘分辨率/质量系数精算。您可按实际企业折扣价随时校准。</p>
           </div>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
         <div className="rate-card-grid">
@@ -198,20 +198,23 @@ export default function TodayStatusStrip() {
   return null
 }
 
-export function PeakApprovalModal({ estimate, onConfirm, onCancel }) {
+export function PeakApprovalModal({ estimate, showUsd = false, onConfirm, onCancel }) {
   if (!estimate) return null
+  const peakText = showUsd ? estimate.singlePeakFormatted : formatCreditsFromMicros(estimate.singlePeakMicros)
+  const totalText = showUsd ? estimate.totalFormatted : formatCreditsFromMicros(estimate.totalMicros)
   return (
     <WorkflowModal label="高消耗任务峰值确认" onClose={onCancel}>
       <section className="workflow-dialog rename-dialog">
-        <header>
+        <header className="td-modal-header">
           <div>
-            <h2>单笔阶梯峰值确认</h2>
-            <p>本次请求单笔最高峰值达 {estimate.singlePeakFormatted}（总预估 {estimate.totalFormatted}，共 {estimate.imageCount} 张），超过预设提醒阈值。</p>
+            <h2>高消耗任务确认</h2>
+            <p>本次单笔峰值达 {peakText}（总预估 {totalText}，共 {estimate.imageCount} 张）。</p>
           </div>
+          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onCancel}>×</button>
         </header>
-        <div className="workflow-toolbar">
-          <button type="button" onClick={onCancel}>返回调整参数</button>
-          <button type="button" className="primary-btn" onClick={onConfirm}>知情并继续提交</button>
+        <div className="workflow-toolbar" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" onClick={onCancel}>返回调整</button>
+          <button type="button" className="primary-btn" onClick={onConfirm}>继续提交</button>
         </div>
       </section>
     </WorkflowModal>
