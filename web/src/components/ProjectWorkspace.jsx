@@ -18,6 +18,7 @@ import { projectStore, libraryStore, embedProjectImages } from '../projectStore.
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
 import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl } from '../../shared/brand-logo.mjs'
+import { detectBrowserEnvironment } from '../../shared/browser-install-guide.mjs'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 
 function detectUrlInviteToken() {
@@ -67,7 +68,7 @@ export default function ProjectWorkspace() {
   const [authInfo,setAuthInfo]=useState(null)
   const [todaySummary,setTodaySummary]=useState(null)
   const [pwaPrompt,setPwaPrompt]=useState(null)
-  const [isStandalonePwa,setIsStandalonePwa]=useState(()=>typeof window!=='undefined' && Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches))
+  const [isStandalonePwa,setIsStandalonePwa]=useState(()=>typeof window!=='undefined' && Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true))
   const syncChannelRef=useRef(null)
   const tabIdRef=useRef(()=>crypto.randomUUID())
   const [renaming,setRenaming]=useState(false)
@@ -108,13 +109,35 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem('image-studio-theme', theme) } catch {}
-    const themeMeta = document.querySelector("meta[name='theme-color']")
-    if (themeMeta) themeMeta.setAttribute('content', theme === 'dark' ? '#141416' : '#F7F7F8')
+    const colorVal = theme === 'dark' ? '#141416' : '#F7F7F8'
+    document.querySelectorAll("meta[name='theme-color']").forEach((el) => el.setAttribute('content', colorVal))
     const accentVars = deriveBrandAccentCssVars(brandLogo?.accentColor || '#4B7BF5', theme)
     for (const [k, v] of Object.entries(accentVars)) {
       document.documentElement.style.setProperty(k, v)
     }
   }, [brandLogo?.accentColor, theme])
+
+  // Cross-sandbox installed-device auto-registration: when opened as a Home-Screen / Standalone App, record the OS on the user's account so Safari/Edge knows not to prompt duplicate installs!
+  useEffect(() => {
+    if (!isStandalonePwa || !authInfo?.authenticated) return
+    const env = detectBrowserEnvironment(
+      typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+    )
+    if (!env.os || authInfo?.installedDevices?.includes(env.os)) return
+    apiFetch('/api/user/installed-device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ os: env.os }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.installedDevices)) {
+          setAuthInfo((prev) => (prev ? { ...prev, installedDevices: d.installedDevices } : prev))
+        }
+      })
+      .catch(() => {})
+  }, [authInfo?.authenticated, authInfo?.installedDevices, isStandalonePwa])
 
   useEffect(() => {
     const activeBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
@@ -802,7 +825,7 @@ export default function ProjectWorkspace() {
         <div className="appbar-right">
           <TodayStatusBadge
             summary={todaySummary}
-            canEditRateCard={!isSaasMode || isPlatformSuperadmin}
+            canEditRateCard={!isWebTeamMode || isPlatformSuperadmin}
             onOpenRateCard={() => setRateModalOpen(true)}
             onOpenBilling={
               isWebTeamMode && activeWs
@@ -921,7 +944,22 @@ export default function ProjectWorkspace() {
             }
           />
         ) : (
-          <App headerTarget={headerTarget} brandLogo={brandLogo} templates={library?.templates || []} onTemplateCommand={updateTemplates} projectId={project.id} projectName={name} readOnly={isViewerOnly} onGenerationSettled={refreshTodaySummary} key={project.id} initialWorkspace={project.workspace} onWorkspaceChange={changed} onCheckpoint={checkpoint} onBusyChange={onBusy} />
+          <App
+            headerTarget={headerTarget}
+            brandLogo={brandLogo}
+            rateOverrides={todaySummary?.canViewUsd ? (todaySummary?.rateOverrides || {}) : (todaySummary?.retailRates || todaySummary?.rateOverrides || {})}
+            templates={library?.templates || []}
+            onTemplateCommand={updateTemplates}
+            projectId={project.id}
+            projectName={name}
+            readOnly={isViewerOnly}
+            onGenerationSettled={refreshTodaySummary}
+            key={project.id}
+            initialWorkspace={project.workspace}
+            onWorkspaceChange={changed}
+            onCheckpoint={checkpoint}
+            onBusyChange={onBusy}
+          />
         )}
       </div> : (
         <div className="project-home">
@@ -974,6 +1012,8 @@ export default function ProjectWorkspace() {
           brandLogo={brandLogo}
           pwaPrompt={pwaPrompt}
           isStandalonePwa={isStandalonePwa}
+          installedDevices={authInfo?.installedDevices || []}
+          onMarkDeviceInstalled={(list) => setAuthInfo((prev) => (prev ? { ...prev, installedDevices: list } : prev))}
           onTriggerPwaInstall={triggerPwaInstallWithMeta}
           onOpenBrandStudio={canCustomBrand ? () => setLogoModalOpen(true) : null}
           onClose={() => setDownloadHubOpen(false)}

@@ -43,6 +43,8 @@ export default function AppDownloadModal({
   brandLogo,
   pwaPrompt,
   isStandalonePwa = false,
+  installedDevices = [],
+  onMarkDeviceInstalled,
   onTriggerPwaInstall,
   onOpenBrandStudio,
   onClose,
@@ -60,11 +62,17 @@ export default function AppDownloadModal({
   const [versionInfo, setVersionInfo] = useState(null)
   const [relatedInstalled, setRelatedInstalled] = useState(false)
   const [savedInstallMeta, setSavedInstallMeta] = useState(readPwaInstallMeta)
+  const [serverDevices, setServerDevices] = useState(() => Array.isArray(installedDevices) ? installedDevices : [])
+  const [showManualStepsAnyway, setShowManualStepsAnyway] = useState(false)
   const [showUpgradeGuide, setShowUpgradeGuide] = useState(false)
   const [mobileUrlDraft, setMobileUrlDraft] = useState('')
   const [copyId, setCopyId] = useState('')
   const [busyZip, setBusyZip] = useState(false)
   const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    if (Array.isArray(installedDevices)) setServerDevices(installedDevices)
+  }, [installedDevices])
 
   const brandName = brandLogo?.brandName?.trim() || 'Image Studio'
   const appIconUrl = brandLogo?.darkSvgDataUrl || brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', 'dark')
@@ -98,11 +106,16 @@ export default function AppDownloadModal({
   const currentBrandHash = versionInfo?.brandHash || 'default'
   const currentVersion = versionInfo?.version || '1.5.0'
 
+  const installedOnThisOs =
+    relatedInstalled ||
+    Boolean(savedInstallMeta) ||
+    serverDevices.includes(env.os)
+
   const likelyAlreadyInstalledOnBrowser =
     !isElectronDesktop &&
     !isStandalonePwa &&
     !pwaPrompt &&
-    (relatedInstalled || Boolean(savedInstallMeta))
+    installedOnThisOs
 
   const hasConflictOrUpdate = Boolean(
     savedInstallMeta && (
@@ -117,7 +130,8 @@ export default function AppDownloadModal({
     if (env.os === 'ios') {
       return [
         ...prefix,
-        ['ios-safari', 'Safari'],
+        ['ios-safari-compact', 'Safari 新版'],
+        ['ios-safari-classic', 'Safari 经典'],
         ['ios-edge', 'Edge'],
         ['ios-chrome', 'Chrome'],
       ]
@@ -131,13 +145,40 @@ export default function AppDownloadModal({
     }
     return [
       ...prefix,
-      ...(env.os === 'mac' ? [['mac-safari', 'Safari']] : []),
+      ...(env.os === 'mac' ? [['mac-safari', 'Safari 17+'], ['mac-safari-legacy', '旧版 Safari']] : []),
       ['desktop-edge', 'Edge'],
       ['desktop-chrome', 'Chrome'],
     ]
   }, [env.browser, env.os])
 
   const activeGuide = getBrowserInstallGuide(selectedGuideKey)
+
+  async function handleMarkInstalledManually() {
+    const meta = {
+      version: currentVersion,
+      brandHash: currentBrandHash,
+      brandName,
+      installedAt: new Date().toISOString(),
+    }
+    writePwaInstallMeta(meta)
+    setSavedInstallMeta(meta)
+    try {
+      const res = await apiFetch('/api/user/installed-device', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ os: env.os }),
+      })
+      if (res.ok) {
+        const d = await res.json()
+        if (Array.isArray(d.installedDevices)) {
+          setServerDevices(d.installedDevices)
+          onMarkDeviceInstalled?.(d.installedDevices)
+        }
+      }
+    } catch {}
+    setShowManualStepsAnyway(false)
+    setNotice(`✓ 已记录您的 ${env.osLabel} 已添加桌面图标，后续直接从主屏幕打开即可`)
+  }
 
   async function handleInstallClick() {
     if (!pwaPrompt) return
@@ -309,6 +350,21 @@ export default function AppDownloadModal({
                   </button>
                 </div>
               </div>
+            ) : likelyAlreadyInstalledOnBrowser && !showManualStepsAnyway ? (
+              <div className="td-card td-highlight-card">
+                <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <strong>✓ 检测到您的 {env.osLabel} 已安装过「{brandName}」</strong>
+                    <p>
+                      请直接返回桌面点击已有图标打开，无需再次「添加到主屏幕」以免产生重复图标。
+                      {env.os === 'ios' ? '若主屏幕已有重复图标，长按删除多余一个即可，云端作品与算力不受影响。' : ''}
+                    </p>
+                  </div>
+                  <button type="button" className="secondary-btn slim" onClick={() => setShowManualStepsAnyway(true)}>
+                    重新查看步骤
+                  </button>
+                </div>
+              </div>
             ) : (
               <div className="td-card">
                 <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -331,14 +387,22 @@ export default function AppDownloadModal({
                     <li key={idx}>{stepText}</li>
                   ))}
                 </ol>
-                {likelyAlreadyInstalledOnBrowser && isChromiumDesktop && (
-                  <div className="workflow-toolbar" style={{ marginTop: 8 }}>
-                    <small className="workflow-muted">本机已安装过同源应用？</small>
+                <div className="workflow-toolbar" style={{ marginTop: 8, justifyContent: 'space-between' }}>
+                  {!likelyAlreadyInstalledOnBrowser ? (
+                    <button type="button" className="secondary-btn slim" onClick={handleMarkInstalledManually}>
+                      我已添加到桌面（防重复提示）
+                    </button>
+                  ) : (
+                    <button type="button" className="secondary-btn slim" onClick={() => setShowManualStepsAnyway(false)}>
+                      返回已安装提示
+                    </button>
+                  )}
+                  {likelyAlreadyInstalledOnBrowser && isChromiumDesktop && (
                     <button type="button" className="secondary-btn slim" onClick={() => setShowUpgradeGuide((v) => !v)}>
                       {showUpgradeGuide ? '收起换标说明' : '查看换标步骤'}
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )}
 

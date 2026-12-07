@@ -62,6 +62,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     retailMultiplier: '1.25',
     seedCreditsUsd: '0.30',
   })
+  const [wholesaleRatesDraft, setWholesaleRatesDraft] = useState({})
+  const [creditRatesDraft, setCreditRatesDraft] = useState({})
   const [redemptionCodes, setRedemptionCodes] = useState([])
   const [flaggedShares, setFlaggedShares] = useState([])
   const [codeDraft, setCodeDraft] = useState({ planTier: 'pro', creditsPoints: '1000', creditBucket: 'topup', count: '1', note: '' })
@@ -122,6 +124,20 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
         const cp = await cpRes.json()
         setCockpit(cp)
         if (cp.traces) setTracesData(cp.traces)
+        if (cp.pricingMatrix) {
+          const wDraft = {}
+          const cDraft = {}
+          const eff = cp.pricingMatrix.wholesaleEffective || {}
+          const cOv = cp.pricingMatrix.creditRateOverrides || {}
+          for (const [k, v] of Object.entries(eff)) {
+            wDraft[k] = ((Number(v) || 0) / 1_000_000).toFixed(3)
+            cDraft[k] = cOv[k] !== undefined
+              ? String(Math.round((Number(cOv[k]) / 10_000) * 10) / 10)
+              : ''
+          }
+          setWholesaleRatesDraft(wDraft)
+          setCreditRatesDraft(cDraft)
+        }
       }
       if (ov.settings) {
         setBudgetDraft({
@@ -363,6 +379,41 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
       if (!res.ok) throw new Error(data.error || '保存失败')
       setNotice('✓ 已更新平台零售倍率、双轨密钥开关与预算护栏')
       onSettingsChanged?.(data.settings)
+      await loadCockpitAndOverview()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveModelCreditPricingMatrix() {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const defaultRates = cockpit?.pricingMatrix?.defaultRates || {}
+      const rateOverrides = {}
+      for (const [k, usdStr] of Object.entries(wholesaleRatesDraft)) {
+        const micros = usdToMicros(usdStr)
+        if (defaultRates[k] === undefined || micros !== defaultRates[k]) {
+          rateOverrides[k] = micros
+        }
+      }
+      const creditRateOverrides = {}
+      for (const [k, creditStr] of Object.entries(creditRatesDraft)) {
+        const trimmed = String(creditStr ?? '').trim()
+        if (trimmed !== '') {
+          creditRateOverrides[k] = creditsToMicros(trimmed)
+        }
+      }
+      const res = await apiFetch('/api/finops/rates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rateOverrides, creditRateOverrides }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '保存模型算力定价失败')
+      setNotice('✓ 已保存各模型单张算力点定价与上游批发成本基准，前台评测与生图已实时生效')
+      onSettingsChanged?.()
       await loadCockpitAndOverview()
     } catch (err) {
       setError(err.message)
@@ -1218,6 +1269,87 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
                   </div>
                 )}
               </form>
+
+              <div className="td-card">
+                <div className="td-card-head">
+                  <div>
+                    <strong>各模型单张算力点定价表（1024×1024 标准基准）</strong>
+                    <p>除创始平台超级管理员外，个人与企业全角色统一按「算力点/张」展示与扣减；留空则按下方全局倍率自动折算。</p>
+                  </div>
+                  <button type="button" className="primary-btn slim" disabled={busy} onClick={saveModelCreditPricingMatrix}>
+                    保存模型算力定价
+                  </button>
+                </div>
+                <div className="td-table-wrap">
+                  <table className="td-table">
+                    <thead>
+                      <tr>
+                        <th>画图模型</th>
+                        <th>上游批发成本 ($/张)</th>
+                        <th>对外零售算力 (点/张)</th>
+                        <th>单张毛利预估</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.keys(wholesaleRatesDraft).map((modelId) => {
+                        const modelMeta = (cockpit?.pricingMatrix?.models || []).find((m) => m.id === modelId)
+                        const wholesaleMicros = usdToMicros(wholesaleRatesDraft[modelId] ?? '0.035')
+                        const mult = Number(budgetDraft.retailMultiplier) || 1.25
+                        const autoCredits = Math.round(((wholesaleMicros * mult) / 10_000) * 10) / 10
+                        const explicitStr = String(creditRatesDraft[modelId] ?? '').trim()
+                        const effectiveRetailMicros = explicitStr !== ''
+                          ? creditsToMicros(explicitStr)
+                          : Math.round(wholesaleMicros * mult)
+                        const marginMicros = effectiveRetailMicros - wholesaleMicros
+                        const marginPct = effectiveRetailMicros > 0
+                          ? Math.round((marginMicros / effectiveRetailMicros) * 100)
+                          : 0
+                        return (
+                          <tr key={modelId}>
+                            <td>
+                              <strong>{modelMeta?.label || modelId}</strong>
+                              <small className="workflow-muted" style={{ display: 'block' }}><code>{modelId}</code></small>
+                            </td>
+                            <td>
+                              <div className="rate-input-wrap" style={{ maxWidth: 132 }}>
+                                <em>$</em>
+                                <input
+                                  type="number"
+                                  step="0.001"
+                                  min="0"
+                                  aria-label={`${modelId} 批发美元成本`}
+                                  value={wholesaleRatesDraft[modelId] ?? '0.035'}
+                                  onChange={(e) => setWholesaleRatesDraft((curr) => ({ ...curr, [modelId]: e.target.value }))}
+                                />
+                              </div>
+                            </td>
+                            <td>
+                              <div className="rate-input-wrap" style={{ maxWidth: 148 }}>
+                                <em>⚡</em>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  min="0"
+                                  aria-label={`${modelId} 零售算力点单价`}
+                                  placeholder={`自动 ${autoCredits}`}
+                                  value={creditRatesDraft[modelId] ?? ''}
+                                  onChange={(e) => setCreditRatesDraft((curr) => ({ ...curr, [modelId]: e.target.value }))}
+                                />
+                                <small>点</small>
+                              </div>
+                            </td>
+                            <td>
+                              <span className={`td-role-tag ${marginMicros < 0 ? 'margin-loss' : 'margin-gain'}`}>
+                                {marginMicros >= 0 ? '+' : ''}{formatUsdFromMicros(marginMicros)} ({marginPct}%)
+                              </span>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
 
               <div className="td-card">
                 <strong>平台定价倍率、峰值护栏与 BYOK 全局开关</strong>

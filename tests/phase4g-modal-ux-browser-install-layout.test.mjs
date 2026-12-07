@@ -16,7 +16,7 @@ test('Browser-Aware Install Hub: accurately distinguishes iOS Safari, iOS Edge, 
   )
   assert.equal(iosSafari.os, 'ios')
   assert.equal(iosSafari.browser, 'safari')
-  assert.equal(iosSafari.guideKey, 'ios-safari')
+  assert.equal(iosSafari.guideKey, 'ios-safari-classic')
   assert.match(getBrowserInstallGuide(iosSafari.guideKey).steps[0], /Safari.*分享/)
 
   // 2. iPhone Microsoft Edge (`EdgiOS`)

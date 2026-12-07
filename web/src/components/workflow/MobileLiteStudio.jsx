@@ -296,33 +296,51 @@ export default function MobileLiteStudio({
       </main>
 
       {presetSheetOpen && (
-        <section className="mobile-preset-sheet" aria-label="快捷光影与比例">
-          <div className="mobile-sheet-row">
-            <span>比例</span>
-            <div className="mobile-aspect-pills">
-              {MOBILE_ASPECTS.map(([val, label]) => (
-                <button key={val} type="button" className={size === val ? 'active' : ''} onClick={() => setSize(val)}>
-                  {label}
-                </button>
-              ))}
+        <>
+          <div
+            className="mobile-sheet-backdrop"
+            aria-hidden="true"
+            onClick={() => setPresetSheetOpen(false)}
+          />
+          <section className="mobile-preset-sheet" aria-label="快捷光影与比例">
+            <div className="mobile-sheet-head">
+              <strong>比例与场景光影</strong>
+              <button
+                type="button"
+                className="mobile-sheet-close"
+                aria-label="关闭"
+                onClick={() => setPresetSheetOpen(false)}
+              >
+                ×
+              </button>
             </div>
-          </div>
-          <div className="mobile-sheet-row">
-            <span>场景光影</span>
-            <div className="mobile-scene-pills">
-              {industrySceneOptions.slice(0, 6).map((sc) => (
-                <button
-                  key={sc.value}
-                  type="button"
-                  className={sceneId === sc.value ? 'active' : ''}
-                  onClick={() => { setSceneId(sc.value); setPresetSheetOpen(false) }}
-                >
-                  {sc.label}
-                </button>
-              ))}
+            <div className="mobile-sheet-row">
+              <span>比例</span>
+              <div className="mobile-aspect-pills">
+                {MOBILE_ASPECTS.map(([val, label]) => (
+                  <button key={val} type="button" className={size === val ? 'active' : ''} onClick={() => setSize(val)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        </section>
+            <div className="mobile-sheet-row">
+              <span>场景光影</span>
+              <div className="mobile-scene-pills">
+                {industrySceneOptions.slice(0, 6).map((sc) => (
+                  <button
+                    key={sc.value}
+                    type="button"
+                    className={sceneId === sc.value ? 'active' : ''}
+                    onClick={() => { setSceneId(sc.value); setPresetSheetOpen(false) }}
+                  >
+                    {sc.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+        </>
       )}
 
       {!readOnly && (

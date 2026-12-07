@@ -743,6 +743,9 @@ export function createStudioDatabases(dataDir, options = {}) {
       rateOverrides: (() => {
         try { return JSON.parse(getMeta('model_rate_overrides', '{}')) || {} } catch { return {} }
       })(),
+      creditRateOverrides: (() => {
+        try { return JSON.parse(getMeta('model_credit_rate_overrides', '{}')) || {} } catch { return {} }
+      })(),
     }
   }
 
@@ -774,7 +777,42 @@ export function createStudioDatabases(dataDir, options = {}) {
       }
       setMeta('model_rate_overrides', JSON.stringify(cleanRates))
     }
+    if (patch.creditRateOverrides !== undefined && patch.creditRateOverrides && typeof patch.creditRateOverrides === 'object') {
+      const cleanCreditRates = {}
+      for (const [k, v] of Object.entries(patch.creditRateOverrides)) {
+        const key = String(k || '').trim().slice(0, 80)
+        const num = Number(v)
+        if (key && Number.isFinite(num) && num >= 0 && num <= 100_000_000) {
+          cleanCreditRates[key] = Math.round(num)
+        }
+      }
+      setMeta('model_credit_rate_overrides', JSON.stringify(cleanCreditRates))
+    }
     return getSystemSettings()
+  }
+
+  function getInstalledDevices(userId = '') {
+    const uid = String(userId || '').trim()
+    if (!uid) return []
+    try {
+      const arr = JSON.parse(getMeta(`installed_dev:${uid}`, '[]'))
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []
+    } catch {
+      return []
+    }
+  }
+
+  function recordInstalledDevice(userId = '', osKey = '') {
+    const uid = String(userId || '').trim()
+    const cleanOs = String(osKey || '').trim().toLowerCase().slice(0, 24)
+    if (!uid || !['ios', 'android', 'mac', 'win', 'linux'].includes(cleanOs)) {
+      return getInstalledDevices(uid)
+    }
+    const existing = new Set(getInstalledDevices(uid))
+    existing.add(cleanOs)
+    const next = [...existing]
+    setMeta(`installed_dev:${uid}`, JSON.stringify(next))
+    return next
   }
 
   // Seed optional demo record ONLY when explicitly requested AND production_clean_slate !== '1'.
@@ -2854,6 +2892,8 @@ export function createStudioDatabases(dataDir, options = {}) {
     setMeta,
     getSystemSettings,
     updateSystemSettings,
+    getInstalledDevices,
+    recordInstalledDevice,
     seedDemoDataIfAllowed,
     executeProductionCleanSlate,
     checkpointAll,

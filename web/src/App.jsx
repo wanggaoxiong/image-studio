@@ -2142,7 +2142,7 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -3602,7 +3602,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
               quality,
               count: workflow === 'redesign' ? resultCount : 1,
             }))
-      const estimate = estimateTaskCost({ requests: plannedRequests })
+      const estimate = estimateTaskCost({ requests: plannedRequests, rateOverrides })
       // Only pause for interactive Peak Confirmation on high-tier 4K / multi-image bursts (>= $0.45 single request)
       if (estimate.singlePeakMicros >= 450_000) {
         setPeakConfirmState({ estimate, subjectIds })
@@ -4626,7 +4626,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           {peakConfirmState && (
             <PeakApprovalModal
               estimate={peakConfirmState.estimate}
-              showUsd={serviceMeta?.canEdit !== false}
+              showUsd={serviceMeta?.canViewUsd === true}
               onCancel={() => setPeakConfirmState(null)}
               onConfirm={() => {
                 const pendingIds = peakConfirmState.subjectIds

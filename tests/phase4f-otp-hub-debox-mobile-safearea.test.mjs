@@ -243,8 +243,9 @@ test('Phase 4F Static UI & Safe-Area Gates: iOS viewport-fit=cover, 1-row mobile
     readFile(path.join(root, 'web/src/styles.css'), 'utf8'),
   ])
 
-  // 1. iOS Safe Area & Progressive Blur protection
-  assert.match(indexHtml, /viewport-fit=cover/)
+  // 1. iOS Standalone Web App Top Blur Prevention: `viewport-fit=cover` MUST be absent so iOS 26 Web.app does not overlay its 0~82px status-bar progressive blur over `.studio-appbar`!
+  assert.ok(!indexHtml.includes('viewport-fit=cover'), 'viewport-fit=cover causes iOS 26 Standalone Web App top blur and must be omitted')
+  assert.match(indexHtml, /name="theme-color"/)
   assert.match(stylesCss, /env\(safe-area-inset-top/)
   assert.match(workflowCss, /env\(safe-area-inset-bottom/)
 

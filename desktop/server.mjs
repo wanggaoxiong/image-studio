@@ -843,6 +843,7 @@ function formatConfigPayload(runtimeConfig, extra = {}, webAuth = null) {
       ? 'user-byok-vault'
       : (tenantByok?.configured && !isPlatformKeyManager ? 'tenant-byok-vault' : runtimeConfig.source),
     canEdit: isPlatformKeyManager ? runtimeConfig.canEdit : false,
+    canViewUsd: isPlatformKeyManager,
     allowSessionByok: allowPersonalByok,
     activeProfileId: runtimeConfig.activeProfileId,
     activeProfileName: runtimeConfig.activeProfileName,
@@ -1252,6 +1253,37 @@ async function executeProviderWithPoolFailover({
   throw lastErr || new Error('无可用上游模型节点')
 }
 
+function computePricingMatrix() {
+  const settings = studioDb.getSystemSettings()
+  const customModels = getCustomModels()
+  const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
+  const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
+  const rateOverrides = settings.rateOverrides || {}
+  const creditRateOverrides = settings.creditRateOverrides || {}
+  const wholesaleEffective = { ...defaultRates, ...rateOverrides }
+  const mult = isSaasMode ? (settings.platformRetailMultiplier || 1.25) : 1.0
+  const retailRates = {}
+  const allKeys = new Set([...Object.keys(wholesaleEffective), ...Object.keys(creditRateOverrides)])
+  for (const k of allKeys) {
+    const explicitCreditMicros = creditRateOverrides[k]
+    if (explicitCreditMicros !== undefined && explicitCreditMicros !== null && Number.isFinite(Number(explicitCreditMicros))) {
+      retailRates[k] = Math.max(0, Math.round(Number(explicitCreditMicros)))
+    } else {
+      retailRates[k] = Math.round((Number(wholesaleEffective[k]) || 35_000) * mult)
+    }
+  }
+  return {
+    settings,
+    customModels,
+    defaultRates,
+    rateOverrides,
+    creditRateOverrides,
+    wholesaleEffective,
+    retailRates,
+    retailMultiplier: mult,
+  }
+}
+
 async function executeTrackedGeneration({
   mode,
   effectiveConfig,
@@ -1285,7 +1317,7 @@ async function executeTrackedGeneration({
 
   const runPromise = (async () => {
     const callStartedMs = Date.now()
-    const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
+    const { rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
     const customDef = (effectiveConfig.customModels || []).find((m) => m.id === effectiveConfig.model)
     const customPricingMicros = customDef?.basePriceMicros ?? null
     const imageCount = normalizeImageCount(payload.n)
@@ -1293,6 +1325,10 @@ async function executeTrackedGeneration({
     const resolvedQuality = payload.quality || getModelCapabilities(effectiveConfig.capabilityModel, effectiveConfig.customModels).defaultQuality
     const resolvedBg = resolveRequestedBackground(effectiveConfig, payload.background)
     const safeMult = billingSource === 'platform' ? Math.max(1.0, Number(retailMultiplier) || 1.0) : 1.0
+    const hasExplicitCreditRate = billingSource === 'platform' && (
+      Object.prototype.hasOwnProperty.call(creditRateOverrides, effectiveConfig.model) ||
+      Object.prototype.hasOwnProperty.call(creditRateOverrides, effectiveConfig.capabilityModel)
+    )
 
     const baseReservedMicros = singleImageEstimateMicros({
       model: effectiveConfig.model,
@@ -1302,7 +1338,16 @@ async function executeTrackedGeneration({
       customPricingMicros,
       rateOverrides,
     }) * imageCount
-    const reservedMicros = Math.round(baseReservedMicros * safeMult)
+    const reservedMicros = hasExplicitCreditRate
+      ? singleImageEstimateMicros({
+          model: effectiveConfig.model,
+          capabilityModel: effectiveConfig.capabilityModel,
+          size: resolvedSize,
+          quality: resolvedQuality,
+          customPricingMicros,
+          rateOverrides: retailRates,
+        }) * imageCount
+      : Math.round(baseReservedMicros * safeMult)
 
     const ledger = studioDb.reserveLedger({
       idempotencyKey: payload.idempotencyKey || generateSortableId('idem'),
@@ -1344,18 +1389,28 @@ async function executeTrackedGeneration({
         userId,
       })
 
+      const actualCount = result.images?.length || imageCount
       const reconciled = reconcileUsageCost({
         model: effectiveConfig.model,
         capabilityModel: effectiveConfig.capabilityModel,
         size: resolvedSize,
         quality: resolvedQuality,
-        count: result.images?.length || imageCount,
+        count: actualCount,
         upstreamUsage: result.usage,
         customPricingMicros,
         rateOverrides,
       })
       const upstreamCostMicros = billingSource === 'platform' ? reconciled.settledMicros : 0
-      const finalSettledMicros = Math.round(reconciled.settledMicros * safeMult)
+      const finalSettledMicros = hasExplicitCreditRate
+        ? singleImageEstimateMicros({
+            model: effectiveConfig.model,
+            capabilityModel: effectiveConfig.capabilityModel,
+            size: resolvedSize,
+            quality: resolvedQuality,
+            customPricingMicros,
+            rateOverrides: retailRates,
+          }) * actualCount
+        : Math.round(reconciled.settledMicros * safeMult)
 
       studioDb.settleLedger(ledger.id, {
         settledMicros: finalSettledMicros,
@@ -1839,6 +1894,8 @@ async function handleRequest(request, response) {
         brandSettings: effectiveBrand,
         otpSelfSignupEnabled: isSaasMode,
         otpChannels: authRbac.getPublicOtpCapabilities(),
+        installedDevices: studioDb.getInstalledDevices(webAuth?.user?.id || 'local'),
+        canViewUsd: !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin),
         oauthConfigured: Boolean(process.env.OAUTH_ISSUER_URL),
       })
       return
@@ -2223,7 +2280,15 @@ async function handleRequest(request, response) {
       return
     }
 
-    // 9.6 Cross-Device Cloud Recipe / Template Sync (`/api/user/templates`)
+    // 9.6 Cross-Device Cloud Recipe / Template Sync (`/api/user/templates`) + Installed Device Anti-Duplication (`/api/user/installed-device`)
+    if (requestPathname === '/api/user/installed-device' && request.method === 'POST') {
+      const body = await parseJsonBody(request)
+      const uid = webAuth?.user?.id || 'local'
+      const installedDevices = studioDb.recordInstalledDevice(uid, body.os || '')
+      sendJson(response, 200, { ok: true, installedDevices })
+      return
+    }
+
     if (requestPathname === '/api/user/templates') {
       const uid = webAuth?.user?.id || 'local'
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
@@ -2424,59 +2489,76 @@ async function handleRequest(request, response) {
       const uid = isAuthMode ? webAuth?.user?.id : null
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       const summary = studioDb.getTodaySummary(uid, wsId)
-      const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
-      sendJson(response, 200, { ...summary, rateOverrides })
+      const { rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
+      const canViewUsd = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
+      sendJson(response, 200, {
+        ...summary,
+        canViewUsd,
+        rateOverrides: canViewUsd ? rateOverrides : retailRates,
+        creditRateOverrides: canViewUsd ? creditRateOverrides : {},
+        retailRates,
+      })
       return
     }
 
     if (requestPathname === '/api/finops/rates') {
       if (request.method === 'GET') {
-        const settings = studioDb.getSystemSettings()
-        const customModels = getCustomModels()
-        const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
-        const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
-        const rateOverrides = settings.rateOverrides || {}
-        const rawEffective = { ...defaultRates, ...rateOverrides }
+        const {
+          defaultRates,
+          rateOverrides,
+          creditRateOverrides,
+          wholesaleEffective,
+          retailRates,
+          retailMultiplier,
+        } = computePricingMatrix()
         const isSuperAdmin = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
-        const mult = isSaasMode ? (settings.platformRetailMultiplier || 1.25) : 1.0
 
-        // Role-based wholesale protection: external SaaS customers only see retail credit rates, NEVER wholesale base overrides or platform markup!
-        if (isSaasMode && !isSuperAdmin) {
-          const retailRates = Object.fromEntries(
-            Object.entries(rawEffective).map(([k, v]) => [k, Math.round((Number(v) || 0) * mult)]),
-          )
+        // Strict Role Protection: ONLY Platform Founder (`isPlatformSuperadmin`) sees wholesale USD base rates; all other roles strictly see retail Credits (`retailRates`)!
+        if (!isSuperAdmin) {
           sendJson(response, 200, {
+            canViewUsd: false,
             defaultRates: retailRates,
             rateOverrides: {},
+            creditRateOverrides,
+            retailRates,
             effectiveRates: retailRates,
             retailMultiplier: 1.0,
             wholesaleRedacted: true,
-            canEdit: false,
+            canEdit: !isSaasMode && ['owner', 'admin'].includes(webAuth?.user?.role),
           })
           return
         }
 
         sendJson(response, 200, {
+          canViewUsd: true,
+          wholesaleRedacted: false,
           defaultRates,
           rateOverrides,
-          effectiveRates: rawEffective,
-          retailMultiplier: mult,
-          canEdit: !isAuthMode || (isSaasMode ? isSuperAdmin : ['owner', 'admin'].includes(webAuth?.user?.role)),
+          creditRateOverrides,
+          retailRates,
+          effectiveRates: wholesaleEffective,
+          retailMultiplier,
+          canEdit: true,
         })
         return
       }
       if (request.method === 'POST') {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: isSaasMode })
         const body = await parseJsonBody(request)
-        const updated = studioDb.updateSystemSettings({ rateOverrides: body.rateOverrides || {} })
-        const customModels = getCustomModels()
-        const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
-        const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
+        const patch = {}
+        if (body.rateOverrides !== undefined) patch.rateOverrides = body.rateOverrides || {}
+        if (body.creditRateOverrides !== undefined) patch.creditRateOverrides = body.creditRateOverrides || {}
+        studioDb.updateSystemSettings(patch)
+        const matrix = computePricingMatrix()
         sendJson(response, 200, {
           ok: true,
-          defaultRates,
-          rateOverrides: updated.rateOverrides,
-          effectiveRates: { ...defaultRates, ...updated.rateOverrides },
+          canViewUsd: !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin),
+          defaultRates: matrix.defaultRates,
+          rateOverrides: matrix.rateOverrides,
+          creditRateOverrides: matrix.creditRateOverrides,
+          retailRates: matrix.retailRates,
+          effectiveRates: matrix.wholesaleEffective,
+          retailMultiplier: matrix.retailMultiplier,
         })
         return
       }
@@ -2487,17 +2569,19 @@ async function handleRequest(request, response) {
       const uid = isAuthMode ? webAuth?.user?.id : null
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       const today = studioDb.getTodaySummary(uid, wsId)
-      const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
+      const canViewUsd = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
+      const { wholesaleEffective, retailRates } = computePricingMatrix()
+      const useRetailCredits = !canViewUsd || body.billingMode === 'credits'
       const estimate = estimateTaskCost({
         requests: Array.isArray(body.requests) ? body.requests : [],
-        rateOverrides,
+        rateOverrides: useRetailCredits ? retailRates : wholesaleEffective,
         singlePeakWarnMicros: today.singlePeakWarnMicros,
         dailySpentMicros: today.todayMicros,
         dailyBudgetMicros: today.dailyBudgetMicros,
         monthlySpentMicros: today.monthMicros,
         monthlyBudgetMicros: today.monthlyBudgetMicros,
       })
-      sendJson(response, 200, estimate)
+      sendJson(response, 200, { ...estimate, canViewUsd })
       return
     }
 
@@ -3061,6 +3145,7 @@ async function handleRequest(request, response) {
         const upstreams = studioDb.listUpstreamGateways()
         const traces = studioDb.queryRequestTraces({ limit: 30 })
         const tel24h = studioDb.queryFourLayerTelemetry({ windowHours: 24 })
+        const matrix = computePricingMatrix()
         sendJson(response, 200, {
           business,
           vmCapacity,
@@ -3072,6 +3157,15 @@ async function handleRequest(request, response) {
             hasApiKey: runtimeConfig.hasApiKey,
             maskedApiKey: runtimeConfig.maskedApiKey || '',
             isFoundryGuard: /foundry|guard/i.test(String(runtimeConfig.baseUrl || '')),
+          },
+          pricingMatrix: {
+            models: listModels({ customModels: matrix.customModels }),
+            defaultRates: matrix.defaultRates,
+            rateOverrides: matrix.rateOverrides,
+            creditRateOverrides: matrix.creditRateOverrides,
+            wholesaleEffective: matrix.wholesaleEffective,
+            retailRates: matrix.retailRates,
+            retailMultiplier: matrix.retailMultiplier,
           },
           upstreams,
           traces,

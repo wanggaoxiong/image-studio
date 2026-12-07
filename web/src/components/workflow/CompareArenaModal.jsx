@@ -38,11 +38,11 @@ export default function CompareArenaModal({
   useEffect(() => {
     apiFetch('/api/finops/rates').then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (!d) return
-      // Non-founder SaaS roles receive retail-scaled `effectiveRates` with `wholesaleRedacted: true` and `canEdit: false`
-      const isFounderOrLocal = Boolean(d.canEdit && !d.wholesaleRedacted)
-      setCanEditRates(Boolean(d.canEdit))
+      // Strict Fail-Closed: ONLY Platform Founder / Local Desktop (`canViewUsd === true`) sees USD or rate edit button; all other roles strictly see Credits (`retailRates`)!
+      const isFounderOrLocal = Boolean(d.canViewUsd)
+      setCanEditRates(Boolean(isFounderOrLocal && d.canEdit))
       setShowUsdPricing(isFounderOrLocal)
-      setRateOverrides(isFounderOrLocal ? (d.rateOverrides || {}) : (d.effectiveRates || {}))
+      setRateOverrides(isFounderOrLocal ? (d.effectiveRates || d.rateOverrides || {}) : (d.retailRates || d.effectiveRates || {}))
     }).catch(() => {})
     apiFetch('/api/providers').then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (d?.customModels) setCustomModels(d.customModels)
@@ -425,8 +425,12 @@ export default function CompareArenaModal({
         {rateModalOpen && (
           <RateCardModal
             onClose={() => setRateModalOpen(false)}
-            onSaved={(effective) => {
-              setRateOverrides(effective || {})
+            onSaved={(retailOrEffective, fullData) => {
+              if (showUsdPricing) {
+                setRateOverrides(fullData?.effectiveRates || retailOrEffective || {})
+              } else {
+                setRateOverrides(fullData?.retailRates || retailOrEffective || {})
+              }
             }}
           />
         )}
