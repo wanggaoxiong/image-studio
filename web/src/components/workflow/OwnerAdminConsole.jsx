@@ -9,7 +9,7 @@ import { formatUsdFromMicros, usdToMicros } from '../../../shared/finops-estimat
 // 2) Minimal Source Bundle & Multi-Platform Build Commands/Scripts
 // 3) Custom Model Registration, Orthogonal BYOK Switch, FinOps Budgets & Orphan Asset GC
 // 4) Team RBAC (Owner/Admin/Creator/Viewer), Quotas, Instant Freeze & 4-Layer Telemetry Ledger
-export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
+export default function OwnerAdminConsole({ standalonePage = false, onClose, onSettingsChanged }) {
   const [tab, setTab] = useState('releases')
   const [overview, setOverview] = useState(null)
   const [releases, setReleases] = useState([])
@@ -36,6 +36,11 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
     seedCreditsUsd: '0.30',
   })
   const [tenants, setTenants] = useState([])
+  const [redemptionCodes, setRedemptionCodes] = useState([])
+  const [flaggedShares, setFlaggedShares] = useState([])
+  const [codeDraft, setCodeDraft] = useState({ planTier: 'pro', creditsUsd: '10', count: '1', note: '' })
+  const [hasBlindCodes, setHasBlindCodes] = useState(0)
+  const blindCodesRef = useRef('')
   const [latestInviteUrl, setLatestInviteUrl] = useState('')
   const [latestFirstLoginInfo, setLatestFirstLoginInfo] = useState(null)
   const [hasBlindTempPassFor, setHasBlindTempPassFor] = useState('')
@@ -85,6 +90,8 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
     }
     if (tab === 'tenants') {
       apiFetch('/api/admin/tenants').then((r) => r.json()).then((d) => setTenants(d.tenants || [])).catch(() => {})
+      apiFetch('/api/admin/redemption-codes').then((r) => r.json()).then((d) => setRedemptionCodes(d.codes || [])).catch(() => {})
+      apiFetch('/api/admin/moderation/shares').then((r) => r.json()).then((d) => setFlaggedShares(d.shares || [])).catch(() => {})
     }
     if (tab === 'telemetry') {
       apiFetch('/api/admin/telemetry?hours=24').then((r) => r.json()).then(setTelemetry).catch(() => {})
@@ -383,6 +390,59 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
     }
   }
 
+  async function handleIssueCodes(e) {
+    e.preventDefault()
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await apiFetch('/api/admin/redemption-codes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          planTier: codeDraft.planTier,
+          creditsMicros: usdToMicros(codeDraft.creditsUsd),
+          count: Number(codeDraft.count) || 1,
+          note: codeDraft.note,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '签发激活码失败')
+      setRedemptionCodes(data.codes || [])
+      if (Array.isArray(data.rawCodes) && data.rawCodes.length > 0) {
+        blindCodesRef.current = data.rawCodes.join('\n')
+        setHasBlindCodes(data.rawCodes.length)
+        const copied = await copyTextSafely(blindCodesRef.current)
+        setNotice(copied.ok
+          ? `✓ 已签发 ${data.rawCodes.length} 张激活码并自动盲复制到剪贴板（库内仅存哈希，页面掩码防截屏）`
+          : `✓ 已签发 ${data.rawCodes.length} 张激活码，请点击「盲复制本批卡密」`)
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleShareQuarantine(item) {
+    setBusy(true); setError('')
+    try {
+      const res = await apiFetch('/api/admin/moderation/quarantine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: item.token,
+          quarantined: !item.quarantinedAt,
+          reason: '平台风控人工复核',
+        }),
+      })
+      if (res.ok) {
+        const list = await (await apiFetch('/api/admin/moderation/shares')).json()
+        setFlaggedShares(list.shares || [])
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function mutateMember(action, user, extra = {}) {
     setBusy(true); setError('')
     try {
@@ -447,15 +507,18 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
     }
   }
 
-  return (
-    <WorkflowModal label="Owner 管理控制台" onClose={onClose}>
-      <section className="workflow-dialog admin-console-dialog td-fixed-console">
+  const consoleInner = (
+      <section className={`workflow-dialog admin-console-dialog ${standalonePage ? 'ops-standalone-console' : 'td-fixed-console'}`}>
         <header className="td-modal-header">
           <div>
-            <h2>系统治理与管理控制台</h2>
-            <p>面向运维（SRE）、IT 安全与财务对账（FinOps）的统一控制平面。</p>
+            <h2>{standalonePage ? 'Image Studio · 平台超管运营中心 (/ops)' : '系统治理与管理控制台'}</h2>
+            <p>面向平台运营（SaaS 租户/卡密/风控）、SRE 自愈发布与财务对账（FinOps）的独立控制平面。</p>
           </div>
-          <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
+          {onClose && (
+            <button type="button" className="td-close-btn" onClick={onClose}>
+              {standalonePage ? '← 返回创作工作台' : '关闭'}
+            </button>
+          )}
         </header>
 
         <div className="td-console-shell">
@@ -859,6 +922,49 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                 <div className="td-subtle-note">
                   <strong>SaaS 多租户正交变现总控：</strong>在此管理所有客户空间（<code>Workspace</code>）的套餐档位、充值平台算力点（单向消费不可提现）、独立切换「平台模型池 / 企业加密 BYOK / 个人 BYOK / 白标审稿门面」四大正交开关。
                 </div>
+                <form className="td-card" onSubmit={handleIssueCodes}>
+                  <strong>批量签发套餐兑换码 / 算力充值卡密（零二清合规收款配套）</strong>
+                  <div className="td-form-grid-3">
+                    <label className="td-field">
+                      <span>解锁套餐档位</span>
+                      <select value={codeDraft.planTier} onChange={(e) => setCodeDraft((d) => ({ ...d, planTier: e.target.value }))}>
+                        <option value="">纯算力充值卡（不改档位）</option>
+                        <option value="pro">升级 Pro 个人专业版</option>
+                        <option value="team">升级 Team 企业团队版</option>
+                        <option value="enterprise">升级 Enterprise 旗舰版</option>
+                      </select>
+                    </label>
+                    <label className="td-field">
+                      <span>附赠/充值算力金额 (USD)</span>
+                      <input type="number" min="0" step="1" value={codeDraft.creditsUsd} onChange={(e) => setCodeDraft((d) => ({ ...d, creditsUsd: e.target.value }))} />
+                    </label>
+                    <label className="td-field">
+                      <span>生成张数 (1~50)</span>
+                      <input type="number" min="1" max="50" value={codeDraft.count} onChange={(e) => setCodeDraft((d) => ({ ...d, count: e.target.value }))} />
+                    </label>
+                  </div>
+                  <div className="td-card-foot">
+                    <small className="workflow-muted">生成后仅存 SHA-256 哈希，页面仅展示掩码 <code>PRO-••••-XXXX</code>。</small>
+                    <div className="workflow-toolbar">
+                      {hasBlindCodes > 0 && (
+                        <button type="button" onClick={() => copyCmd('rcodes', blindCodesRef.current)}>
+                          {copyId === 'rcodes' ? '✓ 已盲复制卡密' : `盲复制刚签发的 ${hasBlindCodes} 张卡密`}
+                        </button>
+                      )}
+                      <button type="submit" className="primary-btn" disabled={busy}>签发并盲复制卡密</button>
+                    </div>
+                  </div>
+                  {redemptionCodes.length > 0 && (
+                    <div className="td-list">
+                      {redemptionCodes.slice(0, 6).map((c, idx) => (
+                        <div key={`${c.codeHint}-${idx}`} className="td-list-row">
+                          <span><code>{c.codeHint}</code> · {c.planTier || '算力卡'} · +{formatUsdFromMicros(c.creditsMicros)} · 已兑 {c.usedCount}/{c.maxUses}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </form>
+
                 <div className="td-card">
                   <strong>全站租户空间台账（{tenants.length} 个空间）</strong>
                   {tenants.length === 0 ? (
@@ -891,6 +997,26 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                               {t.allowTenantByok ? '关企业BYOK' : '开企业BYOK'}
                             </button>
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="td-card">
+                  <strong>公网分享链接违规举报与风控熔断（保护主域名防微信连坐）</strong>
+                  {flaggedShares.length === 0 ? (
+                    <p className="workflow-muted">当前无被举报或隔离的分享短链（满 3 次举报将自动触发风控隔离）。</p>
+                  ) : (
+                    <div className="td-list">
+                      {flaggedShares.map((s) => (
+                        <div key={s.token} className="td-list-row">
+                          <span>
+                            <strong>{s.title}</strong> (<code>/s/{s.token.slice(0, 6)}…</code>)
+                            {' · '}被举报 {s.reportedCount} 次 · {s.quarantinedAt ? '已熔断下架' : '在线'}
+                          </span>
+                          <button type="button" className={s.quarantinedAt ? '' : 'danger'} onClick={() => handleToggleShareQuarantine(s)}>
+                            {s.quarantinedAt ? '解封恢复' : '立即熔断'}
+                          </button>
                         </div>
                       ))}
                     </div>
@@ -947,6 +1073,14 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
           </div>
         </div>
       </section>
+  )
+
+  if (standalonePage) {
+    return <div className="ops-standalone-page">{consoleInner}</div>
+  }
+  return (
+    <WorkflowModal label="Owner 管理控制台" onClose={onClose}>
+      {consoleInner}
     </WorkflowModal>
   )
 }

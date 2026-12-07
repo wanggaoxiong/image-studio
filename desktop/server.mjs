@@ -3,13 +3,15 @@ import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/prom
 import os from 'node:os'
 import path from 'node:path'
 import { existsSync } from 'node:fs'
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { URL, fileURLToPath } from 'node:url'
 import { assertSafeEndpointUrl, safeUpstreamFetch } from './lib/ssrf-guard.mjs'
 import { maskSecret, openSecret, sealSecret } from './lib/secret-vault.mjs'
 import { scanOrphanAssets, sweepOrphanAssets } from './lib/asset-gc.mjs'
 import { createStudioDatabases, describeDeploymentTopology, generateSortableId, normalizeStudioMode } from './lib/db-core.mjs'
 import { createAuthRbacController, formatSessionCookie, parseCookies, SESSION_COOKIE_NAME } from './lib/auth-rbac.mjs'
+import { createBlobStore, isBlobUri } from './lib/blob-store.mjs'
+import { assertSafeCreativeContent } from './lib/content-safety.mjs'
 import { renderReadOnlyShareHtml, renderShareNotFoundHtml } from './lib/share-page.mjs'
 import { signGuardianRequest, verifyGuardianSignature } from './lib/guardian-hmac.mjs'
 import { buildPlatformScript } from './lib/build-scripts.mjs'
@@ -58,8 +60,16 @@ const allowSessionByokEnv = process.env.ALLOW_SESSION_BYOK !== '0'
 const studioAccessToken = String(process.env.STUDIO_ACCESS_TOKEN || '').trim()
 const guardianSidecarUrl = String(process.env.GUARDIAN_SIDECAR_URL || '').trim().replace(/\/+$/, '')
 const guardianSharedSecret = String(process.env.GUARDIAN_SHARED_SECRET || '').trim()
+const appPublicHost = String(process.env.APP_PUBLIC_HOST || '').trim().toLowerCase()
+const sharePublicHost = String(process.env.SHARE_PUBLIC_HOST || '').trim().toLowerCase()
+const opsAdminHost = String(process.env.OPS_ADMIN_HOST || '').trim().toLowerCase()
+const trustCloudflareTunnel = process.env.TRUST_CLOUDFLARE_TUNNEL === '1'
+const paymentWebhookSecret = String(process.env.PAYMENT_WEBHOOK_SECRET || '').trim()
+const maxConcurrentJobs = Math.max(1, Math.min(32, Number(process.env.MAX_CONCURRENT_JOBS) || 6))
 
 const studioDb = createStudioDatabases(dataDir)
+studioDb.recoverInterruptedJobsOnBoot()
+const blobStore = createBlobStore({ rootDir: dataDir })
 const authRbac = createAuthRbacController(studioDb, vaultOptions)
 if (process.env.SEED_DEMO_DATA === '1') {
   studioDb.seedDemoDataIfAllowed('demo')
@@ -677,7 +687,40 @@ async function callGuardianSidecar(method, pathname, bodyObj = null) {
 
 const sessionToken = process.env.SESSION_TOKEN || randomBytes(32).toString('hex')
 const trustedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map((item) => item.trim()).filter(Boolean))
-const configuredAllowedHosts = new Set((process.env.ALLOWED_HOSTS || '').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean))
+const configuredAllowedHosts = new Set([
+  ...(process.env.ALLOWED_HOSTS || '').split(',').map((item) => item.trim().toLowerCase()),
+  appPublicHost,
+  sharePublicHost,
+  opsAdminHost,
+].filter(Boolean))
+
+function normalizeBareHost(rawHost = '') {
+  const normalized = String(rawHost || '').trim().toLowerCase()
+  if (!normalized) return ''
+  return normalized.startsWith('[')
+    ? normalized.slice(0, normalized.indexOf(']') + 1)
+    : normalized.split(':')[0]
+}
+
+function isPrivateOrLoopbackSocketIp(remoteAddress = '') {
+  const ip = String(remoteAddress || '').replace(/^::ffff:/, '').trim()
+  if (!ip || ip === '127.0.0.1' || ip === '::1') return true
+  if (ip.startsWith('10.') || ip.startsWith('192.168.')) return true
+  const m172 = /^172\.(\d{1,3})\./.exec(ip)
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
+  if (ip.startsWith('fc') || ip.startsWith('fd')) return true
+  return false
+}
+
+function resolveClientIp(request) {
+  const sockIp = String(request.socket?.remoteAddress || '').trim()
+  if (trustCloudflareTunnel && isPrivateOrLoopbackSocketIp(sockIp)) {
+    const cfIp = String(request.headers['cf-connecting-ip'] || '').trim()
+    if (cfIp) return cfIp.slice(0, 64)
+  }
+  const realIp = isPrivateOrLoopbackSocketIp(sockIp) ? String(request.headers['x-real-ip'] || '').trim() : ''
+  return (realIp || sockIp || 'unknown').slice(0, 64)
+}
 
 function constantTimeEquals(input, expected) {
   const a = Buffer.from(String(input || ''))
@@ -883,7 +926,28 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
 
 const idempotencyInFlight = new Map()
 const idempotencyCompleted = new Map()
-const asyncGenerationJobs = new Map()
+let activeRunningJobs = 0
+const pendingJobWaiters = []
+
+function acquireJobSlot(priority = 10) {
+  if (activeRunningJobs < maxConcurrentJobs) {
+    activeRunningJobs += 1
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    pendingJobWaiters.push({ priority, resolve })
+    pendingJobWaiters.sort((a, b) => b.priority - a.priority)
+  })
+}
+
+function releaseJobSlot() {
+  const next = pendingJobWaiters.shift()
+  if (next) {
+    next.resolve()
+  } else {
+    activeRunningJobs = Math.max(0, activeRunningJobs - 1)
+  }
+}
 
 function rememberIdempotentResult(cacheKey, outcome) {
   if (!cacheKey) return
@@ -1035,7 +1099,11 @@ async function handleRequest(request, response) {
   let loggedEndpoint = ''
   try {
     const actualPort = server.address().port
-    const requestHost = String(request.headers.host || '').trim()
+    const rawHostHeader = String(request.headers.host || '').trim()
+    const forwardedHost = (trustCloudflareTunnel && isPrivateOrLoopbackSocketIp(request.socket?.remoteAddress))
+      ? String(request.headers['x-forwarded-host'] || '').split(',')[0].trim()
+      : ''
+    const requestHost = forwardedHost || rawHostHeader
     if (!isAllowedHostHeader(requestHost, actualPort)) {
       sendJson(response, 403, { error: '不允许的 Host' }); return
     }
@@ -1043,6 +1111,9 @@ async function handleRequest(request, response) {
     const parsedUrl = new URL(request.url || '/', `http://${requestHost}`)
     const requestPathname = parsedUrl.pathname
     loggedEndpoint = requestPathname
+    const bareReqHost = normalizeBareHost(requestHost)
+    const isShareDomainReq = Boolean(sharePublicHost && (requestHost.toLowerCase() === sharePublicHost || bareReqHost === sharePublicHost))
+    const isOpsDomainReq = Boolean(opsAdminHost && (requestHost.toLowerCase() === opsAdminHost || bareReqHost === opsAdminHost))
 
     // 1. Container & Sidecar Health Probe (blocks spoofed public proxy headers on loopback)
     if (request.method === 'GET' && requestPathname === '/api/health') {
@@ -1055,6 +1126,7 @@ async function handleRequest(request, response) {
         sendJson(response, 200, {
           ok: quick?.quick_check === 'ok',
           dbHealthy: quick?.quick_check === 'ok',
+          blobDriver: blobStore.driver,
           version: versionInfo.version,
           gitShortSha: versionInfo.gitShortSha,
         })
@@ -1075,45 +1147,123 @@ async function handleRequest(request, response) {
       sendJson(response, 200, studioDb.checkpointAll()); return
     }
 
-    // 3. Public Read-Only WeChat Share Snapshot (`/s/:token` & `/s/:token/og.png`)
-    if (request.method === 'GET' && requestPathname.startsWith('/s/')) {
+    // 2.5 Strict Public Share Domain Isolation (`s.yourdomain.com`):
+    // Strips cookies and blocks ALL workbench, auth, and admin surfaces on the public UGC share domain!
+    if (isShareDomainReq) {
+      delete request.headers.cookie
+      delete request.headers.authorization
+      const allowedOnShareHost =
+        requestPathname.startsWith('/s/') ||
+        requestPathname === '/favicon.svg' ||
+        requestPathname === '/apple-touch-icon.png' ||
+        requestPathname.startsWith('/api/brand/')
+      if (!allowedOnShareHost) {
+        sendJson(response, 404, { error: '公开审稿短链域名不提供后台与创作服务。' })
+        return
+      }
+    }
+
+    // 2.8 External HMAC-Verified Payment Webhook (`POST /api/webhooks/payment` — Stripe / WeChat / Billing Gateway)
+    if (request.method === 'POST' && requestPathname === '/api/webhooks/payment') {
+      if (!paymentWebhookSecret) {
+        sendJson(response, 503, { error: '支付回调密钥 (PAYMENT_WEBHOOK_SECRET) 未配置。' }); return
+      }
+      const rawBody = await readBody(request)
+      const providedSig = String(request.headers['x-payment-signature'] || '').trim().replace(/^sha256=/i, '')
+      const computedHmac = createHmac('sha256', paymentWebhookSecret).update(rawBody).digest('hex')
+      if (!constantTimeEquals(providedSig, computedHmac)) {
+        sendJson(response, 401, { error: '支付回调签名校验未通过。' }); return
+      }
+      const payload = JSON.parse(rawBody || '{}')
+      const outcome = studioDb.applyIdempotentPaymentWebhook({
+        provider: payload.provider || 'stripe',
+        externalEventId: payload.externalEventId || payload.id,
+        workspaceId: payload.workspaceId,
+        amountCents: payload.amountCents,
+        currency: payload.currency || 'USD',
+        creditsMicros: payload.creditsMicros,
+        planTier: payload.planTier || '',
+      })
+      studioDb.recordBusinessEvent({ traceId, actorId: 'payment_webhook', eventName: 'payment_settled', entityId: String(payload.workspaceId || '') })
+      sendJson(response, 200, outcome)
+      return
+    }
+
+    // 3. Public Read-Only WeChat Share Snapshot (`/s/:token`, `/s/:token/og.png`, `/s/:token/before.png`, `POST /s/:token/report`)
+    if (requestPathname.startsWith('/s/')) {
       const rest = requestPathname.slice(3)
-      const isOgImage = rest.endsWith('/og.png')
-      const shareToken = decodeURIComponent(isOgImage ? rest.slice(0, -'/og.png'.length) : rest.replace(/\/+$/, ''))
-      const record = studioDb.getActiveShareLink(shareToken, !isOgImage)
-      if (!record) {
-        response.writeHead(404, {
+      if (request.method === 'POST' && rest.endsWith('/report')) {
+        const repToken = decodeURIComponent(rest.slice(0, -'/report'.length))
+        const body = await parseJsonBody(request)
+        const reported = studioDb.reportShareAbuse(repToken, body.reason || 'public_report')
+        studioDb.recordBusinessEvent({ traceId, actorId: resolveClientIp(request), eventName: 'share_reported', entityId: repToken })
+        sendJson(response, 200, reported)
+        return
+      }
+      if (request.method === 'GET') {
+        const isOgImage = rest.endsWith('/og.png')
+        const isBeforeImage = rest.endsWith('/before.png')
+        const shareToken = decodeURIComponent(
+          isOgImage ? rest.slice(0, -'/og.png'.length)
+            : isBeforeImage ? rest.slice(0, -'/before.png'.length)
+              : rest.replace(/\/+$/, ''),
+        )
+        const record = studioDb.getActiveShareLink(shareToken, !isOgImage && !isBeforeImage)
+        if (!record) {
+          response.writeHead(404, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'private, no-store, max-age=0',
+            'X-Content-Type-Options': 'nosniff',
+          })
+          response.end(renderShareNotFoundHtml())
+          return
+        }
+        if (isOgImage || isBeforeImage) {
+          const sourceRef = isBeforeImage ? record.before_data_url : record.after_data_url
+          let outBuf = null
+          let outMime = 'image/png'
+          if (isBlobUri(sourceRef)) {
+            const loadedBlob = await blobStore.readBlobBuffer(sourceRef)
+            if (loadedBlob) {
+              outBuf = loadedBlob.buffer
+              outMime = loadedBlob.mimeType
+            }
+          } else if (sourceRef && String(sourceRef).startsWith('data:image/')) {
+            const decoded = dataUrlToBuffer(sourceRef)
+            outBuf = decoded.buffer
+            outMime = decoded.mimeType || 'image/png'
+          }
+          if (!outBuf) {
+            response.writeHead(404); response.end('Not Found'); return
+          }
+          response.writeHead(200, {
+            'Content-Type': outMime,
+            'Content-Length': outBuf.byteLength,
+            'Cache-Control': 'private, no-store, max-age=0',
+            'X-Content-Type-Options': 'nosniff',
+          })
+          response.end(outBuf)
+          return
+        }
+        studioDb.recordOpsReach({ channel: 'wechat_share', actionName: record.share_mode === 'live_copy' ? 'view_live_copy' : 'view_share', savedSecondsEst: 45 })
+        const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
+        const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
+        const cspNonce = randomBytes(16).toString('base64')
+        const encTok = encodeURIComponent(shareToken)
+        const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`, brandName, {
+          cspNonce,
+          afterImageUrl: isBlobUri(record.after_data_url) ? `/s/${encTok}/og.png` : record.after_data_url,
+          beforeImageUrl: isBlobUri(record.before_data_url) ? `/s/${encTok}/before.png` : record.before_data_url,
+        })
+        response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'private, no-store, max-age=0',
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${cspNonce}'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         })
-        response.end(renderShareNotFoundHtml())
+        response.end(html)
         return
       }
-      if (isOgImage) {
-        const decoded = dataUrlToBuffer(record.after_data_url)
-        response.writeHead(200, {
-          'Content-Type': decoded.mimeType || 'image/png',
-          'Content-Length': decoded.buffer.byteLength,
-          'Cache-Control': 'private, no-store, max-age=0',
-          'X-Content-Type-Options': 'nosniff',
-        })
-        response.end(decoded.buffer)
-        return
-      }
-      studioDb.recordOpsReach({ channel: 'wechat_share', actionName: record.share_mode === 'live_copy' ? 'view_live_copy' : 'view_share', savedSecondsEst: 45 })
-      const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
-      const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
-      const cspNonce = randomBytes(16).toString('base64')
-      const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`, brandName, { cspNonce })
-      response.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'private, no-store, max-age=0',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-      })
-      response.end(html)
-      return
     }
 
     // 3.2 Enterprise OIDC / SSO Redirect Callback (`/api/auth/sso/:slug/callback`)
@@ -1288,8 +1438,8 @@ async function handleRequest(request, response) {
 
     // 6. Web & Multi-Tenant SaaS Authentication Endpoints (`/api/auth/*`)
     const webAuth = isAuthMode ? authRbac.authenticateRequest(request) : null
-    const isSecureReq = request.headers['x-forwarded-proto'] === 'https'
-    const clientIpHint = String(request.headers['x-real-ip'] || request.socket.remoteAddress || '').slice(0, 64)
+    const isSecureReq = request.headers['x-forwarded-proto'] === 'https' || trustCloudflareTunnel
+    const clientIpHint = resolveClientIp(request)
 
     if (requestPathname === '/api/auth/status' && request.method === 'GET') {
       const settings = studioDb.getSystemSettings()
@@ -1298,6 +1448,8 @@ async function handleRequest(request, response) {
       sendJson(response, 200, {
         studioMode,
         isSaasMode,
+        hostRole: isOpsDomainReq ? 'ops' : 'app',
+        preferAsyncJobs: trustCloudflareTunnel || isSaasMode,
         initialized: isAuthMode ? (isSaasMode ? true : authRbac.hasOwnerInitialized()) : true,
         hasPlatformOwner: isAuthMode ? authRbac.hasOwnerInitialized() : true,
         authenticated: isAuthMode ? Boolean(webAuth) : true,
@@ -1659,22 +1811,44 @@ async function handleRequest(request, response) {
       }
     }
 
-    // 10. Tenant-Isolated Web Projects (`/api/web-projects*`)
+    // 9.5 Self-Serve Plan & Credit Code Redemption (`/api/billing/redeem`)
+    if (requestPathname === '/api/billing/redeem' && request.method === 'POST') {
+      if (!isAuthMode || !webAuth?.user) throw Object.assign(new Error('请先登录后再兑换激活码。'), { status: 401 })
+      const body = await parseJsonBody(request)
+      const wsId = body.workspaceId || webAuth.activeWorkspace?.id || ''
+      const result = studioDb.redeemActivationCode({
+        code: body.code,
+        workspaceId: wsId,
+        userId: webAuth.user.id,
+      })
+      studioDb.recordBusinessEvent({ traceId, actorId: webAuth.user.id, eventName: 'code_redeemed', entityId: wsId })
+      sendJson(response, 200, result)
+      return
+    }
+
+    // 10. Tenant-Isolated & Blob-Externalized Web Projects (`/api/web-projects*`)
     if (requestPathname.startsWith('/api/web-projects')) {
       const uid = webAuth?.user?.id || 'local'
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const blobNs = wsId || uid || 'local'
       if (request.method === 'GET' && requestPathname === '/api/web-projects') {
         const includeBytes = parsedUrl.searchParams.get('includeBytes') === '1'
         sendJson(response, 200, { projects: authRbac.listWebProjects(uid, includeBytes, wsId) }); return
       }
       if (request.method === 'GET' && requestPathname.startsWith('/api/web-projects/')) {
         const projectId = decodeURIComponent(requestPathname.slice('/api/web-projects/'.length))
-        sendJson(response, 200, authRbac.loadWebProject(uid, projectId, wsId)); return
+        const loaded = authRbac.loadWebProject(uid, projectId, wsId)
+        loaded.workspace = await blobStore.hydrateWorkspaceBlobs(loaded.workspace)
+        sendJson(response, 200, loaded)
+        return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects') {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
         const body = await parseJsonBody(request)
-        sendJson(response, 200, authRbac.saveWebProject(uid, body, sanitizeWorkspace, wsId)); return
+        const sanitized = sanitizeWorkspace(body.workspace || { schemaVersion: 1 })
+        const externalized = await blobStore.externalizeWorkspaceBlobs(sanitized, blobNs)
+        sendJson(response, 200, authRbac.saveWebProject(uid, { ...body, workspace: externalized }, (x) => x, wsId))
+        return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects/mutate') {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
@@ -1936,6 +2110,7 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/jobs') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
+      assertSafeCreativeContent([body.prompt])
       const mode = body.kind === 'edit' ? 'edit' : 'generate'
       const runtimeConfig = await getRuntimeConfig()
       const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
@@ -1943,47 +2118,36 @@ async function handleRequest(request, response) {
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
       const idem = String(body.idempotencyKey || generateSortableId('idem')).trim()
-      const existingJob = [...asyncGenerationJobs.values()].find((j) => j.userId === genCtx.userId && j.idempotencyKey === idem)
-      if (existingJob) {
-        sendJson(response, existingJob.status === 'running' ? 202 : 200, { ...existingJob, deduped: true })
+      const tier = webAuth?.activeWorkspace?.planTier || 'pro'
+      const priority = tier === 'enterprise' || tier === 'team' ? 30 : tier === 'pro' ? 20 : 10
+      const { job: jobRecord, created } = studioDb.createOrReusePersistentJob({
+        userId: genCtx.userId,
+        workspaceId: genCtx.workspaceId || '',
+        idempotencyKey: idem,
+        mode,
+        priority,
+      })
+
+      if (!created) {
+        sendJson(response, jobRecord.status === 'running' || jobRecord.status === 'queued' ? 202 : 200, { ...jobRecord, deduped: true })
         return
       }
 
-      const jobId = generateSortableId('job')
-      const jobRecord = {
-        jobId,
-        idempotencyKey: idem,
-        userId: genCtx.userId,
-        mode,
-        status: 'running',
-        stage: '生成处理中',
-        createdAt: new Date().toISOString(),
-        result: null,
-        error: '',
-      }
-      if (asyncGenerationJobs.size >= 200) {
-        const oldestKey = asyncGenerationJobs.keys().next().value
-        if (oldestKey) asyncGenerationJobs.delete(oldestKey)
-      }
-      asyncGenerationJobs.set(jobId, jobRecord)
-
       ;(async () => {
+        await acquireJobSlot(priority)
         try {
+          studioDb.updatePersistentJob(jobRecord.jobId, { status: 'running', stage: '生成处理中' })
           const outcome = await executeTrackedGeneration({
             mode,
             ...genCtx,
             payload: { ...body, idempotencyKey: idem },
             traceId,
           })
-          jobRecord.status = 'succeeded'
-          jobRecord.stage = '已完成'
-          jobRecord.result = outcome
-          jobRecord.finishedAt = new Date().toISOString()
+          studioDb.updatePersistentJob(jobRecord.jobId, { status: 'succeeded', stage: '已完成', result: outcome })
         } catch (err) {
-          jobRecord.status = 'failed'
-          jobRecord.stage = '已失败'
-          jobRecord.error = err.message || '生成失败'
-          jobRecord.finishedAt = new Date().toISOString()
+          studioDb.updatePersistentJob(jobRecord.jobId, { status: 'failed', stage: '已失败', error: err.message || '生成失败' })
+        } finally {
+          releaseJobSlot()
         }
       })()
 
@@ -1998,9 +2162,9 @@ async function handleRequest(request, response) {
 
     if (request.method === 'GET' && requestPathname.startsWith('/api/jobs/')) {
       const jobId = decodeURIComponent(requestPathname.slice('/api/jobs/'.length))
-      const jobRecord = asyncGenerationJobs.get(jobId)
       const userId = webAuth?.user?.id || 'local'
-      if (!jobRecord || jobRecord.userId !== userId) {
+      const jobRecord = studioDb.getPersistentJob(jobId, userId)
+      if (!jobRecord) {
         sendJson(response, 404, { error: '未找到对应异步任务。' })
         return
       }
@@ -2019,6 +2183,7 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/generate') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
+      assertSafeCreativeContent([body.prompt])
       const runtimeConfig = await getRuntimeConfig()
       const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
       const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
@@ -2037,6 +2202,7 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/edit') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
+      assertSafeCreativeContent([body.prompt])
       const runtimeConfig = await getRuntimeConfig()
       const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
       const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
@@ -2055,6 +2221,7 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/compare') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
+      assertSafeCreativeContent([body.prompt])
       const runtimeConfig = await getRuntimeConfig()
       const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
       const allCandidates = runtimeConfig.storedProfilesRaw.length
@@ -2197,9 +2364,13 @@ async function handleRequest(request, response) {
     if (requestPathname === '/api/shares' && request.method === 'POST') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'share:write')
       const body = await parseJsonBody(request)
+      assertSafeCreativeContent([body.title, body.promptExcerpt, ...(Array.isArray(body.overlayLayers) ? body.overlayLayers.map((l) => l?.text) : [])])
       const uid = webAuth?.user?.id || 'local'
       const activeWs = webAuth?.activeWorkspace || null
       const wsId = isSaasMode ? (activeWs?.id || '') : ''
+      const blobNs = wsId || uid || 'shares'
+      const externalBefore = body.beforeDataUrl ? await blobStore.putDataUrl(body.beforeDataUrl, blobNs) : ''
+      const externalAfter = body.afterDataUrl ? await blobStore.putDataUrl(body.afterDataUrl, blobNs) : ''
       const wsBrandName = activeWs?.whiteLabelEnabled && activeWs?.brandSettings?.brandName
         ? activeWs.brandSettings.brandName
         : ''
@@ -2210,8 +2381,8 @@ async function handleRequest(request, response) {
         title: body.title,
         workflowLabel: body.workflowLabel,
         promptExcerpt: body.promptExcerpt,
-        beforeDataUrl: body.beforeDataUrl,
-        afterDataUrl: body.afterDataUrl,
+        beforeDataUrl: externalBefore,
+        afterDataUrl: externalAfter,
         width: body.width,
         height: body.height,
         ttlHours: Number.isFinite(Number(body.ttlHours)) ? Number(body.ttlHours) : 168,
@@ -2220,13 +2391,14 @@ async function handleRequest(request, response) {
         brandNameOverride: wsBrandName || body.brandNameOverride || '',
       })
       studioDb.recordBusinessEvent({ traceId, actorId: uid, eventName: 'share_created', entityId: created.token, meta: { shareMode: created.shareMode } })
-      const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
+      const proto = isSecureReq ? 'https' : 'http'
+      const targetShareHost = sharePublicHost || requestHost
       sendJson(response, 200, {
         ok: true,
         token: created.token,
         shareMode: created.shareMode,
         expiresAt: created.expiresAt,
-        shareUrl: `${proto}://${requestHost}/s/${created.token}`,
+        shareUrl: `${proto}://${targetShareHost}/s/${created.token}`,
       })
       return
     }
@@ -2297,6 +2469,9 @@ async function handleRequest(request, response) {
 
     // 16. Admin & Platform SuperAdmin Console Routes (`/api/admin/*`)
     if (requestPathname.startsWith('/api/admin/')) {
+      if (opsAdminHost && !isOpsDomainReq && !isLoopbackHostHeader(requestHost, actualPort)) {
+        sendJson(response, 403, { error: '平台超管接口仅允许通过专属管理域名 (OPS_ADMIN_HOST) 访问。' }); return
+      }
       // User & Quota endpoints allow Owner + Admin in private `web` mode; in `saas` mode, global user directory requires Platform SuperAdmin!
       if (requestPathname === '/api/admin/users' || requestPathname.startsWith('/api/admin/users/')) {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: isSaasMode })
@@ -2366,6 +2541,39 @@ async function handleRequest(request, response) {
         const body = await parseJsonBody(request)
         const superCtx = webAuth || { user: { id: 'local', role: 'owner', isPlatformSuperadmin: true }, effectiveRole: 'owner' }
         sendJson(response, 200, authRbac.cryptoShredWorkspace(superCtx, body.workspaceId))
+        return
+      }
+
+      if (requestPathname === '/api/admin/redemption-codes') {
+        if (request.method === 'GET') {
+          sendJson(response, 200, { codes: studioDb.listRedemptionCodes() }); return
+        }
+        if (request.method === 'POST') {
+          const body = await parseJsonBody(request)
+          const issued = studioDb.issueRedemptionCodes({
+            planTier: body.planTier || '',
+            creditsMicros: Number(body.creditsMicros || 0),
+            count: Number(body.count || 1),
+            maxUses: Number(body.maxUses || 1),
+            validDays: Number(body.validDays || 90),
+            note: body.note || '',
+            createdBy: webAuth?.user?.id || 'superadmin',
+          })
+          sendJson(response, 200, { ok: true, ...issued, codes: studioDb.listRedemptionCodes() })
+          return
+        }
+      }
+
+      if (requestPathname === '/api/admin/moderation/shares' && request.method === 'GET') {
+        sendJson(response, 200, { shares: studioDb.listFlaggedShares() }); return
+      }
+
+      if (requestPathname === '/api/admin/moderation/quarantine' && request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        sendJson(response, 200, studioDb.setShareQuarantine(body.token, {
+          quarantined: body.quarantined !== false,
+          reason: body.reason || '平台风控处置',
+        }))
         return
       }
 

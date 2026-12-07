@@ -401,7 +401,49 @@
 .prompt-composer-actions button,.voice-trigger-btn,.compact-save,.recovery-chip,.project-error-banner button,.mode-pill,.intent-chip,.td-nav-item,.app-hub-dialog button,.app-hub-dialog .td-role-tag{white-space:nowrap;flex-shrink:0}
 .project-recovery-details p{text-wrap:pretty}
 
+/* Standalone /ops Platform SuperAdmin Portal & Dedicated Mobile Lite Thumb-First Shell */
+.ops-standalone-page{min-height:100dvh;background:var(--bg);padding:20px;display:flex;justify-content:center;align-items:stretch}
+.ops-standalone-console{width:min(1240px,100%)!important;max-height:none!important;height:calc(100dvh - 40px);display:flex;flex-direction:column;overflow:hidden!important;padding:22px 24px!important}
+
+.mobile-lite-shell{height:100%;min-height:calc(100dvh - 52px);display:flex;flex-direction:column;background:var(--bg);color:var(--text);overflow:hidden}
+.mobile-lite-topbar{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line);background:var(--panel);gap:8px}
+.mobile-lite-title{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.mobile-lite-top-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.mobile-pill-btn{border:1px solid var(--line);border-radius:999px;padding:4px 11px;font-size:12px;font-weight:500;background:var(--panel-2);color:var(--text)}
+.mobile-pill-btn.accent{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-deep);font-weight:600}
+.mobile-lite-stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;overflow:hidden}
+.mobile-empty-card{width:100%;max-width:360px;display:grid;gap:14px}
+.mobile-shoot-card{width:100%;padding:32px 18px;border-radius:18px;border:1.5px dashed var(--line-strong);background:var(--panel);color:var(--text);display:grid;justify-items:center;gap:8px;text-align:center}
+.mobile-cam-icon{font-size:28px;line-height:1}
+.mobile-shoot-card strong{font-size:15px}
+.mobile-shoot-card small{font-size:12px;color:var(--muted);line-height:1.5}
+.mobile-starter-chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.mobile-starter-chips button{border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:12px;background:var(--panel);color:var(--muted)}
+.mobile-canvas-frame{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:0}
+.mobile-img-container{position:relative;display:inline-flex;flex:0 1 auto;min-height:0;max-width:100%;max-height:calc(100dvh - 256px)}
+.mobile-stage-img{display:block;max-width:100%;max-height:min(100%,calc(100dvh - 256px));object-fit:contain;border-radius:12px;box-shadow:var(--panel-shadow)}
+.mobile-touch-mask-canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;border-radius:12px}
+.mobile-floating-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;flex-shrink:0}
+.mobile-floating-bar button{border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;background:var(--panel);color:var(--text)}
+.mobile-floating-bar button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-deep);font-weight:600}
+.mobile-ver-stepper{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.mobile-preset-sheet{position:fixed;left:12px;right:12px;bottom:calc(88px + env(safe-area-inset-bottom,0px));z-index:45;padding:12px;border-radius:14px;border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow);display:grid;gap:10px}
+.mobile-sheet-row{display:grid;gap:6px;font-size:11.5px;color:var(--muted)}
+.mobile-aspect-pills,.mobile-scene-pills{display:flex;flex-wrap:wrap;gap:6px}
+.mobile-aspect-pills button,.mobile-scene-pills button{border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:12px;background:var(--panel-2);color:var(--text)}
+.mobile-aspect-pills button.active,.mobile-scene-pills button.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-deep);font-weight:600}
+.mobile-thumb-dock{padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:var(--panel);display:grid;gap:7px}
+.mobile-dock-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mobile-preset-chip,.mobile-photo-tag{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:11.5px;background:var(--panel-2);color:var(--text)}
+.mobile-stage-hint{font-size:11.5px;color:var(--accent-deep);margin-left:auto}
+.mobile-dock-input-row{display:flex;align-items:center;gap:6px;min-width:0}
+.mobile-dock-cam-btn{width:38px;height:38px;flex-shrink:0;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);font-size:17px;display:grid;place-items:center;padding:0}
+.mobile-dock-input-row input[type="text"]{flex:1;min-width:0;height:38px;padding:0 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);color:var(--text);font-size:16px!important}
+.mobile-go-btn{height:38px;padding:0 14px!important;flex-shrink:0}
+
 @media (max-width: 767px) {
+  .ops-standalone-page { padding: 8px; }
+  .ops-standalone-console { height: calc(100dvh - 16px); padding: 14px !important; }
   .today-status-strip:not(.near-limit) { display: none; }
   .task-panel .prompt-composer .prompt-field textarea { height: 112px; min-height: 112px; }
   .logo-studio-body, .td-console-shell, .share-clean-grid, .rate-card-grid, .native-platform-grid, .mobile-install-grid { grid-template-columns: minmax(0, 1fr); }

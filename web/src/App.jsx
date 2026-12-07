@@ -26,7 +26,7 @@ import ImageDimensions from './components/workflow/ImageDimensions.jsx'
 import {exportSettings} from '../shared/export-settings.mjs'
 import { connectionMatches } from '../shared/project-schema.mjs'
 import OutputSettings from './components/OutputSettings.jsx'
-import { apiFetch, getSessionToken, setSessionByokConnection, clearSessionByokConnection, getSessionByokSummary } from './api.js'
+import { apiFetch, executeCloudflareSafeImageJob, getSessionToken, setSessionByokConnection, clearSessionByokConnection, getSessionByokSummary } from './api.js'
 import { BASE_SIZES, MODEL_IDS, canonicalModel, getModelCapabilities, fitDimensions, validateSize, outputCompatibilityErrors } from '../shared/model-capabilities.mjs'
 import { PROVIDERS } from '../shared/provider-registry.mjs'
 import { estimateTaskCost } from '../shared/finops-estimator.mjs'
@@ -3308,12 +3308,9 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
     const attemptId = options.attemptId || crypto.randomUUID()
     const fusionMode = options.fusionMode || (shouldUseMask ? 'pixel-lock' : 'model-full')
     await options.onStage?.('请求处理中')
-    const response = await apiFetch('/api/images/edit', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    let payload
+    try {
+      payload = await executeCloudflareSafeImageJob('edit', {
         idempotencyKey: attemptId,
         workflow: workflowValue,
         prompt: finalPrompt,
@@ -3330,13 +3327,10 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
               dataUrl: maskState.maskDataUrl,
             }
           : undefined,
-      }),
-    })
-
-    const payload = await response.json()
-    if (!response.ok) {
+      }, { onStage: options.onStage })
+    } catch (editErr) {
       if (!options.skipBatchFileUpdate) updateItemStatus(item.id, '失败')
-      throw new Error(payload.error || '图片编辑失败')
+      throw editErr
     }
 
     const images = payload.images || []
@@ -3447,25 +3441,14 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
     }
 
     await onStage?.('请求处理中')
-    const response = await apiFetch('/api/images/generate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        idempotencyKey: attemptId,
-        prompt: effectivePrompt,
-        size: resolvedSizeValue,
-        quality,
-        n: resultCount,
-        background: normalizedBackground,
-      }),
-    })
-
-    const payload = await response.json()
-    if (!response.ok) {
-      throw new Error(payload.error || '图片生成失败')
-    }
+    const payload = await executeCloudflareSafeImageJob('generate', {
+      idempotencyKey: attemptId,
+      prompt: effectivePrompt,
+      size: resolvedSizeValue,
+      quality,
+      n: resultCount,
+      background: normalizedBackground,
+    }, { onStage })
 
     const images = payload.images || []
     if (!images.length) {
@@ -4675,7 +4658,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                     role={completionNotice.tone === 'error' ? 'alert' : 'status'}
                   >
                     <span>{completionNotice.text}</span>
-                    <button type="button" onClick={() => setCompletionNotice(null)}>关闭</button>
+                    <button type="button" onClick={() => setCompletionNotice(null)}>知道了</button>
                   </div>
                 )}
               </div>

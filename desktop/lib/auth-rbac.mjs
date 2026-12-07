@@ -81,7 +81,7 @@ export function formatSessionCookie(rawToken, { secure = false, maxAgeSeconds = 
 
 export function createAuthRbacController(studioDb, vaultOptions = {}, authOptions = {}) {
   const { coreDb } = studioDb
-  const rateLimiter = authOptions.rateLimiter || createAuthRateLimiter(authOptions.rateLimitOptions || {})
+  const rateLimiter = authOptions.rateLimiter || createAuthRateLimiter({ db: coreDb, ...(authOptions.rateLimitOptions || {}) })
   const otpDelivery = authOptions.otpDelivery || createOtpDeliveryAdapter(authOptions.otpOptions || {})
   const allowDevOtpEcho = Boolean(
     authOptions.allowDevOtpEcho ??
@@ -754,12 +754,18 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
 
     coreDb.exec('BEGIN IMMEDIATE')
     try {
+      // Preserve Enterprise Shared Projects (`visibility = 'workspace'`) by transferring ownership to the workspace owner!
+      const fallbackOwner = coreDb.prepare("SELECT id FROM users WHERE role = 'owner' ORDER BY created_at ASC LIMIT 1").get()
+      if (fallbackOwner?.id) {
+        coreDb.prepare("UPDATE web_projects SET owner_user_id = ? WHERE owner_user_id = ? AND visibility = 'workspace'")
+          .run(fallbackOwner.id, target.id)
+      }
       coreDb.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM user_onboarding_tokens WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM user_identities WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM workspace_members WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM user_byok_vault WHERE user_id = ?').run(target.id)
-      coreDb.prepare('DELETE FROM web_projects WHERE owner_user_id = ?').run(target.id)
+      coreDb.prepare("DELETE FROM web_projects WHERE owner_user_id = ? AND visibility != 'workspace'").run(target.id)
       coreDb.prepare('DELETE FROM users WHERE id = ?').run(target.id)
       coreDb.exec('COMMIT')
       return { ok: true, deletedId: target.id }
@@ -857,24 +863,26 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     return { ok: true }
   }
 
-  // --- Tenant-Isolated Web Projects ---
+  // --- Tenant-Isolated Web Projects (Private Drafts + Enterprise Shared Project Library) ---
   function listWebProjects(userId, includeBytes = false, workspaceId = '') {
     const rows = workspaceId
       ? coreDb.prepare(`
-          SELECT id, name, revision, deleted_at, asset_count, result_count, bytes, updated_at
+          SELECT id, name, visibility, owner_user_id, revision, deleted_at, asset_count, result_count, bytes, updated_at
           FROM web_projects
-          WHERE owner_user_id = ? AND workspace_id = ?
+          WHERE workspace_id = ? AND (owner_user_id = ? OR visibility = 'workspace')
           ORDER BY updated_at DESC
-        `).all(userId, workspaceId)
+        `).all(workspaceId, userId)
       : coreDb.prepare(`
-          SELECT id, name, revision, deleted_at, asset_count, result_count, bytes, updated_at
+          SELECT id, name, visibility, owner_user_id, revision, deleted_at, asset_count, result_count, bytes, updated_at
           FROM web_projects
-          WHERE owner_user_id = ?
+          WHERE owner_user_id = ? OR visibility = 'workspace'
           ORDER BY updated_at DESC
         `).all(userId)
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
+      visibility: r.visibility || 'private',
+      ownerUserId: r.owner_user_id,
       revision: r.revision,
       deletedAt: r.deleted_at || null,
       assetCount: r.asset_count,
@@ -886,12 +894,14 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
 
   function loadWebProject(userId, projectId, workspaceId = '') {
     const row = workspaceId
-      ? coreDb.prepare('SELECT * FROM web_projects WHERE id = ? AND owner_user_id = ? AND workspace_id = ?').get(String(projectId || ''), userId, workspaceId)
-      : coreDb.prepare('SELECT * FROM web_projects WHERE id = ? AND owner_user_id = ?').get(String(projectId || ''), userId)
+      ? coreDb.prepare("SELECT * FROM web_projects WHERE id = ? AND workspace_id = ? AND (owner_user_id = ? OR visibility = 'workspace')").get(String(projectId || ''), workspaceId, userId)
+      : coreDb.prepare("SELECT * FROM web_projects WHERE id = ? AND (owner_user_id = ? OR visibility = 'workspace')").get(String(projectId || ''), userId)
     if (!row) throw Object.assign(new Error('项目不存在或无权访问。'), { status: 404 })
     return {
       id: row.id,
       name: row.name,
+      visibility: row.visibility || 'private',
+      ownerUserId: row.owner_user_id,
       version: 1,
       revision: row.revision,
       deletedAt: row.deleted_at || null,
@@ -904,11 +914,11 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const id = String(input.id || '').trim()
     if (!id) throw Object.assign(new Error('项目 ID 不能为空。'), { status: 400 })
     const existing = coreDb.prepare('SELECT * FROM web_projects WHERE id = ?').get(id)
-    if (existing && existing.owner_user_id !== userId) {
-      throw Object.assign(new Error('无权修改其他成员的项目。'), { status: 403 })
-    }
     if (existing && workspaceId && existing.workspace_id && existing.workspace_id !== workspaceId) {
       throw Object.assign(new Error('禁止跨工作空间覆盖项目数据。'), { status: 403 })
+    }
+    if (existing && existing.owner_user_id !== userId && existing.visibility !== 'workspace') {
+      throw Object.assign(new Error('无权修改其他成员的私有项目。'), { status: 403 })
     }
     if (existing?.deleted_at) {
       throw Object.assign(new Error('项目已移入回收站，请先恢复。'), { status: 409 })
@@ -920,6 +930,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const workspaceJson = JSON.stringify(workspace)
     const bytes = Buffer.byteLength(workspaceJson, 'utf8')
     const name = String(input.name || '未命名项目').trim().slice(0, 80) || '未命名项目'
+    const visibility = input.visibility === 'workspace' ? 'workspace' : (existing?.visibility || 'private')
     const nextRev = (existing?.revision || 0) + 1
     const now = new Date().toISOString()
     const assetCount = Array.isArray(workspace?.batchFiles) ? workspace.batchFiles.length : 0
@@ -928,23 +939,23 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     if (existing) {
       coreDb.prepare(`
         UPDATE web_projects
-        SET name = ?, revision = ?, workspace_json = ?, asset_count = ?, result_count = ?, bytes = ?, updated_at = ?
-        WHERE id = ? AND owner_user_id = ?
-      `).run(name, nextRev, workspaceJson, assetCount, resultCount, bytes, now, id, userId)
+        SET name = ?, visibility = ?, last_edited_by = ?, revision = ?, workspace_json = ?, asset_count = ?, result_count = ?, bytes = ?, updated_at = ?
+        WHERE id = ?
+      `).run(name, visibility, userId, nextRev, workspaceJson, assetCount, resultCount, bytes, now, id)
     } else {
       coreDb.prepare(`
-        INSERT INTO web_projects (id, owner_user_id, workspace_id, name, revision, is_demo, workspace_json, asset_count, result_count, bytes, updated_at)
-        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
-      `).run(id, userId, String(workspaceId || ''), name, nextRev, workspaceJson, assetCount, resultCount, bytes, now)
+        INSERT INTO web_projects (id, owner_user_id, workspace_id, name, visibility, last_edited_by, revision, is_demo, workspace_json, asset_count, result_count, bytes, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+      `).run(id, userId, String(workspaceId || ''), name, visibility, userId, nextRev, workspaceJson, assetCount, resultCount, bytes, now)
     }
-    return { id, name, revision: nextRev, updatedAt: now, deletedAt: null, assetCount, resultCount, bytes }
+    return { id, name, visibility, revision: nextRev, updatedAt: now, deletedAt: null, assetCount, resultCount, bytes }
   }
 
   function mutateWebProject(userId, input = {}, workspaceId = '') {
     const id = String(input.id || '').trim()
     const row = workspaceId
-      ? coreDb.prepare('SELECT * FROM web_projects WHERE id = ? AND owner_user_id = ? AND workspace_id = ?').get(id, userId, workspaceId)
-      : coreDb.prepare('SELECT * FROM web_projects WHERE id = ? AND owner_user_id = ?').get(id, userId)
+      ? coreDb.prepare("SELECT * FROM web_projects WHERE id = ? AND workspace_id = ? AND (owner_user_id = ? OR visibility = 'workspace')").get(id, workspaceId, userId)
+      : coreDb.prepare("SELECT * FROM web_projects WHERE id = ? AND (owner_user_id = ? OR visibility = 'workspace')").get(id, userId)
     if (!row) throw Object.assign(new Error('项目不存在或无权访问。'), { status: 404 })
     if (Number(row.revision) !== Number(input.revision)) {
       throw Object.assign(new Error('项目已被更新，请刷新列表后重试。'), { status: 409 })
@@ -953,10 +964,15 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     if (input.action === 'purge') {
       if (!row.deleted_at) throw Object.assign(new Error('请先移入最近删除。'), { status: 400 })
       if (input.confirmName !== row.name) throw Object.assign(new Error('确认名称不匹配，未删除。'), { status: 400 })
-      coreDb.prepare('DELETE FROM web_projects WHERE id = ? AND owner_user_id = ?').run(id, userId)
+      coreDb.prepare('DELETE FROM web_projects WHERE id = ?').run(id)
       return { id, purged: true }
     }
     const nextRev = row.revision + 1
+    if (input.action === 'set-visibility') {
+      const nextVis = input.visibility === 'workspace' ? 'workspace' : 'private'
+      coreDb.prepare('UPDATE web_projects SET visibility = ?, revision = ?, updated_at = ? WHERE id = ?').run(nextVis, nextRev, now, id)
+      return { id, name: row.name, visibility: nextVis, revision: nextRev, deletedAt: row.deleted_at || null, updatedAt: now }
+    }
     if (input.action === 'trash') {
       coreDb.prepare('UPDATE web_projects SET deleted_at = ?, revision = ?, updated_at = ? WHERE id = ?').run(now, nextRev, now, id)
       return { id, name: row.name, revision: nextRev, deletedAt: now, updatedAt: now }

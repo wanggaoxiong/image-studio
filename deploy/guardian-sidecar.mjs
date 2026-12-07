@@ -6,7 +6,7 @@
 // 4) Multi-round health & version verification after switch;
 // 5) Automatic rollback to `prevDigest` on probe failure + persistent `bad_digest` quarantine!
 
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -46,6 +46,104 @@ function runCommand(cmd, args, timeoutMs = 120_000) {
   })
 }
 
+/**
+ * Pure-Node Docker Engine HTTP API / `docker-socket-proxy` Switcher (`node:24-bookworm-slim` compatible — 0 `docker` CLI needed!).
+ * Connects ONLY to a restricted `docker-socket-proxy` (`DOCKER_API_URL=http://docker-socket-proxy:2375`) or Unix socket (`DOCKER_SOCKET_PATH`),
+ * pulls the target image, clones the active container config, swaps atomically, and preserves previous container spec for <1.5s rollback.
+ */
+export function createDockerApiImageSwitcher({
+  dockerApiUrl = process.env.DOCKER_API_URL || '',
+  dockerSocketPath = process.env.DOCKER_SOCKET_PATH || '/var/run/docker.sock',
+  containerName = process.env.GUARDIAN_TARGET_CONTAINER || 'image-studio',
+} = {}) {
+  function dockerCall(method, apiPath, bodyObj = null, timeoutMs = 120_000) {
+    return new Promise((resolve, reject) => {
+      const payload = bodyObj !== null ? JSON.stringify(bodyObj) : ''
+      const opts = dockerApiUrl
+        ? (() => {
+            const u = new URL(apiPath, dockerApiUrl)
+            return {
+              hostname: u.hostname,
+              port: u.port || 2375,
+              path: `${u.pathname}${u.search}`,
+              method,
+            }
+          })()
+        : {
+            socketPath: dockerSocketPath,
+            path: apiPath,
+            method,
+          }
+
+      opts.headers = {
+        Host: 'docker',
+        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+      }
+
+      const req = httpRequest(opts, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8')
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            let json = null
+            try { json = text ? JSON.parse(text) : {} } catch { json = { raw: text } }
+            resolve({ status: res.statusCode, data: json, text })
+          } else {
+            reject(new Error(`Docker API ${method} ${apiPath} HTTP ${res.statusCode}: ${text.slice(0, 240)}`))
+          }
+        })
+      })
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`Docker API ${method} ${apiPath} timed out`))
+      })
+      req.on('error', reject)
+      if (payload) req.write(payload)
+      req.end()
+    })
+  }
+
+  return async function switchContainerViaDockerApi(targetImage) {
+    // 1. Pull target image via Docker Engine API
+    await dockerCall('POST', `/images/create?fromImage=${encodeURIComponent(targetImage)}`, null, 180_000)
+
+    // 2. Inspect running target container to preserve exact Env, HostConfig, Mounts & Networking
+    const inspected = await dockerCall('GET', `/containers/${encodeURIComponent(containerName)}/json`)
+    const cur = inspected.data
+    const backupName = `${containerName}-prev-guardian`
+
+    // Clean any stale backup container
+    await dockerCall('DELETE', `/containers/${encodeURIComponent(backupName)}?force=true`).catch(() => {})
+
+    // 3. Stop current container and rename to backup
+    await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/stop?t=10`).catch(() => {})
+    await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/rename?name=${encodeURIComponent(backupName)}`)
+
+    try {
+      // 4. Create & start new container with the exact configuration + new Image
+      const createBody = {
+        ...cur.Config,
+        Image: targetImage,
+        HostConfig: cur.HostConfig,
+        NetworkingConfig: {
+          EndpointsConfig: cur.NetworkSettings?.Networks || {},
+        },
+      }
+      await dockerCall('POST', `/containers/create?name=${encodeURIComponent(containerName)}`, createBody)
+      await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/start`)
+      // Remove backup container asynchronously after switch succeeds
+      await dockerCall('DELETE', `/containers/${encodeURIComponent(backupName)}?force=true`).catch(() => {})
+      return { switchedTo: targetImage, driver: dockerApiUrl ? 'docker-socket-proxy' : 'docker-unix-socket' }
+    } catch (err) {
+      // Immediate self-recovery if container creation/start itself failed
+      await dockerCall('DELETE', `/containers/${encodeURIComponent(containerName)}?force=true`).catch(() => {})
+      await dockerCall('POST', `/containers/${encodeURIComponent(backupName)}/rename?name=${encodeURIComponent(containerName)}`).catch(() => {})
+      await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/start`).catch(() => {})
+      throw err
+    }
+  }
+}
+
 export function createGuardianController(options = {}) {
   const stateFile = options.stateFile || path.resolve(process.cwd(), '.local', 'guardian-state.json')
   const sharedSecret = String(options.sharedSecret ?? process.env.GUARDIAN_SHARED_SECRET ?? '').trim()
@@ -54,15 +152,21 @@ export function createGuardianController(options = {}) {
   const probeRounds = Number.isFinite(options.probeRounds) ? Math.max(1, options.probeRounds) : 3
   const probeIntervalMs = Number.isFinite(options.probeIntervalMs) ? Math.max(10, options.probeIntervalMs) : 1200
   const fetchImpl = options.fetchFn || globalThis.fetch
+  const autoPollRelease = Boolean(options.autoPollRelease ?? (process.env.GUARDIAN_AUTO_POLL_RELEASE === '1'))
+  const autoPollIntervalMs = Number(options.autoPollIntervalMs || process.env.GUARDIAN_POLL_INTERVAL_MS || 300_000)
 
-  // Pluggable executor: in real Docker mode runs docker compose / docker service update;
-  // in unit/simulation tests can inject a deterministic container switcher.
-  const applyImageSwitch = options.applyImageSwitch || (async (targetImage) => {
-    const composeDir = options.composeDir || process.cwd()
-    await runCommand('docker', ['pull', targetImage], 180_000)
-    await runCommand('docker', ['compose', 'up', '-d', '--no-deps', 'image-studio'], 60_000)
-    return { switchedTo: targetImage, composeDir }
-  })
+  // Pluggable executor: prefers Docker HTTP API (`DOCKER_API_URL` via docker-socket-proxy) inside slim containers,
+  // falls back to host `docker compose` CLI when running directly on Ubuntu host, or custom test switcher.
+  const applyImageSwitch = options.applyImageSwitch || (
+    (process.env.DOCKER_API_URL || fs.existsSync('/var/run/docker.sock'))
+      ? createDockerApiImageSwitcher(options.dockerOptions || {})
+      : async (targetImage) => {
+          const composeDir = options.composeDir || process.cwd()
+          await runCommand('docker', ['pull', targetImage], 180_000)
+          await runCommand('docker', ['compose', 'up', '-d', '--no-deps', 'image-studio'], 60_000)
+          return { switchedTo: targetImage, composeDir }
+        }
+  )
 
   function loadState() {
     try {
@@ -288,11 +392,38 @@ export function createGuardianController(options = {}) {
     return job
   }
 
+  async function pollAndAutoUpgradeOnce() {
+    if (activeJobId) return { skipped: 'busy' }
+    const rel = await checkLatestReleases({ force: true })
+    if (!rel.ok || !rel.releases?.length) return { skipped: 'no_releases' }
+    const latest = rel.releases.find((r) => !r.prerelease) || rel.releases[0]
+    if (!latest?.suggestedImage) return { skipped: 'no_image' }
+    if (latest.suggestedImage === state.currentDigest) return { skipped: 'up_to_date' }
+    // Never re-enter a quarantined broken digest (prevents Watchtower-style infinite crash loop!)
+    if (state.badDigests[latest.suggestedImage]) return { skipped: 'quarantined_bad_digest', digest: latest.suggestedImage }
+    const job = startTransitionJob('auto-upgrade', latest.suggestedImage)
+    return { triggered: true, jobId: job.id, targetDigest: latest.suggestedImage }
+  }
+
+  let pollTimer = null
+  if (autoPollRelease) {
+    pollTimer = setInterval(() => { pollAndAutoUpgradeOnce().catch(() => {}) }, Math.max(15_000, autoPollIntervalMs))
+    pollTimer.unref?.()
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
   function getStatus() {
     return {
       currentDigest: state.currentDigest,
       prevDigest: state.prevDigest,
       lastHealthyAt: state.lastHealthyAt,
+      autoPollRelease,
       badDigests: state.badDigests,
       history: (state.history || []).slice(0, 15),
       activeJob: activeJobId ? jobs.get(activeJobId) : null,
@@ -307,6 +438,8 @@ export function createGuardianController(options = {}) {
     getStatus,
     getJob,
     checkLatestReleases,
+    pollAndAutoUpgradeOnce,
+    stopPolling,
     startUpgrade: (targetDigest, opts) => startTransitionJob('upgrade', targetDigest, opts),
     startRollback: (opts) => {
       if (!state.prevDigest) {

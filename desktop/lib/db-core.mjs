@@ -354,6 +354,91 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
         `)
       },
     },
+    {
+      version: 5,
+      name: 'v5_stateless_jobs_ratelimits_billing_and_moderation',
+      up: (db) => {
+        if (!hasColumn(db, 'web_projects', 'visibility')) {
+          db.exec("ALTER TABLE web_projects ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
+        }
+        if (!hasColumn(db, 'web_projects', 'last_edited_by')) {
+          db.exec("ALTER TABLE web_projects ADD COLUMN last_edited_by TEXT NOT NULL DEFAULT ''")
+        }
+        if (!hasColumn(db, 'share_links', 'reported_count')) {
+          db.exec('ALTER TABLE share_links ADD COLUMN reported_count INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'share_links', 'quarantined_at')) {
+          db.exec('ALTER TABLE share_links ADD COLUMN quarantined_at TEXT')
+        }
+        if (!hasColumn(db, 'share_links', 'quarantine_reason')) {
+          db.exec("ALTER TABLE share_links ADD COLUMN quarantine_reason TEXT NOT NULL DEFAULT ''")
+        }
+
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS generation_jobs (
+            id TEXT PRIMARY KEY,
+            idempotency_key TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'generate',
+            priority INTEGER NOT NULL DEFAULT 10,
+            status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed')),
+            stage TEXT NOT NULL DEFAULT '排队中',
+            result_json TEXT,
+            error_message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            finished_at TEXT,
+            UNIQUE(user_id, idempotency_key)
+          );
+          CREATE INDEX IF NOT EXISTS idx_generation_jobs_status ON generation_jobs(status, priority DESC, created_at ASC);
+
+          CREATE TABLE IF NOT EXISTS auth_rate_limits (
+            bucket_key TEXT PRIMARY KEY,
+            count INTEGER NOT NULL DEFAULT 0,
+            streak INTEGER NOT NULL DEFAULT 0,
+            window_start_ms INTEGER NOT NULL,
+            locked_until_ms INTEGER NOT NULL DEFAULT 0,
+            last_sent_ms INTEGER NOT NULL DEFAULT 0
+          );
+
+          CREATE TABLE IF NOT EXISTS redemption_codes (
+            code_hash TEXT PRIMARY KEY,
+            code_hint TEXT NOT NULL,
+            plan_tier TEXT NOT NULL DEFAULT '',
+            credits_micros INTEGER NOT NULL DEFAULT 0,
+            max_uses INTEGER NOT NULL DEFAULT 1,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            expires_at TEXT,
+            revoked_at TEXT,
+            created_by TEXT NOT NULL DEFAULT 'system',
+            created_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS redemption_redemptions (
+            id TEXT PRIMARY KEY,
+            code_hash TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            redeemed_at TEXT NOT NULL,
+            UNIQUE(code_hash, workspace_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS payment_events (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            external_event_id TEXT NOT NULL UNIQUE,
+            workspace_id TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            credits_micros INTEGER NOT NULL DEFAULT 0,
+            plan_tier TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+        `)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
@@ -867,7 +952,8 @@ export function createStudioDatabases(dataDir, options = {}) {
     brandNameOverride = '',
     isDemo = false,
   }) {
-    if (!afterDataUrl || !String(afterDataUrl).startsWith('data:image/')) {
+    const rawAfter = String(afterDataUrl || '')
+    if (!rawAfter || (!rawAfter.startsWith('data:image/') && !rawAfter.startsWith('blob://'))) {
       throw Object.assign(new Error('分享需要有效的结果图片数据。'), { status: 400 })
     }
     const token = generateHighEntropyToken(16)
@@ -919,13 +1005,57 @@ export function createStudioDatabases(dataDir, options = {}) {
     const clean = String(token || '').trim()
     if (!/^[1-9A-HJ-NP-Za-km-z]{12,32}$/.test(clean)) return null
     const row = coreDb.prepare('SELECT * FROM share_links WHERE token = ?').get(clean)
-    if (!row || row.revoked_at) return null
+    if (!row || row.revoked_at || row.quarantined_at) return null
     if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return null
     if (incrementView) {
       coreDb.prepare('UPDATE share_links SET view_count = view_count + 1 WHERE token = ?').run(clean)
       row.view_count += 1
     }
     return row
+  }
+
+  function reportShareAbuse(token, reason = 'user_report') {
+    const clean = String(token || '').trim()
+    if (!/^[1-9A-HJ-NP-Za-km-z]{12,32}$/.test(clean)) {
+      throw Object.assign(new Error('无效的分享链接标识。'), { status: 400 })
+    }
+    const row = coreDb.prepare('SELECT token, reported_count, quarantined_at FROM share_links WHERE token = ?').get(clean)
+    if (!row) throw Object.assign(new Error('分享链接不存在。'), { status: 404 })
+    const nextCount = Number(row.reported_count || 0) + 1
+    const nowIso = new Date().toISOString()
+    const cleanReason = String(reason || '公众违规举报').slice(0, 120)
+    // Auto-quarantine circuit breaker when reported >= 3 times to protect WeChat/main domain reputation!
+    const shouldQuarantine = nextCount >= 3 && !row.quarantined_at
+    coreDb.prepare(`
+      UPDATE share_links
+      SET reported_count = ?,
+          quarantined_at = COALESCE(quarantined_at, ?),
+          quarantine_reason = CASE WHEN quarantine_reason = '' THEN ? ELSE quarantine_reason END
+      WHERE token = ?
+    `).run(nextCount, shouldQuarantine ? nowIso : null, cleanReason, clean)
+    return { ok: true, reportedCount: nextCount, autoQuarantined: shouldQuarantine || Boolean(row.quarantined_at) }
+  }
+
+  function setShareQuarantine(token, { quarantined = true, reason = '管理员风控下架' } = {}) {
+    const clean = String(token || '').trim()
+    const nowIso = new Date().toISOString()
+    coreDb.prepare(`
+      UPDATE share_links
+      SET quarantined_at = ?, quarantine_reason = ?
+      WHERE token = ?
+    `).run(quarantined ? nowIso : null, quarantined ? String(reason || '').slice(0, 120) : '', clean)
+    return { ok: true, token: clean, quarantined }
+  }
+
+  function listFlaggedShares() {
+    return coreDb.prepare(`
+      SELECT token, title, owner_user_id AS ownerUserId, workspace_id AS workspaceId,
+             reported_count AS reportedCount, quarantined_at AS quarantinedAt,
+             quarantine_reason AS quarantineReason, view_count AS viewCount, created_at AS createdAt
+      FROM share_links
+      WHERE (reported_count > 0 OR quarantined_at IS NOT NULL) AND revoked_at IS NULL
+      ORDER BY reported_count DESC, created_at DESC LIMIT 50
+    `).all()
   }
 
   function markShareClientLocked(token, { locked = true, note = '', ownerUserId = null, workspaceId = '', isAdminOrOwner = false } = {}) {
@@ -1230,6 +1360,270 @@ export function createStudioDatabases(dataDir, options = {}) {
     return `\uFEFF${lines.join('\r\n')}\r\n`
   }
 
+  // --- Persistent Stateless Async Job Queue & Crash Self-Healing ---
+  function recoverInterruptedJobsOnBoot() {
+    const nowIso = new Date().toISOString()
+    let recoveredJobs = 0
+    let refundedLedgers = 0
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      recoveredJobs = Number(coreDb.prepare(`
+        UPDATE generation_jobs
+        SET status = 'failed',
+            stage = '服务重启中断',
+            error_message = '服务滚动升级或重启中断了在途请求，预冻结额度已自动全额退回，请重新提交。',
+            updated_at = ?,
+            finished_at = ?
+        WHERE status IN ('queued', 'running')
+      `).run(nowIso, nowIso).changes || 0)
+      coreDb.exec('COMMIT')
+    } catch {
+      coreDb.exec('ROLLBACK')
+    }
+
+    const danglingLedgers = coreDb.prepare("SELECT id FROM usage_ledger WHERE status = 'reserved'").all()
+    for (const row of danglingLedgers) {
+      releaseLedger(row.id, 'server_boot_auto_refund')
+      refundedLedgers += 1
+    }
+    return { recoveredJobs, refundedLedgers }
+  }
+
+  function mapJobRow(row) {
+    if (!row) return null
+    let result = null
+    try { result = row.result_json ? JSON.parse(row.result_json) : null } catch { result = null }
+    return {
+      jobId: row.id,
+      idempotencyKey: row.idempotency_key,
+      userId: row.user_id,
+      workspaceId: row.workspace_id || '',
+      mode: row.mode,
+      priority: Number(row.priority || 10),
+      status: row.status,
+      stage: row.stage,
+      result,
+      error: row.error_message || '',
+      createdAt: row.created_at,
+      finishedAt: row.finished_at || null,
+    }
+  }
+
+  function createOrReusePersistentJob({ userId, workspaceId = '', idempotencyKey, mode = 'generate', priority = 10 }) {
+    const idem = String(idempotencyKey || generateSortableId('idem')).trim()
+    const existing = coreDb.prepare('SELECT * FROM generation_jobs WHERE user_id = ? AND idempotency_key = ?').get(userId, idem)
+    if (existing) {
+      return { job: mapJobRow(existing), created: false }
+    }
+    const id = generateSortableId('job')
+    const nowIso = new Date().toISOString()
+    coreDb.prepare(`
+      INSERT INTO generation_jobs (
+        id, idempotency_key, user_id, workspace_id, mode, priority, status, stage, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'queued', '排队调度中', ?, ?)
+    `).run(id, idem, userId, String(workspaceId || ''), mode, Number(priority) || 10, nowIso, nowIso)
+    return { job: mapJobRow(coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(id)), created: true }
+  }
+
+  function updatePersistentJob(jobId, { status, stage, result, error }) {
+    const nowIso = new Date().toISOString()
+    const isTerminal = status === 'succeeded' || status === 'failed'
+    const row = coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(jobId)
+    if (!row) return null
+    coreDb.prepare(`
+      UPDATE generation_jobs
+      SET status = ?,
+          stage = ?,
+          result_json = ?,
+          error_message = ?,
+          updated_at = ?,
+          finished_at = ?
+      WHERE id = ?
+    `).run(
+      status || row.status,
+      stage || row.stage,
+      result !== undefined ? JSON.stringify(result) : row.result_json,
+      error !== undefined ? String(error || '').slice(0, 500) : row.error_message,
+      nowIso,
+      isTerminal ? nowIso : row.finished_at,
+      jobId,
+    )
+    return mapJobRow(coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(jobId))
+  }
+
+  function getPersistentJob(jobId, userId = '') {
+    const row = coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(String(jobId || ''))
+    if (!row) return null
+    if (userId && row.user_id !== userId) return null
+    return mapJobRow(row)
+  }
+
+  // --- Self-Serve Monetization: Activation / Credit Redemption Codes & Idempotent Payment Webhooks ---
+  function sha256Code(rawCode) {
+    const canonical = String(rawCode || '').trim().toUpperCase().replace(/[\s-]+/g, '')
+    return crypto.createHash('sha256').update(`redeem:v1:${canonical}`).digest('hex')
+  }
+
+  function issueRedemptionCodes({ planTier = '', creditsMicros = 0, count = 1, maxUses = 1, validDays = 90, note = '', createdBy = 'superadmin' }) {
+    const safeCount = Math.max(1, Math.min(50, Math.round(Number(count) || 1)))
+    const safeCredits = Math.max(0, Math.round(Number(creditsMicros) || 0))
+    const safeTier = ['pro', 'team', 'enterprise'].includes(planTier) ? planTier : ''
+    if (!safeTier && safeCredits <= 0) {
+      throw Object.assign(new Error('兑换码需至少包含套餐升级档位或充值算力金额。'), { status: 400 })
+    }
+    const now = Date.now()
+    const nowIso = new Date(now).toISOString()
+    const expiresAt = validDays > 0 ? new Date(now + validDays * 86400_000).toISOString() : null
+    const prefix = (safeTier ? safeTier.toUpperCase().slice(0, 3) : 'CRD')
+    const rawCodes = []
+
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const stmt = coreDb.prepare(`
+        INSERT INTO redemption_codes (
+          code_hash, code_hint, plan_tier, credits_micros, max_uses, used_count, note, expires_at, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+      `)
+      for (let i = 0; i < safeCount; i += 1) {
+        const body = generateHighEntropyToken(12).toUpperCase()
+        const formatted = `${prefix}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`
+        const hint = `${prefix}-••••-${body.slice(8, 12)}`
+        stmt.run(
+          sha256Code(formatted),
+          hint,
+          safeTier,
+          safeCredits,
+          Math.max(1, Math.round(Number(maxUses) || 1)),
+          String(note || '').slice(0, 80),
+          expiresAt,
+          createdBy,
+          nowIso,
+        )
+        rawCodes.push(formatted)
+      }
+      coreDb.exec('COMMIT')
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+    return { rawCodes, count: rawCodes.length, planTier: safeTier, creditsMicros: safeCredits, expiresAt }
+  }
+
+  function listRedemptionCodes() {
+    return coreDb.prepare(`
+      SELECT code_hint AS codeHint, plan_tier AS planTier, credits_micros AS creditsMicros,
+             max_uses AS maxUses, used_count AS usedCount, note, expires_at AS expiresAt,
+             revoked_at AS revokedAt, created_at AS createdAt
+      FROM redemption_codes
+      ORDER BY created_at DESC LIMIT 60
+    `).all()
+  }
+
+  function redeemActivationCode({ code, workspaceId, userId }) {
+    if (!workspaceId || !userId) {
+      throw Object.assign(new Error('请先登录并选择要充值的空间。'), { status: 401 })
+    }
+    const hash = sha256Code(code)
+    const nowIso = new Date().toISOString()
+
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const rec = coreDb.prepare('SELECT * FROM redemption_codes WHERE code_hash = ?').get(hash)
+      if (!rec || rec.revoked_at) {
+        throw Object.assign(new Error('兑换码无效或已被作废。'), { status: 400 })
+      }
+      if (rec.expires_at && Date.parse(rec.expires_at) <= Date.now()) {
+        throw Object.assign(new Error('该兑换码已过期。'), { status: 400 })
+      }
+      if (Number(rec.used_count || 0) >= Number(rec.max_uses || 1)) {
+        throw Object.assign(new Error('该兑换码已被使用完毕。'), { status: 400 })
+      }
+      if (coreDb.prepare('SELECT 1 FROM redemption_redemptions WHERE code_hash = ? AND workspace_id = ?').get(hash, workspaceId)) {
+        throw Object.assign(new Error('当前空间已兑换过此激活码，不可重复使用。'), { status: 409 })
+      }
+
+      const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ? AND status = \'active\'').get(workspaceId)
+      if (!ws) throw Object.assign(new Error('目标工作空间不存在或不可用。'), { status: 404 })
+
+      const TIER_RANK = { seed: 0, pro: 1, team: 2, enterprise: 3 }
+      const nextPlan = rec.plan_tier && (TIER_RANK[rec.plan_tier] || 0) > (TIER_RANK[ws.plan_tier] || 0)
+        ? rec.plan_tier
+        : ws.plan_tier
+      const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
+      const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
+      const clearSeedExp = nextPlan !== 'seed' ? null : ws.seed_expires_at
+      const nextBalance = Number(ws.credit_balance_micros || 0) + Number(rec.credits_micros || 0)
+
+      coreDb.prepare('UPDATE redemption_codes SET used_count = used_count + 1 WHERE code_hash = ?').run(hash)
+      coreDb.prepare(`
+        INSERT INTO redemption_redemptions (id, code_hash, workspace_id, user_id, redeemed_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(generateSortableId('rdm'), hash, workspaceId, userId, nowIso)
+
+      coreDb.prepare(`
+        UPDATE workspaces
+        SET plan_tier = ?, credit_balance_micros = ?, seed_expires_at = ?,
+            white_label_enabled = ?, allow_tenant_byok = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nextPlan, nextBalance, clearSeedExp, unlockWhiteLabel, unlockTenantByok, nowIso, workspaceId)
+
+      coreDb.exec('COMMIT')
+      return {
+        ok: true,
+        addedCreditsMicros: Number(rec.credits_micros || 0),
+        planTier: nextPlan,
+        creditBalanceMicros: nextBalance,
+      }
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  function applyIdempotentPaymentWebhook({ provider = 'stripe', externalEventId, workspaceId, amountCents = 0, currency = 'USD', creditsMicros = 0, planTier = '' }) {
+    const extId = String(externalEventId || '').trim()
+    if (!extId || !workspaceId) {
+      throw Object.assign(new Error('支付回调缺少 externalEventId 或 workspaceId。'), { status: 400 })
+    }
+    const existing = coreDb.prepare('SELECT * FROM payment_events WHERE external_event_id = ?').get(extId)
+    if (existing) {
+      const ws = coreDb.prepare('SELECT credit_balance_micros, plan_tier FROM workspaces WHERE id = ?').get(workspaceId)
+      return { ok: true, deduped: true, creditBalanceMicros: Number(ws?.credit_balance_micros || 0), planTier: ws?.plan_tier || '' }
+    }
+
+    const nowIso = new Date().toISOString()
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(workspaceId)
+      if (!ws) throw Object.assign(new Error('支付回调对应的空间不存在。'), { status: 404 })
+
+      const safeCredits = Math.max(0, Math.round(Number(creditsMicros) || 0))
+      const TIER_RANK = { seed: 0, pro: 1, team: 2, enterprise: 3 }
+      const nextPlan = planTier && (TIER_RANK[planTier] || 0) > (TIER_RANK[ws.plan_tier] || 0) ? planTier : ws.plan_tier
+      const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
+      const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
+      const nextBalance = Number(ws.credit_balance_micros || 0) + safeCredits
+
+      coreDb.prepare(`
+        INSERT INTO payment_events (id, provider, external_event_id, workspace_id, amount_cents, currency, credits_micros, plan_tier, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(generateSortableId('pay'), String(provider).slice(0, 32), extId, workspaceId, Math.round(Number(amountCents) || 0), String(currency || 'USD').slice(0, 8), safeCredits, nextPlan, nowIso)
+
+      coreDb.prepare(`
+        UPDATE workspaces
+        SET plan_tier = ?, credit_balance_micros = ?, seed_expires_at = ?,
+            white_label_enabled = ?, allow_tenant_byok = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nextPlan, nextBalance, nextPlan !== 'seed' ? null : ws.seed_expires_at, unlockWhiteLabel, unlockTenantByok, nowIso, workspaceId)
+
+      coreDb.exec('COMMIT')
+      return { ok: true, deduped: false, creditBalanceMicros: nextBalance, planTier: nextPlan }
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
   function close() {
     try { coreDb.close() } catch {}
     try { telemetryDb.close() } catch {}
@@ -1254,9 +1648,20 @@ export function createStudioDatabases(dataDir, options = {}) {
     deleteCustomModel,
     createShareLink,
     getActiveShareLink,
+    reportShareAbuse,
+    setShareQuarantine,
+    listFlaggedShares,
     markShareClientLocked,
     revokeShareLink,
     listShareLinks,
+    recoverInterruptedJobsOnBoot,
+    createOrReusePersistentJob,
+    updatePersistentJob,
+    getPersistentJob,
+    issueRedemptionCodes,
+    listRedemptionCodes,
+    redeemActivationCode,
+    applyIdempotentPaymentWebhook,
     recordBusinessEvent,
     recordOpsReach,
     recordSystemLog,

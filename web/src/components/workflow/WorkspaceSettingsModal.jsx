@@ -50,6 +50,29 @@ export default function WorkspaceSettingsModal({
     enabled: true,
   })
   const [newWsName, setNewWsName] = useState('')
+  const [redeemCode, setRedeemCode] = useState('')
+
+  async function handleRedeemEnterpriseCode(e) {
+    e.preventDefault()
+    if (!redeemCode.trim() || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await apiFetch('/api/billing/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: redeemCode.trim(), workspaceId: workspace?.id }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '兑换未成功')
+      setRedeemCode('')
+      setNotice(`✓ 兑换成功！空间已升级至 ${data.planTier}，当前可用平台算力：${formatUsdFromMicros(data.creditBalanceMicros)}`)
+      onWorkspaceChanged?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const loadData = useCallback(async () => {
     if (!workspace?.id) return
@@ -459,6 +482,21 @@ export default function WorkspaceSettingsModal({
 
             {tab === 'multi' && (
               <div className="td-section-stack">
+                <form className="td-card" onSubmit={handleRedeemEnterpriseCode}>
+                  <strong>兑换企业套餐激活码 / 团队算力充值卡</strong>
+                  <div className="otp-input-row">
+                    <input
+                      value={redeemCode}
+                      onChange={(e) => setRedeemCode(e.target.value)}
+                      placeholder="输入企业激活码，如 TEA-XXXX-XXXX-XXXX"
+                      autoComplete="off"
+                    />
+                    <button type="submit" className="primary-btn" disabled={busy || redeemCode.trim().length < 6}>
+                      立即兑换
+                    </button>
+                  </div>
+                </form>
+
                 <form className="td-card" onSubmit={handleCreateSubWorkspace}>
                   <strong>新建独立品牌 / 客户隔离空间（适合代运营 TP 与多项目组）</strong>
                   <p className="workflow-muted">不同空间的项目、未上市新品原图、分享短链、独立加密密钥（DEK）与算力账单 100% 物理隔离不串客。</p>

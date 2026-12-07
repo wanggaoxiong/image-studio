@@ -19,7 +19,14 @@ if [[ -n "${SUDO_USER:-}" && "${EUID:-0}" -eq 0 ]]; then
   chown -R "${SUDO_USER}:$(id -gn "$SUDO_USER")" "$ROOT_DIR"
 fi
 
-# 2. Enforce cloud IMDS (169.254.169.254) isolation for co-located containers
+USE_CLOUDFLARE_TUNNEL=0
+for arg in "$@"; do
+  if [[ "$arg" == "--cloudflare" ]]; then
+    USE_CLOUDFLARE_TUNNEL=1
+  fi
+done
+
+# 2. Enforce cloud IMDS (169.254.169.254) isolation for co-located containers (+ systemd persistence across reboots)
 if command -v iptables >/dev/null 2>&1; then
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     if iptables -L DOCKER-USER >/dev/null 2>&1; then
@@ -28,13 +35,31 @@ if command -v iptables >/dev/null 2>&1; then
         echo "[security] Installed DOCKER-USER drop rule for 169.254.169.254/32 (IMDS protection)."
       fi
     fi
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
+      cat > /etc/systemd/system/image-studio-imds-guard.service <<'UNIT'
+[Unit]
+Description=Block Docker container access to Cloud IMDS (169.254.169.254)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl enable image-studio-imds-guard.service >/dev/null 2>&1 || true
+    fi
   elif command -v sudo >/dev/null 2>&1; then
     if sudo -n iptables -L DOCKER-USER >/dev/null 2>&1; then
       if ! sudo -n iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP >/dev/null 2>&1; then
         sudo -n iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP || true
       fi
     else
-      echo "[hint] Run once as root to persist container IMDS block: sudo iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP"
+      echo "[hint] Run once as root to persist container IMDS block: sudo bash deploy/ubuntu-install.sh"
     fi
   fi
 fi
@@ -66,6 +91,22 @@ else
 fi
 
 # 4. Build and start services
+if [[ "$USE_CLOUDFLARE_TUNNEL" -eq 1 ]]; then
+  echo "[deploy] Starting zero-port Cloudflare Tunnel + Docker-Socket-Proxy + Guardian stack..."
+  docker compose -f docker-compose.yml -f deploy/docker-compose.cloudflare.yml up -d --build
+  echo "[verify] Probing internal container health..."
+  for i in $(seq 1 20); do
+    BODY="$(docker exec image-studio node -e "fetch('http://127.0.0.1:8798/api/health').then(r=>r.text()).then(console.log)" 2>/dev/null || true)"
+    if [[ "$BODY" == *'"ok":true'* ]]; then
+      echo "[ready] Image Studio Cloudflare Zero-Port stack is healthy: ${BODY}"
+      exit 0
+    fi
+    sleep 1
+  done
+  echo "[error] Internal health check did not pass within 20s. Inspect logs: docker compose logs --tail=80" >&2
+  exit 1
+fi
+
 docker compose up -d --build
 
 # 5. Real write-after-read health probe (anti-fake-200)

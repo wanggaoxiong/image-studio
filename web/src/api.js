@@ -68,6 +68,8 @@ export function getSessionByokSummary() {
   }
 }
 
+let sessionMeta = { studioMode: 'desktop', preferAsyncJobs: false }
+
 export function getSessionToken() {
   sessionPromise ||= (async () => {
     const headers = {}
@@ -85,6 +87,10 @@ export function getSessionToken() {
         throw Object.assign(new Error(payload.error || '请输入访问口令解锁 Web 工作台'), { requiresAccessToken: true })
       }
       throw new Error(payload?.error || '本地会话初始化失败，请重新打开应用。')
+    }
+    sessionMeta = {
+      studioMode: payload.studioMode || 'desktop',
+      preferAsyncJobs: Boolean(payload.studioMode === 'saas' || (typeof window !== 'undefined' && window.location.protocol === 'https:')),
     }
     return payload.token
   })().catch((error) => { sessionPromise = null; throw error })
@@ -112,7 +118,7 @@ export async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('X-Image-Studio-Token', token)
   let nextOptions = { ...options, headers, credentials: 'same-origin' }
-  if (memorySessionByok && (url === '/api/images/generate' || url === '/api/images/edit' || url === '/api/images/compare' || url === '/api/audio/transcribe' || url === '/api/layers/plan') && typeof options.body === 'string') {
+  if (memorySessionByok && (url === '/api/images/generate' || url === '/api/images/edit' || url === '/api/images/compare' || url === '/api/jobs' || url === '/api/audio/transcribe' || url === '/api/layers/plan') && typeof options.body === 'string') {
     try {
       const parsed = JSON.parse(options.body)
       nextOptions = {
@@ -139,3 +145,51 @@ export async function apiFetch(url, options = {}) {
   if (response.status === 401) sessionPromise = null
   return response
 }
+
+/**
+ * Cloudflare-Tunnel Safe Generation Caller:
+ * In SaaS / HTTPS public mode, uses `<1s` HTTP 202 `/api/jobs` + bounded polling (`/api/jobs/:id`)
+ * to prevent Cloudflare's 100-second HTTP 524 proxy timeout on 4K / multi-image runs.
+ * In local loopback desktop mode, calls `/api/images/${kind}` directly for 0-overhead compatibility.
+ */
+export async function executeCloudflareSafeImageJob(kind, bodyObj, { onStage } = {}) {
+  await getSessionToken()
+  if (!sessionMeta.preferAsyncJobs) {
+    const res = await apiFetch(`/api/images/${kind}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyObj),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '图片请求失败')
+    return data
+  }
+
+  const submitRes = await apiFetch('/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...bodyObj, kind }),
+  })
+  const submitData = await submitRes.json().catch(() => ({}))
+  if (!submitRes.ok && submitRes.status !== 202) {
+    throw new Error(submitData.error || '提交生成任务失败')
+  }
+  if (submitData.status === 'succeeded' && submitData.result) {
+    return submitData.result
+  }
+  const jobId = submitData.jobId
+  if (!jobId) throw new Error('任务队列未返回有效 jobId')
+
+  const deadline = Date.now() + 240_000
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 950))
+    const pollRes = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`)
+    const pollData = await pollRes.json().catch(() => ({}))
+    if (!pollRes.ok) throw new Error(pollData.error || '查询任务进度失败')
+    if (pollData.stage) await onStage?.(pollData.stage)
+    if (pollData.status === 'succeeded') return pollData.result
+    if (pollData.status === 'failed') throw new Error(pollData.error || '图片生成失败')
+  }
+  throw new Error('云端生成超时，请稍后在历史中检查或重试。')
+}
+

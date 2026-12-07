@@ -23,7 +23,10 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
   const excerpt = escapeHtml(shareRecord.prompt_excerpt || `由 ${brandName} 交付的高清视觉定稿方案。`)
   const token = escapeHtml(shareRecord.token)
   const ogImage = `${escapeHtml(originUrl)}/s/${token}/og.png`
-  const hasBefore = Boolean(shareRecord.before_data_url && String(shareRecord.before_data_url).startsWith('data:image/'))
+  const hasBefore = Boolean(
+    shareRecord.before_data_url &&
+    (String(shareRecord.before_data_url).startsWith('data:image/') || String(shareRecord.before_data_url).startsWith('blob://')),
+  )
   const dimensions = `${Number(shareRecord.width) || 1024} × ${Number(shareRecord.height) || 1024} px`
   const isLiveCopy = shareRecord.share_mode === 'live_copy'
   const cspNonce = escapeHtml(options.cspNonce || '')
@@ -183,6 +186,23 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       if (copyCardBtn) {
         copyCardBtn.addEventListener('click', function() {
           copyPlain('【审稿确认】' + shareTitle + '\\n' + window.location.href, '✓ 已复制链接与标题，可直接粘贴发送');
+        });
+      }
+
+      var reportBtn = document.getElementById('proof-report-btn');
+      if (reportBtn) {
+        reportBtn.addEventListener('click', function() {
+          reportBtn.disabled = true;
+          fetch('/s/' + encodeURIComponent(${JSON.stringify(shareRecord.token || '')}) + '/report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'public_page_report' }),
+          }).then(function() {
+            reportBtn.textContent = '已提交反馈';
+            flashToast('✓ 已提交违规反馈，平台风控将立即核查');
+          }).catch(function() {
+            reportBtn.disabled = false;
+          });
         });
       }
 
@@ -356,11 +376,11 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
     <div id="proof-toast" class="toast" role="status" hidden></div>
     <section class="stage" aria-label="作品预览">
       <div class="pair">
-        ${hasBefore && !isLiveCopy ? `<figure><figcaption>原图</figcaption><img src="${escapeHtml(shareRecord.before_data_url)}" alt="原始素材" /></figure>` : ''}
+        ${hasBefore && !isLiveCopy ? `<figure><figcaption>原图</figcaption><img src="${escapeHtml(options.beforeImageUrl || shareRecord.before_data_url)}" alt="原始素材" /></figure>` : ''}
         <figure>
           ${hasBefore && !isLiveCopy ? '<figcaption>定稿方案</figcaption>' : ''}
           <div class="live-stage-box">
-            <img id="live-base-img" src="${escapeHtml(shareRecord.after_data_url)}" alt="${title}" />
+            <img id="live-base-img" crossorigin="anonymous" src="${escapeHtml(options.afterImageUrl || shareRecord.after_data_url)}" alt="${title}" />
             ${isLiveCopy ? '<div id="live-overlay-nodes" class="live-overlay-layer"></div>' : ''}
           </div>
         </figure>
@@ -375,8 +395,8 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       <div id="live-copy-inputs" class="copy-inputs"></div>
     </section>` : ''}
     <footer>
-      <span>${brandName}</span>
-      <span>🛡️ 原物像素级防伪锚定 · ${isLiveCopy ? '免 PS 活字交付卡' : '高清审稿'}</span>
+      <span>${brandName} · 🛡️ 原物像素级防伪锚定 · ${isLiveCopy ? '免 PS 活字交付卡' : '高清审稿'}</span>
+      <button id="proof-report-btn" type="button" style="border:0;background:transparent;color:#64748B;font-size:11px;cursor:pointer;padding:0">举报违规</button>
     </footer>
   </main>${pageActionsScript}${liveCopyScript}
 </body>
