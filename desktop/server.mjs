@@ -752,6 +752,21 @@ function isLoopbackHostHeader(rawHost, actualPort) {
   return loopbackHosts.has(normalized)
 }
 
+function getHostLanIpv4Set() {
+  const ips = new Set()
+  try {
+    const nets = os.networkInterfaces()
+    for (const entries of Object.values(nets)) {
+      for (const net of entries || []) {
+        if (net && net.family === 'IPv4' && !net.internal && net.address) {
+          ips.add(net.address.toLowerCase())
+        }
+      }
+    }
+  } catch {}
+  return ips
+}
+
 function isAllowedHostHeader(rawHost, actualPort) {
   const normalized = String(rawHost || '').trim().toLowerCase()
   if (!normalized || /[/?#@\\\s]/.test(normalized)) return false
@@ -763,7 +778,13 @@ function isAllowedHostHeader(rawHost, actualPort) {
   const bareHost = normalized.startsWith('[')
     ? normalized.slice(0, normalized.indexOf(']') + 1)
     : normalized.split(':')[0]
-  return Boolean(bareHost && configuredAllowedHosts.has(bareHost))
+  if (bareHost && configuredAllowedHosts.has(bareHost)) return true
+  // When explicitly bound to 0.0.0.0 / ::, automatically permit the machine's own LAN IPv4 addresses
+  // (still rejecting arbitrary domain names to preserve DNS Rebinding protection).
+  if ((host === '0.0.0.0' || host === '::') && bareHost && getHostLanIpv4Set().has(bareHost)) {
+    return normalized === `${bareHost}:${actualPort}` || ((actualPort === 80 || actualPort === 443) && normalized === bareHost)
+  }
+  return false
 }
 
 function hasPublicProxyHeaders(headers) {
@@ -2782,7 +2803,12 @@ process.on('SIGINT', shutdownCleanly)
 server.listen(port, host, () => {
   const actualPort = server.address().port
   console.log(`Image Studio desktop server ready on http://${host}:${actualPort}`)
-  if ((host === '0.0.0.0' || host === '::') && !isAuthMode && !studioAccessToken) {
-    console.warn('[security] Server is listening on all interfaces without STUDIO_MODE=web/saas or STUDIO_ACCESS_TOKEN. Keep Docker port bound to 127.0.0.1 or enable STUDIO_MODE=web/saas / STUDIO_ACCESS_TOKEN.')
+  if (host === '0.0.0.0' || host === '::') {
+    for (const lanUrl of listLocalLanUrls(actualPort)) {
+      console.log(`[lan] Phone / LAN Workbench: ${lanUrl}  |  Ops Console: ${lanUrl}/ops`)
+    }
+    if (!isAuthMode && !studioAccessToken) {
+      console.warn('[security] Server is listening on all interfaces without STUDIO_MODE=web/saas or STUDIO_ACCESS_TOKEN. Keep Docker port bound to 127.0.0.1 or enable STUDIO_MODE=web/saas / STUDIO_ACCESS_TOKEN.')
+    }
   }
 })

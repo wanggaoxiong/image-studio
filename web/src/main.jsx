@@ -1,3 +1,4 @@
+import './lan-polyfill.js'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import ProjectWorkspace from './components/ProjectWorkspace.jsx'

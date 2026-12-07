@@ -24,6 +24,8 @@
     "dev:web": "cross-env VITE_DEV_API_TARGET=http://127.0.0.1:8798 npm --prefix web run dev -- --host 127.0.0.1",
     "dev:desktop": "wait-on http-get://127.0.0.1:3100 && cross-env ELECTRON_START_URL=http://127.0.0.1:3100 electron .",
     "dev": "concurrently -k -n API,WEB,DESKTOP \"npm:dev:api\" \"npm:dev:web\" \"npm:dev:desktop\"",
+    "start:lan": "cross-env HOST=0.0.0.0 PORT=8798 node desktop/server.mjs",
+    "start:saas": "cross-env HOST=0.0.0.0 PORT=8798 STUDIO_MODE=saas STUDIO_OTP_DEV_SANDBOX=1 node desktop/server.mjs",
     "build:web": "npm run generate:build-info && npm run generate:brand && npm --prefix web run build",
     "pack:mac": "node scripts/project-tools.mjs pack --platform mac --targets dir",
     "dist:mac:zip": "node scripts/project-tools.mjs pack --platform mac --targets zip",
