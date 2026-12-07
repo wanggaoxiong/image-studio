@@ -283,10 +283,7 @@ export default function AppDownloadModal({
                     </div>
                     <div className="workflow-toolbar">
                       <button type="button" className="primary-btn" onClick={handleInstallClick}>
-                        升级 / 使用新自定义图标重新安装
-                      </button>
-                      <button type="button" className="secondary-btn" onClick={onClose}>
-                        取消安装（保留现状）
+                        升级 / 使用新图标重新安装
                       </button>
                     </div>
                   </>
@@ -313,10 +310,7 @@ export default function AppDownloadModal({
                   </div>
                   <div className="workflow-toolbar">
                     <button type="button" className="primary-btn slim" onClick={() => setShowUpgradeGuide((v) => !v)}>
-                      {showUpgradeGuide ? '收起升级/换标步骤' : '升级版本 / 更换为新自定义图标'}
-                    </button>
-                    <button type="button" className="secondary-btn slim" onClick={onClose}>
-                      保留现有应用（取消）
+                      {showUpgradeGuide ? '收起换标步骤' : '换标升级步骤'}
                     </button>
                   </div>
                 </div>
@@ -374,9 +368,11 @@ export default function AppDownloadModal({
                       前往 GitHub Releases 下载安装包
                     </button>
                   )}
-                  <button type="button" className="secondary-btn" disabled={busyZip} onClick={handleExportBrandIconBundle}>
-                    {busyZip ? '打包中…' : '下载自定义品牌打包图标集 (.zip)'}
-                  </button>
+                  {versionInfo?.canViewSourceBuild === true && (
+                    <button type="button" className="secondary-btn" disabled={busyZip} onClick={handleExportBrandIconBundle}>
+                      {busyZip ? '打包中…' : '下载自定义品牌打包图标集 (.zip)'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -388,28 +384,32 @@ export default function AppDownloadModal({
                   title: 'macOS · Apple Silicon (M1–M4)',
                   ext: '.dmg / .zip 安装包',
                   recommended: platform.os === 'mac',
-                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'mac-arm64')?.gitCommand || 'bash scripts/build-mac.sh --arch arm64',
+                  canBuildFromSource: versionInfo?.canViewSourceBuild === true,
+                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'mac-arm64')?.gitCommand || '',
                 },
                 {
                   id: 'mac-x64',
                   title: 'macOS · Intel 处理器 (x64)',
                   ext: '.dmg / .zip 安装包',
                   recommended: false,
-                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'mac-x64')?.gitCommand || 'bash scripts/build-mac.sh --arch x64',
+                  canBuildFromSource: versionInfo?.canViewSourceBuild === true,
+                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'mac-x64')?.gitCommand || '',
                 },
                 {
                   id: 'win-x64',
                   title: 'Windows 10/11 · 标准 x64',
                   ext: 'NSIS .exe 安装程序',
                   recommended: platform.os === 'win',
-                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'win-x64')?.gitCommand || '.\\scripts\\build-win.cmd -Arch x64',
+                  canBuildFromSource: versionInfo?.canViewSourceBuild === true,
+                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'win-x64')?.gitCommand || '',
                 },
                 {
                   id: 'win-arm64',
                   title: 'Windows · Surface / ARM64',
                   ext: 'NSIS .exe 安装程序',
                   recommended: false,
-                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'win-arm64')?.gitCommand || '.\\scripts\\build-win.cmd -Arch arm64',
+                  canBuildFromSource: versionInfo?.canViewSourceBuild === true,
+                  cmd: versionInfo?.buildCommands?.find((c) => c.id === 'win-arm64')?.gitCommand || '',
                 },
               ].map((item) => (
                 <article key={item.id} className={`td-card native-pkg-card ${item.recommended ? 'recommended' : ''}`}>
@@ -420,12 +420,16 @@ export default function AppDownloadModal({
                     </div>
                     {item.recommended && <span className="td-role-tag">当前设备匹配</span>}
                   </div>
-                  <pre className="td-code-block"><code>{item.cmd}</code></pre>
-                  <div className="workflow-toolbar">
-                    <button type="button" className="secondary-btn slim" onClick={() => handleCopyText(item.id, item.cmd)}>
-                      {copyId === item.id ? '✓ 已复制本机编译命令' : '复制本机一键编译命令'}
-                    </button>
-                  </div>
+                  {item.canBuildFromSource && item.cmd && (
+                    <>
+                      <pre className="td-code-block"><code>{item.cmd}</code></pre>
+                      <div className="workflow-toolbar">
+                        <button type="button" className="secondary-btn slim" onClick={() => handleCopyText(item.id, item.cmd)}>
+                          {copyId === item.id ? '✓ 已复制本机编译命令' : '复制本机一键编译命令'}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </article>
               ))}
             </div>
@@ -451,9 +455,9 @@ export default function AppDownloadModal({
                     placeholder="https://studio.example.com 或 http://192.168.1.x:8798"
                   />
                 </label>
-                {versionInfo?.listenHost === '127.0.0.1' && /192\.168\.|10\.|172\./.test(mobileUrlDraft) && (
+                {versionInfo?.studioMode === 'desktop' && versionInfo?.listenHost === '127.0.0.1' && /192\.168\.|10\.|172\./.test(mobileUrlDraft) && (
                   <small className="workflow-muted">
-                    提示：当前本地服务仅监听 <code>127.0.0.1</code>；若需手机同 Wi-Fi 扫码直连，请以 <code>HOST=0.0.0.0 PORT=8798 node desktop/server.mjs</code> 启动或部署在 Ubuntu 服务器。
+                    提示：当前本机模式仅监听 <code>127.0.0.1</code>；若需手机同 Wi-Fi 扫码直连，可在终端运行 <code>npm run start:lan</code>。
                   </small>
                 )}
               </div>

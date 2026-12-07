@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, statfsSync } from 'node:fs'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { URL, fileURLToPath } from 'node:url'
 import { assertSafeEndpointUrl, safeUpstreamFetch } from './lib/ssrf-guard.mjs'
@@ -556,7 +556,7 @@ function listLocalLanUrls(listenPort) {
   return urls
 }
 
-async function readSystemVersionPayload() {
+async function readSystemVersionPayload({ includeSourceBuild = true } = {}) {
   let buildInfo = null
   try { buildInfo = JSON.parse(await readFile(buildInfoPath, 'utf-8')) } catch { buildInfo = null }
   let pkg = null
@@ -579,6 +579,23 @@ async function readSystemVersionPayload() {
   const activePort = server.address()?.port || port
   const brandSettings = studioDb.getSystemSettings()?.brandSettings || null
 
+  // Role-based IP & Source Isolation: external SaaS/Web users only get client version & app installer links — NEVER source bundles, build scripts, or internal LAN/topology details!
+  if (!includeSourceBuild) {
+    return {
+      name: String(buildInfo?.name || pkg?.name || 'image-studio'),
+      productName: String(brandSettings?.brandName || buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
+      brandHash: computeBrandHash(brandSettings),
+      version,
+      channel,
+      studioMode,
+      canViewSourceBuild: false,
+      releases: {
+        latestReleaseUrl,
+      },
+      buildCommands: [],
+    }
+  }
+
   return {
     name: String(buildInfo?.name || pkg?.name || 'image-studio'),
     productName: String(brandSettings?.brandName || buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
@@ -592,6 +609,7 @@ async function readSystemVersionPayload() {
     channel,
     repository,
     studioMode,
+    canViewSourceBuild: true,
     listenHost: host,
     lanUrls: listLocalLanUrls(activePort),
     topology: describeDeploymentTopology(process.env),
@@ -863,9 +881,12 @@ function assertServerConfigEditable(webAuth) {
   }
 }
 
-function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
+function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request = null) {
   const activeWs = webAuth?.activeWorkspace || null
   const workspaceId = isSaasMode ? (activeWs?.id || '') : ''
+  const workspaceName = activeWs?.name || ''
+  const username = webAuth?.user?.displayName || webAuth?.user?.username || 'local'
+  const clientDevice = detectClientDevice(request?.headers?.['user-agent'], body?.clientDevice)
   const sysSettings = studioDb.getSystemSettings()
   const allowPersonalByok = activeWs ? activeWs.allowPersonalByok : (sysSettings.allowByok && runtimeConfig.allowSessionByok)
   const memberCap = Number(activeWs?.memberMonthlyLimitMicros || webAuth?.user?.monthlyQuotaMicros || 0)
@@ -884,7 +905,10 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
         retailMultiplier: 1.0,
         deductWorkspaceWallet: false,
         workspaceId,
+        workspaceName,
         userId: webAuth?.user?.id || 'local',
+        username,
+        clientDevice,
         userQuotaMicros: 0,
       }
     }
@@ -905,7 +929,10 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
         retailMultiplier: 1.0,
         deductWorkspaceWallet: false,
         workspaceId,
+        workspaceName,
         userId: webAuth.user.id,
+        username,
+        clientDevice,
         userQuotaMicros: 0,
       }
     }
@@ -926,7 +953,10 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
         retailMultiplier: 1.0,
         deductWorkspaceWallet: false,
         workspaceId,
+        workspaceName,
         userId: webAuth?.user?.id || 'local',
+        username,
+        clientDevice,
         userQuotaMicros: memberCap,
       }
     }
@@ -940,8 +970,39 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
     retailMultiplier: isSaasMode ? (sysSettings.platformRetailMultiplier || 1.25) : 1.0,
     deductWorkspaceWallet: isSaasMode,
     workspaceId,
+    workspaceName,
     userId: webAuth?.user?.id || 'local',
+    username,
+    clientDevice,
     userQuotaMicros: isAuthMode ? memberCap : 0,
+  }
+}
+
+function enforceContentSafetyWithTrace({ prompts = [], workflow = 'generate', webAuth = null, request = null, traceId }) {
+  try {
+    assertSafeCreativeContent(prompts)
+  } catch (err) {
+    studioDb.recordRequestTrace({
+      traceId,
+      workspaceId: webAuth?.activeWorkspace?.id || '',
+      workspaceName: webAuth?.activeWorkspace?.name || '',
+      userId: webAuth?.user?.id || 'local',
+      username: webAuth?.user?.displayName || webAuth?.user?.username || 'local',
+      workflow,
+      provider: 'pre_flight_guard',
+      model: '',
+      billingSource: isAuthMode ? 'platform' : 'local',
+      promptExcerpt: Array.isArray(prompts) ? prompts.join(' ') : String(prompts || ''),
+      statusCode: err.status || 422,
+      statusCategory: 'content_filter',
+      errorCode: err.code || 'CONTENT_SAFETY_BLOCKED',
+      errorMessage: err.message || '内容安全拦截',
+      latencyMs: 1,
+      upstreamCostMicros: 0,
+      retailChargedMicros: 0,
+      clientDevice: detectClientDevice(request?.headers?.['user-agent']),
+    })
+    throw err
   }
 }
 
@@ -979,6 +1040,218 @@ function rememberIdempotentResult(cacheKey, outcome) {
   idempotencyCompleted.set(cacheKey, { at: Date.now(), outcome })
 }
 
+function detectClientDevice(userAgent = '', explicitDevice = '') {
+  if (explicitDevice === 'mobile' || explicitDevice === 'desktop') return explicitDevice
+  return /iphone|ipad|ipod|android|mobile|harmonyos|micromessenger/i.test(String(userAgent || ''))
+    ? 'mobile'
+    : 'desktop'
+}
+
+async function collectVmCapacityTelemetry() {
+  const cpuCores = Math.max(1, os.cpus()?.length || 1)
+  const [load1m = 0, load5m = 0, load15m = 0] = os.loadavg ? os.loadavg() : [0, 0, 0]
+  const cpuLoadPct = Math.min(100, Math.round((load1m / cpuCores) * 100))
+  const totalMemBytes = os.totalmem()
+  const freeMemBytes = os.freemem()
+  const usedMemBytes = Math.max(0, totalMemBytes - freeMemBytes)
+  const memUsedPct = totalMemBytes > 0 ? Math.round((usedMemBytes / totalMemBytes) * 100) : 0
+  const rssBytes = process.memoryUsage().rss
+
+  let diskTotalBytes = 0
+  let diskFreeBytes = 0
+  try {
+    const fsStat = statfsSync(dataDir)
+    diskTotalBytes = Number(fsStat.blocks || 0) * Number(fsStat.bsize || 4096)
+    diskFreeBytes = Number(fsStat.bavail || 0) * Number(fsStat.bsize || 4096)
+  } catch {}
+  const diskUsedPct = diskTotalBytes > 0 ? Math.round(((diskTotalBytes - diskFreeBytes) / diskTotalBytes) * 100) : 0
+
+  let sqliteBytes = 0
+  for (const name of ['core_oltp.db', 'core_oltp.db-wal', 'telemetry.db', 'telemetry.db-wal']) {
+    try {
+      const st = await stat(path.join(dataDir, name))
+      sqliteBytes += Number(st.size || 0)
+    } catch {}
+  }
+
+  const traces24h = studioDb.queryRequestTraces({ limit: 5 }).stats24h || {}
+  const rate429 = Number(traces24h.rateLimit429Count || 0)
+  const queueDepth = pendingJobWaiters.length
+  const saturationPct = Math.round((activeRunningJobs / Math.max(1, maxConcurrentJobs)) * 100)
+
+  let level = 'healthy'
+  const recommendations = []
+  if (rate429 >= 3) {
+    level = 'scale_up_soon'
+    recommendations.push(`过去 24h 触发 ${rate429} 次上游 429 限流：建议在「模型池与429防线」启用 Foundry Guard 并挂载第二区域备份节点。`)
+  }
+  if (cpuLoadPct >= 80 || memUsedPct >= 85) {
+    level = 'urgent_scale'
+    recommendations.push(`宿主机负载偏高（CPU ${cpuLoadPct}% · 内存 ${memUsedPct}%）：建议升级 Ubuntu VM 规格或开启第 2 台无状态 Worker 节点挂载 Cloudflare Load Balancer。`)
+  }
+  if (diskUsedPct >= 85) {
+    level = level === 'urgent_scale' ? 'urgent_scale' : 'scale_up_soon'
+    recommendations.push(`数据盘已用 ${diskUsedPct}%：建议配置 Cloudflare R2 (S3_BUCKET) 外置图片对象存储，或执行孤儿资产 GC 清理。`)
+  }
+  if (queueDepth >= 4 || saturationPct >= 90) {
+    level = level === 'urgent_scale' ? 'urgent_scale' : 'scale_up_soon'
+    recommendations.push(`并发队列接近满载（运行中 ${activeRunningJobs}/${maxConcurrentJobs}，排队 ${queueDepth}）：可调高 MAX_CONCURRENT_JOBS 或增加上游模型池并发配额。`)
+  }
+  if (!recommendations.length) {
+    recommendations.push(`当前单台 VM 承载充裕（CPU 负载 ${cpuLoadPct}% · 内存 ${memUsedPct}% · 并发槽位 ${activeRunningJobs}/${maxConcurrentJobs}），无需扩容。`)
+  }
+
+  return {
+    hostname: os.hostname(),
+    platform: `${os.platform()}-${os.arch()}`,
+    uptimeSec: Math.round(process.uptime()),
+    cpuCores,
+    load1m: Number(load1m.toFixed(2)),
+    load5m: Number(load5m.toFixed(2)),
+    load15m: Number(load15m.toFixed(2)),
+    cpuLoadPct,
+    totalMemBytes,
+    usedMemBytes,
+    memUsedPct,
+    rssBytes,
+    diskTotalBytes,
+    diskFreeBytes,
+    diskUsedPct,
+    sqliteBytes,
+    blobDriver: blobStore.driver,
+    activeRunningJobs,
+    maxConcurrentJobs,
+    queuedWaiters: queueDepth,
+    scaleLevel: level,
+    recommendations,
+  }
+}
+
+function buildPlatformGatewayCandidates(effectiveConfig, requestedModel = '') {
+  const dbGateways = studioDb.listUpstreamGateways({ includeEncrypted: true }).filter((gw) => gw.enabled)
+  const modelKey = String(requestedModel || effectiveConfig.model || '').trim()
+  const resolvedPool = []
+
+  for (const gw of dbGateways) {
+    if (gw.supportedModels.length > 0 && modelKey && !gw.supportedModels.includes(modelKey)) {
+      continue
+    }
+    let plainKey = ''
+    try { plainKey = openSecret(gw.encryptedApiKey, vaultOptions) } catch { plainKey = '' }
+    if (!plainKey || !gw.baseUrl) continue
+    resolvedPool.push({
+      id: gw.id,
+      name: gw.name,
+      priority: gw.priority,
+      coolingDown: gw.coolingDown,
+      isFoundryGuard: gw.isFoundryGuard,
+      config: {
+        ...effectiveConfig,
+        provider: gw.provider || effectiveConfig.provider,
+        baseUrl: gw.baseUrl,
+        apiKey: plainKey,
+        apiVersion: gw.apiVersion || effectiveConfig.apiVersion,
+        authHeader: gw.authHeader || effectiveConfig.authHeader,
+        model: gw.modelOverride || effectiveConfig.model,
+        capabilityModel: effectiveConfig.capabilityModel || canonicalModel(gw.modelOverride || effectiveConfig.model, effectiveConfig.customModels),
+      },
+    })
+  }
+
+  const healthy = resolvedPool.filter((g) => !g.coolingDown)
+  const cooling = resolvedPool.filter((g) => g.coolingDown)
+  const defaultEntry = (effectiveConfig?.baseUrl && effectiveConfig?.apiKey)
+    ? [{
+        id: 'default-env',
+        name: effectiveConfig.activeProfileName || '默认主模型网关',
+        priority: 500,
+        coolingDown: false,
+        isFoundryGuard: /foundry|guard/i.test(String(effectiveConfig.baseUrl || '')),
+        config: effectiveConfig,
+      }]
+    : []
+
+  if (healthy.length > 0 || cooling.length > 0) {
+    // Avoid duplicating the exact same baseUrl+model as defaultEntry
+    const seen = new Set(resolvedPool.map((g) => `${g.config.baseUrl}::${g.config.model}`))
+    const extraDefault = defaultEntry.filter((d) => !seen.has(`${d.config.baseUrl}::${d.config.model}`))
+    return [...healthy, ...extraDefault, ...cooling]
+  }
+
+  return defaultEntry.length
+    ? defaultEntry
+    : [{ id: 'default-env', name: '当前连接配置', priority: 1, coolingDown: false, isFoundryGuard: false, config: effectiveConfig }]
+}
+
+async function executeProviderWithPoolFailover({
+  mode,
+  effectiveConfig,
+  providerPayload,
+  billingSource,
+  keyTrack,
+  traceId,
+  workspaceId,
+  userId,
+}) {
+  const traceHeaders = {
+    'X-Trace-Id': traceId,
+    'X-Workspace-Id': workspaceId || 'local',
+    'X-Studio-User-Id': userId || 'local',
+    'X-Studio-Model': effectiveConfig.model || '',
+  }
+
+  // Only platform_pool / local uses the platform's multi-source failover pool; BYOK strictly calls the customer's own endpoint!
+  const candidates = (billingSource === 'platform' || keyTrack === 'local')
+    ? buildPlatformGatewayCandidates(effectiveConfig, effectiveConfig.model)
+    : [{ id: keyTrack || 'byok', name: '客户自有 BYOK 网关', isFoundryGuard: false, config: effectiveConfig }]
+
+  let lastErr = null
+  for (let idx = 0; idx < candidates.length; idx += 1) {
+    const candidate = candidates[idx]
+    const startedMs = Date.now()
+    const cfgWithTrace = {
+      ...candidate.config,
+      traceHeaders,
+    }
+    try {
+      const res = mode === 'edit'
+        ? await executeProviderEdit(cfgWithTrace, providerPayload)
+        : await executeProviderGenerate(cfgWithTrace, providerPayload)
+      const latencyMs = Date.now() - startedMs
+      studioDb.recordUpstreamGatewayOutcome(candidate.id, {
+        ok: true,
+        statusCode: 200,
+        latencyMs,
+        failoverRescued: idx > 0,
+      })
+      return {
+        ...res,
+        gatewayId: candidate.id,
+        gatewayName: candidate.name,
+        failoverAttempts: idx,
+      }
+    } catch (err) {
+      const latencyMs = Date.now() - startedMs
+      studioDb.recordUpstreamGatewayOutcome(candidate.id, {
+        ok: false,
+        statusCode: err.upstreamStatus || err.status || 500,
+        latencyMs,
+        error: err.message,
+      })
+      lastErr = Object.assign(err, {
+        gatewayId: candidate.id,
+        gatewayName: candidate.name,
+        failoverAttempts: idx,
+      })
+      if (err.retryableFailover && idx < candidates.length - 1) {
+        continue
+      }
+      throw lastErr
+    }
+  }
+  throw lastErr || new Error('无可用上游模型节点')
+}
+
 async function executeTrackedGeneration({
   mode,
   effectiveConfig,
@@ -988,8 +1261,11 @@ async function executeTrackedGeneration({
   retailMultiplier = 1.0,
   deductWorkspaceWallet = false,
   workspaceId = '',
+  workspaceName = '',
   userId,
+  username = '',
   userQuotaMicros,
+  clientDevice = 'desktop',
   traceId,
 }) {
   const explicitIdem = typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
@@ -1008,6 +1284,7 @@ async function executeTrackedGeneration({
   }
 
   const runPromise = (async () => {
+    const callStartedMs = Date.now()
     const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
     const customDef = (effectiveConfig.customModels || []).find((m) => m.id === effectiveConfig.model)
     const customPricingMicros = customDef?.basePriceMicros ?? null
@@ -1056,9 +1333,16 @@ async function executeTrackedGeneration({
         outputFormat: 'png',
         inputFidelity: 'high',
       }
-      const result = mode === 'edit'
-        ? await executeProviderEdit(effectiveConfig, providerPayload)
-        : await executeProviderGenerate(effectiveConfig, providerPayload)
+      const result = await executeProviderWithPoolFailover({
+        mode,
+        effectiveConfig,
+        providerPayload,
+        billingSource,
+        keyTrack,
+        traceId,
+        workspaceId,
+        userId,
+      })
 
       const reconciled = reconcileUsageCost({
         model: effectiveConfig.model,
@@ -1070,26 +1354,73 @@ async function executeTrackedGeneration({
         customPricingMicros,
         rateOverrides,
       })
+      const upstreamCostMicros = billingSource === 'platform' ? reconciled.settledMicros : 0
       const finalSettledMicros = Math.round(reconciled.settledMicros * safeMult)
 
       studioDb.settleLedger(ledger.id, {
         settledMicros: finalSettledMicros,
+        upstreamCostMicros,
+        gatewayId: result.gatewayId || '',
         costSource: reconciled.costSource,
-        usageSummary: { ...reconciled.usageSummary, retailMultiplier: safeMult },
+        usageSummary: {
+          ...reconciled.usageSummary,
+          retailMultiplier: safeMult,
+          gatewayId: result.gatewayId || '',
+          failoverAttempts: result.failoverAttempts || 0,
+        },
+      })
+
+      studioDb.recordRequestTrace({
+        traceId,
+        workspaceId,
+        workspaceName,
+        userId,
+        username,
+        workflow: payload.workflow || mode,
+        provider: effectiveConfig.provider,
+        model: effectiveConfig.model,
+        gatewayId: result.gatewayId || '',
+        gatewayName: result.gatewayName || '',
+        failoverAttempts: result.failoverAttempts || 0,
+        billingSource,
+        promptExcerpt: payload.prompt || '',
+        size: resolvedSize,
+        quality: resolvedQuality,
+        imageCount: result.images?.length || imageCount,
+        statusCode: 200,
+        statusCategory: 'ok',
+        latencyMs: Date.now() - callStartedMs,
+        upstreamCostMicros,
+        retailChargedMicros: finalSettledMicros,
+        clientDevice,
       })
 
       studioDb.recordBusinessEvent({
         traceId,
         actorId: userId,
         eventName: mode === 'edit' ? 'image_edited' : 'image_generated',
-        meta: { model: effectiveConfig.model, count: result.images?.length || 0, costSource: reconciled.costSource, keyTrack },
+        meta: {
+          model: effectiveConfig.model,
+          count: result.images?.length || 0,
+          costSource: reconciled.costSource,
+          keyTrack,
+          failoverAttempts: result.failoverAttempts || 0,
+          clientDevice,
+        },
       })
 
       const outcome = {
+        traceId,
         images: result.images,
         usage: result.usage || null,
+        gateway: {
+          id: result.gatewayId || 'default-env',
+          name: result.gatewayName || '',
+          failoverAttempts: result.failoverAttempts || 0,
+        },
         cost: {
           micros: finalSettledMicros,
+          credits: Math.round((finalSettledMicros / 10_000) * 10) / 10,
           formatted: `$${(finalSettledMicros / 1_000_000).toFixed(4)}`,
           costSource: reconciled.costSource,
           billingSource,
@@ -1100,6 +1431,32 @@ async function executeTrackedGeneration({
       return outcome
     } catch (error) {
       studioDb.releaseLedger(ledger.id, error.message || 'provider_error')
+      studioDb.recordRequestTrace({
+        traceId,
+        workspaceId,
+        workspaceName,
+        userId,
+        username,
+        workflow: payload.workflow || mode,
+        provider: effectiveConfig.provider,
+        model: effectiveConfig.model,
+        gatewayId: error.gatewayId || '',
+        gatewayName: error.gatewayName || '',
+        failoverAttempts: error.failoverAttempts || 0,
+        billingSource,
+        promptExcerpt: payload.prompt || '',
+        size: resolvedSize,
+        quality: resolvedQuality,
+        imageCount,
+        statusCode: error.upstreamStatus || error.status || 502,
+        statusCategory: error.statusCategory || 'upstream_error',
+        errorCode: error.upstreamErrorCode || error.code || 'UPSTREAM_FAILED',
+        errorMessage: error.message || '生成失败',
+        latencyMs: Date.now() - callStartedMs,
+        upstreamCostMicros: 0,
+        retailChargedMicros: 0,
+        clientDevice,
+      })
       throw error
     }
   })()
@@ -1753,7 +2110,8 @@ async function handleRequest(request, response) {
 
     // 8. System Version, Brand Sync, Providers & Custom Models
     if (request.method === 'GET' && requestPathname === '/api/system/version') {
-      sendJson(response, 200, await readSystemVersionPayload())
+      const canSeeSourceBuild = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
+      sendJson(response, 200, await readSystemVersionPayload({ includeSourceBuild: canSeeSourceBuild }))
       return
     }
 
@@ -1832,7 +2190,24 @@ async function handleRequest(request, response) {
       }
     }
 
-    // 9.5 Self-Serve Plan & Credit Code Redemption (`/api/billing/redeem`)
+    // 9.5 Self-Serve Plan & Credit Code Redemption (`/api/billing/redeem`) + Customer 3-Bucket Ledger (`/api/billing/ledger`)
+    if (requestPathname === '/api/billing/ledger' && request.method === 'GET') {
+      if (isAuthMode && !webAuth?.user) throw Object.assign(new Error('请先登录查看算力账单。'), { status: 401 })
+      const wsId = parsedUrl.searchParams.get('workspaceId') || webAuth?.activeWorkspace?.id || ''
+      if (wsId && webAuth?.activeWorkspace && wsId !== webAuth.activeWorkspace.id && !webAuth?.user?.isPlatformSuperadmin) {
+        throw Object.assign(new Error('无权查看其他空间的算力明细。'), { status: 403 })
+      }
+      const isWsAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole) || Boolean(webAuth?.user?.isPlatformSuperadmin)
+      const limit = Number(parsedUrl.searchParams.get('limit') || 40)
+      sendJson(response, 200, studioDb.getCustomerBillingLedger({
+        workspaceId: wsId,
+        userId: webAuth?.user?.id || 'local',
+        isWorkspaceAdmin: isWsAdmin,
+        limit,
+      }))
+      return
+    }
+
     if (requestPathname === '/api/billing/redeem' && request.method === 'POST') {
       if (!isAuthMode || !webAuth?.user) throw Object.assign(new Error('请先登录后再兑换激活码。'), { status: 401 })
       const body = await parseJsonBody(request)
@@ -1845,6 +2220,42 @@ async function handleRequest(request, response) {
       studioDb.recordBusinessEvent({ traceId, actorId: webAuth.user.id, eventName: 'code_redeemed', entityId: wsId })
       sendJson(response, 200, result)
       return
+    }
+
+    // 9.6 Cross-Device Cloud Recipe / Template Sync (`/api/user/templates`)
+    if (requestPathname === '/api/user/templates') {
+      const uid = webAuth?.user?.id || 'local'
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const isTeamPlan = ['team', 'enterprise'].includes(webAuth?.activeWorkspace?.planTier || '')
+      const isWsAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole)
+      if (request.method === 'GET') {
+        sendJson(response, 200, { templates: studioDb.listUserTemplates({ workspaceId: wsId, userId: uid }) })
+        return
+      }
+      if (request.method === 'POST') {
+        if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
+        const body = await parseJsonBody(request)
+        const templates = studioDb.saveUserTemplate({
+          workspaceId: wsId,
+          userId: uid,
+          input: body,
+          canShareWorkspace: isTeamPlan || isWsAdmin || !isSaasMode,
+        })
+        sendJson(response, 200, { ok: true, templates })
+        return
+      }
+      if (request.method === 'DELETE') {
+        if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
+        const body = await parseJsonBody(request)
+        const templates = studioDb.deleteUserTemplate({
+          workspaceId: wsId,
+          userId: uid,
+          templateId: body.id,
+          isWorkspaceAdmin: isWsAdmin,
+        })
+        sendJson(response, 200, { ok: true, templates })
+        return
+      }
     }
 
     // 10. Tenant-Isolated & Blob-Externalized Web Projects (`/api/web-projects*`)
@@ -2024,12 +2435,32 @@ async function handleRequest(request, response) {
         const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
         const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
         const rateOverrides = settings.rateOverrides || {}
+        const rawEffective = { ...defaultRates, ...rateOverrides }
+        const isSuperAdmin = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
+        const mult = isSaasMode ? (settings.platformRetailMultiplier || 1.25) : 1.0
+
+        // Role-based wholesale protection: external SaaS customers only see retail credit rates, NEVER wholesale base overrides or platform markup!
+        if (isSaasMode && !isSuperAdmin) {
+          const retailRates = Object.fromEntries(
+            Object.entries(rawEffective).map(([k, v]) => [k, Math.round((Number(v) || 0) * mult)]),
+          )
+          sendJson(response, 200, {
+            defaultRates: retailRates,
+            rateOverrides: {},
+            effectiveRates: retailRates,
+            retailMultiplier: 1.0,
+            wholesaleRedacted: true,
+            canEdit: false,
+          })
+          return
+        }
+
         sendJson(response, 200, {
           defaultRates,
           rateOverrides,
-          effectiveRates: { ...defaultRates, ...rateOverrides },
-          retailMultiplier: isSaasMode ? settings.platformRetailMultiplier : 1.0,
-          canEdit: !isAuthMode || (isSaasMode ? Boolean(webAuth?.user?.isPlatformSuperadmin) : ['owner', 'admin'].includes(webAuth?.user?.role)),
+          effectiveRates: rawEffective,
+          retailMultiplier: mult,
+          canEdit: !isAuthMode || (isSaasMode ? isSuperAdmin : ['owner', 'admin'].includes(webAuth?.user?.role)),
         })
         return
       }
@@ -2106,11 +2537,43 @@ async function handleRequest(request, response) {
       }, { allowQuery: targetEndpoint.includes('?') })
       const data = await upstreamRes.json().catch(() => ({}))
       if (!upstreamRes.ok) {
+        studioDb.recordRequestTrace({
+          traceId,
+          workspaceId: webAuth?.activeWorkspace?.id || '',
+          workspaceName: webAuth?.activeWorkspace?.name || '',
+          userId: webAuth?.user?.id || 'local',
+          username: webAuth?.user?.displayName || webAuth?.user?.username || 'local',
+          workflow: 'voice',
+          provider: runtimeConfig.provider || 'azure-openai',
+          model: process.env.AZURE_OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-transcribe',
+          statusCode: upstreamRes.status,
+          statusCategory: upstreamRes.status === 429 ? 'rate_limit_429' : 'upstream_error',
+          errorCode: `HTTP_${upstreamRes.status}`,
+          errorMessage: data?.error?.message || '语音转写回退本机',
+          latencyMs: Date.now() - reqStartedAt,
+          clientDevice: detectClientDevice(request.headers['user-agent']),
+        })
         sendJson(response, 200, { ok: false, fallback: 'local', reason: data?.error?.message || `HTTP ${upstreamRes.status}` })
         return
       }
+      const text = String(data?.text || '').trim()
       studioDb.recordOpsReach({ channel: 'voice_draft', actionName: 'cloud_transcribe', actorId: webAuth?.user?.id || 'local', savedSecondsEst: 25 })
-      sendJson(response, 200, { ok: true, text: String(data?.text || '').trim(), source: 'gpt-4o-transcribe' })
+      studioDb.recordRequestTrace({
+        traceId,
+        workspaceId: webAuth?.activeWorkspace?.id || '',
+        workspaceName: webAuth?.activeWorkspace?.name || '',
+        userId: webAuth?.user?.id || 'local',
+        username: webAuth?.user?.displayName || webAuth?.user?.username || 'local',
+        workflow: 'voice',
+        provider: runtimeConfig.provider || 'azure-openai',
+        model: process.env.AZURE_OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-transcribe',
+        promptExcerpt: text,
+        statusCode: 200,
+        statusCategory: 'ok',
+        latencyMs: Date.now() - reqStartedAt,
+        clientDevice: detectClientDevice(request.headers['user-agent']),
+      })
+      sendJson(response, 200, { ok: true, text, source: 'gpt-4o-transcribe' })
       return
     }
 
@@ -2131,10 +2594,10 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/jobs') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
-      assertSafeCreativeContent([body.prompt])
+      enforceContentSafetyWithTrace({ prompts: [body.prompt], workflow: body.kind || 'generate', webAuth, request, traceId })
       const mode = body.kind === 'edit' ? 'edit' : 'generate'
       const runtimeConfig = await getRuntimeConfig()
-      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request)
       const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
@@ -2204,9 +2667,9 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/generate') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
-      assertSafeCreativeContent([body.prompt])
+      enforceContentSafetyWithTrace({ prompts: [body.prompt], workflow: 'generate', webAuth, request, traceId })
       const runtimeConfig = await getRuntimeConfig()
-      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request)
       const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
@@ -2223,9 +2686,9 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/edit') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
-      assertSafeCreativeContent([body.prompt])
+      enforceContentSafetyWithTrace({ prompts: [body.prompt], workflow: 'edit', webAuth, request, traceId })
       const runtimeConfig = await getRuntimeConfig()
-      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request)
       const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
@@ -2242,9 +2705,9 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && requestPathname === '/api/images/compare') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
-      assertSafeCreativeContent([body.prompt])
+      enforceContentSafetyWithTrace({ prompts: [body.prompt], workflow: 'compare', webAuth, request, traceId })
       const runtimeConfig = await getRuntimeConfig()
-      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request)
       const allCandidates = runtimeConfig.storedProfilesRaw.length
         ? runtimeConfig.storedProfilesRaw
         : [getEnvProfile()]
@@ -2565,6 +3028,141 @@ async function handleRequest(request, response) {
         return
       }
 
+      if (requestPathname === '/api/admin/cockpit' && request.method === 'GET') {
+        const business = studioDb.getFounderBusinessCockpit()
+        const vmCapacity = await collectVmCapacityTelemetry()
+        const runtimeConfig = await getRuntimeConfig()
+        const upstreams = studioDb.listUpstreamGateways()
+        const traces = studioDb.queryRequestTraces({ limit: 30 })
+        const tel24h = studioDb.queryFourLayerTelemetry({ windowHours: 24 })
+        sendJson(response, 200, {
+          business,
+          vmCapacity,
+          defaultGateway: {
+            name: runtimeConfig.activeProfileName || '默认主模型连接',
+            provider: runtimeConfig.provider,
+            baseUrl: runtimeConfig.baseUrl || '',
+            model: runtimeConfig.model || '',
+            hasApiKey: runtimeConfig.hasApiKey,
+            maskedApiKey: runtimeConfig.maskedApiKey || '',
+            isFoundryGuard: /foundry|guard/i.test(String(runtimeConfig.baseUrl || '')),
+          },
+          upstreams,
+          traces,
+          telemetry24h: tel24h,
+        })
+        return
+      }
+
+      if (requestPathname === '/api/admin/tenants/grant-credits' && request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        const result = studioDb.grantWorkspaceCredits({
+          workspaceId: body.workspaceId,
+          creditsMicros: Number(body.creditsMicros || 0),
+          bucket: body.bucket || 'topup',
+          planTier: body.planTier || '',
+          note: body.note || '',
+          actorId: webAuth?.user?.id || 'superadmin',
+        })
+        sendJson(response, 200, result)
+        return
+      }
+
+      if (requestPathname === '/api/admin/upstreams') {
+        if (request.method === 'GET') {
+          sendJson(response, 200, { upstreams: studioDb.listUpstreamGateways() }); return
+        }
+        if (request.method === 'POST') {
+          const body = await parseJsonBody(request)
+          assertSafeEndpointUrl(body.baseUrl)
+          const rawKey = String(body.apiKey || '').trim()
+          const encryptedApiKey = rawKey ? sealSecret(rawKey, vaultOptions) : ''
+          const saved = studioDb.saveUpstreamGateway({
+            id: body.id || '',
+            name: body.name,
+            provider: body.provider || 'azure-openai',
+            baseUrl: body.baseUrl,
+            encryptedApiKey,
+            apiVersion: body.apiVersion || '',
+            authHeader: body.authHeader || '',
+            modelOverride: body.modelOverride || '',
+            supportedModels: body.supportedModels || [],
+            priority: body.priority ?? 10,
+            maxConcurrency: body.maxConcurrency ?? 8,
+            enabled: body.enabled !== false,
+            isFoundryGuard: Boolean(body.isFoundryGuard),
+          })
+          sendJson(response, 200, { ok: true, gateway: saved, upstreams: studioDb.listUpstreamGateways() })
+          return
+        }
+        if (request.method === 'DELETE') {
+          const body = await parseJsonBody(request)
+          sendJson(response, 200, { ok: true, upstreams: studioDb.deleteUpstreamGateway(body.id) })
+          return
+        }
+      }
+
+      if (requestPathname === '/api/admin/upstreams/probe' && request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        let targetUrl = String(body.baseUrl || '').trim()
+        let targetKey = String(body.apiKey || '').trim()
+        let targetProvider = String(body.provider || 'azure-openai').trim()
+        let targetApiVersion = String(body.apiVersion || '').trim()
+        let targetAuthHeader = String(body.authHeader || '').trim()
+        let targetModel = String(body.modelOverride || body.model || 'gpt-image-2.5-flare').trim()
+        const gwId = String(body.id || '').trim()
+
+        if (gwId && (!targetKey || !targetUrl)) {
+          const hit = studioDb.listUpstreamGateways({ includeEncrypted: true }).find((g) => g.id === gwId)
+          if (!hit) throw Object.assign(new Error('未找到对应的上游模型节点。'), { status: 404 })
+          targetUrl = targetUrl || hit.baseUrl
+          targetProvider = body.provider ? targetProvider : hit.provider
+          targetApiVersion = body.apiVersion !== undefined ? targetApiVersion : hit.apiVersion
+          targetAuthHeader = body.authHeader !== undefined ? targetAuthHeader : hit.authHeader
+          targetModel = body.modelOverride ? targetModel : (hit.modelOverride || targetModel)
+          if (!targetKey) {
+            targetKey = openSecret(hit.encryptedApiKey, vaultOptions)
+          }
+        }
+        assertSafeEndpointUrl(targetUrl)
+        const startedMs = Date.now()
+        try {
+          const probe = await probeProviderConnection({
+            provider: targetProvider,
+            baseUrl: targetUrl,
+            apiKey: targetKey,
+            model: targetModel,
+            apiVersion: targetApiVersion,
+            authHeader: targetAuthHeader,
+            traceHeaders: { 'X-Trace-Id': traceId, 'X-Studio-Probe': '1' },
+          })
+          if (gwId) {
+            studioDb.recordUpstreamGatewayOutcome(gwId, { ok: true, statusCode: probe.status || 200, latencyMs: Date.now() - startedMs })
+          }
+          sendJson(response, 200, { ...probe, upstreams: studioDb.listUpstreamGateways() })
+        } catch (err) {
+          if (gwId) {
+            studioDb.recordUpstreamGatewayOutcome(gwId, {
+              ok: false,
+              statusCode: err.upstreamStatus || err.status || 502,
+              latencyMs: Date.now() - startedMs,
+              error: err.message,
+            })
+          }
+          throw err
+        }
+        return
+      }
+
+      if (requestPathname === '/api/admin/traces' && request.method === 'GET') {
+        const category = parsedUrl.searchParams.get('category') || ''
+        const search = parsedUrl.searchParams.get('q') || ''
+        const workspaceId = parsedUrl.searchParams.get('workspaceId') || ''
+        const limit = Number(parsedUrl.searchParams.get('limit') || 60)
+        sendJson(response, 200, studioDb.queryRequestTraces({ category, search, workspaceId, limit }))
+        return
+      }
+
       if (requestPathname === '/api/admin/redemption-codes') {
         if (request.method === 'GET') {
           sendJson(response, 200, { codes: studioDb.listRedemptionCodes() }); return
@@ -2574,6 +3172,7 @@ async function handleRequest(request, response) {
           const issued = studioDb.issueRedemptionCodes({
             planTier: body.planTier || '',
             creditsMicros: Number(body.creditsMicros || 0),
+            creditBucket: body.creditBucket || 'topup',
             count: Number(body.count || 1),
             maxUses: Number(body.maxUses || 1),
             validDays: Number(body.validDays || 90),

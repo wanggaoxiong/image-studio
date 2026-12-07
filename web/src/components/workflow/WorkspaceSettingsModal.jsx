@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { copyTextSafely } from '../../clipboard.mjs'
-import { formatUsdFromMicros, usdToMicros } from '../../../shared/finops-estimator.mjs'
+import { creditsToMicros, formatCreditsFromMicros } from '../../../shared/finops-estimator.mjs'
 
 const PLAN_LABELS = {
-  seed: 'Seed 创世体验版',
+  seed: 'Starter 体验版',
   pro: 'Pro 个人专业版',
   team: 'Team 团队协作版',
   enterprise: 'Enterprise 企业旗舰版',
@@ -21,13 +21,14 @@ export default function WorkspaceSettingsModal({
   const [tab, setTab] = useState('members')
   const [members, setMembers] = useState([])
   const [invites, setInvites] = useState([])
+  const [ledger, setLedger] = useState(null)
   const [tenantByok, setTenantByok] = useState(null)
   const [ssoConfig, setSsoConfig] = useState(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
 
-  const [inviteDraft, setInviteDraft] = useState({ role: 'creator', limitUsd: '15', ttlHours: 24, maxUses: 1, note: '' })
+  const [inviteDraft, setInviteDraft] = useState({ role: 'creator', limitPoints: '1500', ttlHours: 24, maxUses: 1, note: '' })
   const [latestInviteUrl, setLatestInviteUrl] = useState('')
   const [byokDraft, setByokDraft] = useState({
     provider: 'azure-openai',
@@ -65,7 +66,8 @@ export default function WorkspaceSettingsModal({
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '兑换未成功')
       setRedeemCode('')
-      setNotice(`✓ 兑换成功！空间已升级至 ${data.planTier}，当前可用平台算力：${formatUsdFromMicros(data.creditBalanceMicros)}`)
+      setNotice(`✓ 兑换成功！当前档位：${PLAN_LABELS[data.planTier] || data.planTier}，团队总余量：⚡ ${formatCreditsFromMicros(data.creditBalanceMicros)}`)
+      await loadData()
       onWorkspaceChanged?.()
     } catch (err) {
       setError(err.message)
@@ -78,11 +80,13 @@ export default function WorkspaceSettingsModal({
     if (!workspace?.id) return
     setError('')
     try {
-      const [mRes, bRes] = await Promise.all([
+      const [mRes, bRes, lRes] = await Promise.all([
         apiFetch('/api/workspaces/current/members'),
         apiFetch('/api/workspaces/current/byok'),
+        apiFetch('/api/billing/ledger?limit=50'),
       ])
       if (mRes.ok) setMembers((await mRes.json()).members || [])
+      if (lRes.ok) setLedger(await lRes.json())
       if (bRes.ok) {
         const bd = (await bRes.json()).tenantByok
         setTenantByok(bd)
@@ -138,7 +142,7 @@ export default function WorkspaceSettingsModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           role: inviteDraft.role,
-          memberMonthlyLimitMicros: usdToMicros(inviteDraft.limitUsd),
+          memberMonthlyLimitMicros: creditsToMicros(inviteDraft.limitPoints),
           ttlHours: Number(inviteDraft.ttlHours),
           maxUses: Number(inviteDraft.maxUses),
           note: inviteDraft.note,
@@ -274,11 +278,11 @@ export default function WorkspaceSettingsModal({
       <section className="workflow-dialog td-fixed-console">
         <header className="td-modal-header">
           <div>
-            <h2>{workspace?.name || '当前工作空间'} · 空间治理</h2>
+            <h2>{workspace?.name || '当前工作空间'} · 企业团队管理中心</h2>
             <p>
-              套餐：<strong>{PLAN_LABELS[workspace?.planTier] || workspace?.planTier || 'Team'}</strong>
-              {' · '}平台算力余额：<strong>{formatUsdFromMicros(workspace?.creditBalanceMicros || 0)}</strong>
-              {' · '}您的角色：<strong>{workspace?.memberRole || user?.role}</strong>
+              订阅版本：<strong>{PLAN_LABELS[workspace?.planTier] || workspace?.planTier || 'Team'}</strong>
+              {' · '}团队可用算力：<strong>⚡ {formatCreditsFromMicros(workspace?.creditBalanceMicros || 0)}</strong>
+              {' · '}您的权限：<strong>{workspace?.memberRole || user?.role}</strong>
             </p>
           </div>
           <button type="button" className="td-close-btn" onClick={onClose}>关闭</button>
@@ -287,10 +291,11 @@ export default function WorkspaceSettingsModal({
         <div className="td-console-shell">
           <nav className="td-console-nav" role="tablist" aria-label="空间设置分区">
             {[
-              ['members', '成员与免密邀请', '短链拉人 / 月度限额'],
+              ['members', '成员与配额分配', '免密邀请 / 月度限额'],
+              ['billing', '算力账本与对账', '三桶余额 / 充值消费记录'],
               ['byok', '企业托管 BYOK', '双层加密 / 成员零明文'],
-              ['sso', '企业 SSO 单点登录', 'OIDC 飞书/企微/Entra'],
-              ['multi', '多品牌隔离空间', '新建空间 / 财务对账单'],
+              ...(isWsAdmin ? [['sso', '企业 SSO 单点登录', 'OIDC 飞书/企微/Entra']] : []),
+              ['multi', '多品牌隔离空间', '新建子空间 / 独立资产'],
             ].map(([k, title, sub]) => (
               <button
                 key={k}
@@ -314,19 +319,19 @@ export default function WorkspaceSettingsModal({
               <div className="td-section-stack">
                 {isWsAdmin && (
                   <form className="td-card" onSubmit={handleCreateInvite}>
-                    <strong>一键生成成员邀请链接（无需管理员代设密码）</strong>
+                    <strong>一键签发成员邀请链接（员工扫码/点开自助入驻，无需代设密码）</strong>
                     <div className="td-form-grid-3">
                       <label className="td-field">
                         <span>授予空间角色</span>
                         <select value={inviteDraft.role} onChange={(e) => setInviteDraft((d) => ({ ...d, role: e.target.value }))}>
                           <option value="creator">Creator · 设计师/运营</option>
                           <option value="viewer">Viewer · 客户/只读审阅</option>
-                          <option value="admin">Admin · 空间管理员</option>
+                          <option value="admin">Admin · 部门管理员</option>
                         </select>
                       </label>
                       <label className="td-field">
-                        <span>成员月度配额上限 (USD，0 不限)</span>
-                        <input type="number" min="0" step="1" value={inviteDraft.limitUsd} onChange={(e) => setInviteDraft((d) => ({ ...d, limitUsd: e.target.value }))} />
+                        <span>成员月度配额上限 (算力点，0 不限)</span>
+                        <input type="number" min="0" step="100" value={inviteDraft.limitPoints} onChange={(e) => setInviteDraft((d) => ({ ...d, limitPoints: e.target.value }))} />
                       </label>
                       <label className="td-field">
                         <span>链接有效期</span>
@@ -338,13 +343,13 @@ export default function WorkspaceSettingsModal({
                       </label>
                     </div>
                     <div className="td-card-foot">
-                      <small className="workflow-muted">受邀人打开链接后，可通过自己的邮箱/手机验证码或已有账号一键入驻，全程零明文口令经手管理员。</small>
+                      <small className="workflow-muted">受邀人打开链接后通过邮箱/短信验证码或已有账号一键加入，全程零明文密码经手。</small>
                       <button type="submit" className="primary-btn" disabled={busy}>生成邀请链接并复制</button>
                     </div>
 
                     {latestInviteUrl && (
                       <div className="share-active-box">
-                        <code>{latestInviteUrl}</code>
+                        <code style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}>{latestInviteUrl}</code>
                         <div className="workflow-toolbar">
                           <button type="button" onClick={() => copyTextSafely(latestInviteUrl).then((r) => setNotice(r.ok ? '✓ 已复制邀请链接' : r.error))}>复制链接</button>
                         </div>
@@ -368,7 +373,7 @@ export default function WorkspaceSettingsModal({
                 )}
 
                 <div className="td-card">
-                  <strong>当前空间成员（{members.length} 人）</strong>
+                  <strong>空间成员与月度消耗台账（{members.length} 人）</strong>
                   <div className="td-list">
                     {members.map((m) => (
                       <div key={m.userId} className="td-list-row">
@@ -376,11 +381,98 @@ export default function WorkspaceSettingsModal({
                           <strong>{m.displayName || m.username}</strong>
                           <small className="workflow-muted"> ({m.email || m.phone || m.username})</small>
                           {' · '}<span className="td-role-tag">{m.role}</span>
-                          {' · '}本月已用 {formatUsdFromMicros(m.monthlyUsedMicros)} / {m.memberMonthlyLimitMicros > 0 ? formatUsdFromMicros(m.memberMonthlyLimitMicros) : '不限'}
+                          {' · '}本月已用 {formatCreditsFromMicros(m.monthlyUsedMicros)} / {m.memberMonthlyLimitMicros > 0 ? formatCreditsFromMicros(m.memberMonthlyLimitMicros) : '不限'}
                         </span>
                       </div>
                     ))}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'billing' && (
+              <div className="td-section-stack">
+                <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+                  <div className="td-kpi-box">
+                    <span>团队可用总算力</span>
+                    <strong>⚡ {formatCreditsFromMicros(ledger?.wallet?.creditBalanceMicros ?? workspace?.creditBalanceMicros ?? 0)}</strong>
+                  </div>
+                  <div className="td-kpi-box">
+                    <span>① 体验赠送桶</span>
+                    <strong>{formatCreditsFromMicros(ledger?.wallet?.promoCreditsMicros ?? workspace?.promoCreditsMicros ?? 0, '点')}</strong>
+                  </div>
+                  <div className="td-kpi-box">
+                    <span>② 月度订阅桶</span>
+                    <strong>{formatCreditsFromMicros(ledger?.wallet?.monthlyCreditsMicros ?? workspace?.monthlyCreditsMicros ?? 0, '点')}</strong>
+                  </div>
+                  <div className="td-kpi-box">
+                    <span>③ 永久充值桶</span>
+                    <strong>{formatCreditsFromMicros(ledger?.wallet?.topupCreditsMicros ?? workspace?.topupCreditsMicros ?? 0, '点')}</strong>
+                  </div>
+                </div>
+
+                {isWsAdmin && (
+                  <form className="td-card" onSubmit={handleRedeemEnterpriseCode}>
+                    <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <div>
+                        <strong>兑换企业套餐升级码 / 团队算力充值卡</strong>
+                        <p className="workflow-muted">支持升级 Team / Enterprise 旗舰版或充值团队共享算力点。</p>
+                      </div>
+                      <button type="button" className="secondary-btn slim" onClick={handleExportWorkspaceCsv}>
+                        导出本空间对账单 (.csv)
+                      </button>
+                    </div>
+                    <div className="otp-input-row" style={{ marginTop: 8 }}>
+                      <input
+                        value={redeemCode}
+                        onChange={(e) => setRedeemCode(e.target.value)}
+                        placeholder="输入企业激活码，如 TEA-XXXX-XXXX-XXXX"
+                        autoComplete="off"
+                      />
+                      <button type="submit" className="primary-btn" disabled={busy || redeemCode.trim().length < 6}>
+                        立即兑换入账
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="td-card">
+                  <strong>团队充值与套餐入账记录</strong>
+                  {(ledger?.creditTransactions || []).length === 0 ? (
+                    <p className="workflow-muted">暂无充值记录。</p>
+                  ) : (
+                    <div className="td-list">
+                      {ledger.creditTransactions.slice(0, 12).map((tx) => (
+                        <div key={tx.id} className="td-list-row">
+                          <span>{tx.createdAt?.slice(0, 16).replace('T', ' ')} · <strong>{tx.title}</strong></span>
+                          <strong>+{formatCreditsFromMicros(tx.deltaMicros)}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="td-card">
+                  <strong>成员模型调用与算力扣费流水</strong>
+                  {(ledger?.usageRecords || []).length === 0 ? (
+                    <p className="workflow-muted">暂无成员调用流水。</p>
+                  ) : (
+                    <div className="td-list">
+                      {ledger.usageRecords.slice(0, 20).map((rec) => (
+                        <div key={rec.id} className="td-list-row">
+                          <span>
+                            <strong>{rec.memberName}</strong> · {rec.model} ({rec.imageCount}张 · {rec.size})
+                            <small className="workflow-muted"> · {rec.createdAt?.slice(5, 19).replace('T', ' ')}</small>
+                          </span>
+                          <strong>
+                            {rec.status === 'released' || rec.billingSource === 'byok'
+                              ? '0 算力点'
+                              : `-${formatCreditsFromMicros(rec.chargedMicros)}`}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -482,41 +574,14 @@ export default function WorkspaceSettingsModal({
 
             {tab === 'multi' && (
               <div className="td-section-stack">
-                <form className="td-card" onSubmit={handleRedeemEnterpriseCode}>
-                  <strong>兑换企业套餐激活码 / 团队算力充值卡</strong>
-                  <div className="otp-input-row">
-                    <input
-                      value={redeemCode}
-                      onChange={(e) => setRedeemCode(e.target.value)}
-                      placeholder="输入企业激活码，如 TEA-XXXX-XXXX-XXXX"
-                      autoComplete="off"
-                    />
-                    <button type="submit" className="primary-btn" disabled={busy || redeemCode.trim().length < 6}>
-                      立即兑换
-                    </button>
-                  </div>
-                </form>
-
                 <form className="td-card" onSubmit={handleCreateSubWorkspace}>
-                  <strong>新建独立品牌 / 客户隔离空间（适合代运营 TP 与多项目组）</strong>
-                  <p className="workflow-muted">不同空间的项目、未上市新品原图、分享短链、独立加密密钥（DEK）与算力账单 100% 物理隔离不串客。</p>
+                  <strong>新建独立品牌 / 客户隔离空间（适合代运营 TP、集团多部门与子品牌）</strong>
+                  <p className="workflow-muted">不同空间的项目、未上市新品原图、分享短链、独立加密密钥（DEK）与算力账本 100% 物理隔离不串客。</p>
                   <div className="td-inline-upgrade">
                     <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="输入新空间名称，如：XX 美妆旗舰店项目组" maxLength={60} />
                     <button type="submit" className="primary-btn" disabled={busy || newWsName.trim().length < 2}>+ 创建独立空间</button>
                   </div>
                 </form>
-
-                {isWsAdmin && (
-                  <div className="td-card">
-                    <div className="td-card-head">
-                      <div>
-                        <strong>导出本空间财务对账明细（UTF-8 CSV）</strong>
-                        <p>含时间、成员、模型、上游实测 vs 目录估价、平台算力池 vs 企业/个人 BYOK 分列明细，Excel 直接打开不乱码。</p>
-                      </div>
-                      <button type="button" className="secondary-btn" onClick={handleExportWorkspaceCsv}>导出本空间 CSV 账单</button>
-                    </div>
-                  </div>
-                )}
               </div>
             )}
           </div>

@@ -2,6 +2,8 @@
 // All monetary values use integer micro-dollars (1 USD = 1_000_000 micros) to prevent floating-point drift.
 
 export const USD_MICROS = 1_000_000
+// 1 Credit (算力点) = $0.01 USD = 10,000 micros (100 算力点 = $1.00, 1,000 算力点 = $10.00).
+export const CREDIT_MICROS = 10_000
 
 // Baseline per-image catalog pricing in USD micros (1024x1024 medium/auto baseline).
 export const MODEL_BASE_PRICE_MICROS = Object.freeze({
@@ -73,6 +75,27 @@ export function usdToMicros(usd) {
   const num = Number(usd)
   if (!Number.isFinite(num) || num < 0) return 0
   return Math.round(num * USD_MICROS)
+}
+
+export function microsToCredits(micros) {
+  const safe = Math.max(0, Number(micros) || 0)
+  const raw = safe / CREDIT_MICROS
+  const rounded = Math.round(raw * 10) / 10
+  return Number.isInteger(rounded) ? rounded : rounded
+}
+
+export function creditsToMicros(credits) {
+  const num = Number(credits)
+  if (!Number.isFinite(num) || num < 0) return 0
+  return Math.round(num * CREDIT_MICROS)
+}
+
+export function formatCreditsFromMicros(micros, unit = '算力点') {
+  const credits = microsToCredits(micros)
+  const text = Number.isInteger(credits)
+    ? credits.toLocaleString('en-US')
+    : credits.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  return unit ? `${text} ${unit}` : text
 }
 
 /**

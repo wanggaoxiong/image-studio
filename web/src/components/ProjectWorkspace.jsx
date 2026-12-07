@@ -18,7 +18,7 @@ import { projectStore, libraryStore, embedProjectImages } from '../projectStore.
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
 import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl } from '../../shared/brand-logo.mjs'
-import { formatUsdFromMicros } from '../../shared/finops-estimator.mjs'
+import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 
 function detectUrlInviteToken() {
   if (typeof window === 'undefined') return ''
@@ -289,6 +289,24 @@ export default function ProjectWorkspace() {
       }
     }
     if (!state.initialized) state = await libraryStore.update({ type: 'initialize' })
+    if (isRemoteAuth) {
+      const tplRes = await apiFetch('/api/user/templates').catch(() => null)
+      if (tplRes?.ok) {
+        const tplData = await tplRes.json().catch(() => ({}))
+        const cloudList = Array.isArray(tplData.templates) ? tplData.templates : []
+        if (cloudList.length > 0) {
+          const seenIds = new Set((state.templates || []).map((t) => t.id))
+          const merged = [...(state.templates || [])]
+          for (const ct of cloudList) {
+            if (ct?.id && ct?.settings && !seenIds.has(ct.id)) {
+              seenIds.add(ct.id)
+              merged.push({ id: ct.id, name: ct.name, category: ct.category || 'general', settings: ct.settings })
+            }
+          }
+          state = { ...state, templates: merged }
+        }
+      }
+    }
     setLibrary(state)
     setReady(true)
     if (!active.length) setStatus('请选择或新建项目')
@@ -381,8 +399,26 @@ export default function ProjectWorkspace() {
     finally { operationLock.current=false;setSwitching(false) }
   }
   const updateTemplates=useCallback(async command=>{
-    const state=await libraryStore.update(command);setLibrary(state);return state.templates
-  },[])
+    const state=await libraryStore.update(command);setLibrary(state)
+    if (isWebTeamMode) {
+      if (command?.type === 'add' && Array.isArray(command.templates)) {
+        for (const tpl of command.templates) {
+          apiFetch('/api/user/templates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(tpl),
+          }).catch(() => {})
+        }
+      } else if (command?.type === 'remove' && command.id) {
+        apiFetch('/api/user/templates', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: command.id }),
+        }).catch(() => {})
+      }
+    }
+    return state.templates
+  },[isWebTeamMode])
   async function refreshProjects(){
     try{setProjects(await activeStore().list({includeBytes:true}));setError('')}catch(cause){setError(cause.message)}
   }
@@ -688,7 +724,7 @@ export default function ProjectWorkspace() {
             {(close) => (
               <>
                 <span className="popover-heading">
-                  切换空间（当前算力 {formatUsdFromMicros(activeWs.creditBalanceMicros)}）
+                  切换空间（当前可用 ⚡ {formatCreditsFromMicros(activeWs.creditBalanceMicros)}）
                 </span>
                 {(authInfo?.workspaces || []).map((ws) => (
                   <button
@@ -740,7 +776,16 @@ export default function ProjectWorkspace() {
         {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
 
         <div className="appbar-right">
-          <TodayStatusBadge summary={todaySummary} onOpenRateCard={() => setRateModalOpen(true)} />
+          <TodayStatusBadge
+            summary={todaySummary}
+            canEditRateCard={!isSaasMode || isPlatformSuperadmin}
+            onOpenRateCard={() => setRateModalOpen(true)}
+            onOpenBilling={
+              isWebTeamMode && activeWs
+                ? () => (activeWs.kind === 'personal' ? setPersonalAccountOpen(true) : setWorkspaceSettingsOpen(true))
+                : null
+            }
+          />
           <div className="appbar-portal-slot" ref={setHeaderTarget}/>
           <button
             type="button"
@@ -758,7 +803,7 @@ export default function ProjectWorkspace() {
 
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
             {close=><>
-              <span className="popover-heading">多端应用、账户与治理</span>
+              <span className="popover-heading">多端应用、账户与算力</span>
               <button onClick={()=>{close();setDownloadHubOpen(true)}}>
                 <span>应用下载与多端安装</span>
                 <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
@@ -768,22 +813,26 @@ export default function ProjectWorkspace() {
               )}
               {isWebTeamMode && activeWs?.kind === 'personal' && (
                 <button onClick={()=>{close();setPersonalAccountOpen(true)}}>
-                  <span>会员套餐与充值兑换</span>
+                  <span>我的会员与算力账单</span>
                   <kbd>{activeWs.planTier}</kbd>
                 </button>
               )}
               {isWebTeamMode && activeWs && activeWs.kind !== 'personal' && (
                 <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
-                  <span>企业空间、密钥与 SSO</span>
+                  <span>企业空间、成员与账本</span>
                   <kbd>{activeWs.planTier}</kbd>
                 </button>
               )}
               {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
-              <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
-              <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
+              {(!isSaasMode || isPlatformSuperadmin) && (
+                <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
+              )}
+              {(!isWebTeamMode || isPlatformSuperadmin) && (
+                <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
+              )}
               {isPlatformSuperadmin && (
                 <button onClick={()=>{close();setOpsStandalone(true);try{window.history.pushState(null,'','/ops')}catch{}}}>
-                  <span>平台超管运营台</span>
+                  <span>创始人运营驾驶舱</span>
                   <kbd>/ops</kbd>
                 </button>
               )}

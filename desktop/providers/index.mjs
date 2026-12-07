@@ -135,27 +135,96 @@ export function normalizeProviderImages(payload) {
     .filter(Boolean)
 }
 
-function buildAuthHeaders(runtimeConfig) {
-  const apiKey = String(runtimeConfig.apiKey || '').trim()
+function sanitizeTraceHeaders(traceHeaders) {
+  if (!traceHeaders || typeof traceHeaders !== 'object') return {}
+  const out = {}
+  for (const [k, v] of Object.entries(traceHeaders)) {
+    if (!/^x-[a-z0-9-]+$/i.test(k)) continue
+    const clean = String(v ?? '').replace(/[\r\n]/g, '').trim().slice(0, 120)
+    if (clean) out[k] = clean
+  }
+  return out
+}
+
+export function classifyUpstreamError(statusCode, data = {}, fallbackMessage = '') {
+  const code = String(
+    data?.error?.innererror?.code ||
+    data?.error?.code ||
+    data?.code ||
+    '',
+  ).trim()
+  const serialized = `${code} ${fallbackMessage} ${JSON.stringify(data || {})}`.toLowerCase()
+  const isContentFilter = (
+    serialized.includes('content_filter') ||
+    serialized.includes('responsibleaipolicyviolation') ||
+    serialized.includes('content policy') ||
+    serialized.includes('safety system') ||
+    serialized.includes('content moderated') ||
+    serialized.includes('request moderated')
+  )
+  if (isContentFilter) {
+    return {
+      upstreamStatus: Number(statusCode) || 400,
+      statusCategory: 'content_filter',
+      upstreamErrorCode: code || 'AZURE_CONTENT_FILTER',
+      retryableFailover: false,
+    }
+  }
+  if (Number(statusCode) === 429) {
+    return {
+      upstreamStatus: 429,
+      statusCategory: 'rate_limit_429',
+      upstreamErrorCode: code || 'HTTP_429_RATE_LIMIT',
+      retryableFailover: true,
+    }
+  }
+  if (Number(statusCode) >= 500 || Number(statusCode) === 408 || Number(statusCode) === 425) {
+    return {
+      upstreamStatus: Number(statusCode),
+      statusCategory: 'upstream_error',
+      upstreamErrorCode: code || `HTTP_${statusCode}`,
+      retryableFailover: true,
+    }
+  }
+  return {
+    upstreamStatus: Number(statusCode) || 400,
+    statusCategory: 'client_or_config_error',
+    upstreamErrorCode: code || `HTTP_${Number(statusCode) || 400}`,
+    retryableFailover: false,
+  }
+}
+
+function createUpstreamHttpError(providerLabel, response, data) {
+  const message = data?.error?.message || data?.message || data?.detail || data?.raw || `${providerLabel} 请求失败: ${response.status}`
+  const meta = classifyUpstreamError(response.status, data, message)
+  return Object.assign(new Error(message), {
+    ...meta,
+    status: meta.statusCategory === 'content_filter' ? 422 : (response.status === 429 ? 429 : 502),
+  })
+}
+
+export function buildAuthHeaders(runtimeConfig) {
+  const apiKey = String(runtimeConfig?.apiKey || '').trim()
   if (!apiKey) {
     throw Object.assign(new Error('未检测到模型 API Key，请先在连接设置中填写。'), { status: 400 })
   }
   const provider = String(runtimeConfig.provider || 'azure-openai').trim()
   const authMode = String(runtimeConfig.authHeader || '').trim()
+  const trace = sanitizeTraceHeaders(runtimeConfig.traceHeaders)
 
   if (provider === 'bfl-flux' || authMode.toLowerCase() === 'x-key') {
-    return { 'x-key': apiKey }
+    return { ...trace, 'x-key': apiKey }
   }
   if (provider === 'openai' || authMode.toLowerCase() === 'bearer') {
-    return { Authorization: `Bearer ${apiKey}` }
+    return { ...trace, Authorization: `Bearer ${apiKey}` }
   }
   if (authMode && !['api-key', 'bearer', 'x-key'].includes(authMode.toLowerCase())) {
     if (!/^[a-zA-Z0-9-]+$/.test(authMode)) {
       throw Object.assign(new Error('自定义鉴权请求头名称包含非法字符。'), { status: 400 })
     }
-    return { [authMode]: apiKey }
+    return { ...trace, [authMode]: apiKey }
   }
-  return { 'api-key': apiKey }
+  return { ...trace, 'api-key': apiKey }
 }
 
 function buildStandardEndpoint(pathname, runtimeConfig) {
@@ -227,7 +296,7 @@ async function runOpenAiCompatibleGenerate(runtimeConfig, payload, options = {})
 
   const data = await parseJsonOrThrow(response, providerLabel)
   if (!response.ok) {
-    throw new Error(data?.error?.message || data?.message || data?.raw || `${providerLabel} 请求失败: ${response.status}`)
+    throw createUpstreamHttpError(providerLabel, response, data)
   }
   return {
     images: normalizeProviderImages(data),
@@ -341,7 +410,12 @@ async function runOpenAiCompatibleEdit(runtimeConfig, payload, options = {}) {
           switchEndpoint = true
           break
         }
-        throw new Error(`${providerLabel} 请求失败: ${detail}`)
+        throw Object.assign(new Error(`${providerLabel} 请求失败: ${detail}`), {
+          upstreamStatus: 0,
+          statusCategory: 'upstream_error',
+          upstreamErrorCode: 'NETWORK_ERROR',
+          retryableFailover: true,
+        })
       }
 
       const data = await parseJsonOrThrow(response, providerLabel)
@@ -361,12 +435,12 @@ async function runOpenAiCompatibleEdit(runtimeConfig, payload, options = {}) {
         switchEndpoint = true
         break
       }
-      throw new Error(data?.error?.message || data?.message || data?.raw || `${providerLabel} 请求失败: ${response.status}`)
+      throw createUpstreamHttpError(providerLabel, response, data)
     }
     if (!switchEndpoint) break
   }
 
-  throw new Error(lastData?.error?.message || lastData?.raw || `${providerLabel} 请求失败: ${lastStatus}`)
+  throw createUpstreamHttpError(providerLabel, { status: lastStatus }, lastData)
 }
 
 // --- Adapter 2: Microsoft MAI Image ---
@@ -405,7 +479,7 @@ async function runMaiImage(mode, runtimeConfig, payload, options = {}) {
 
   const data = await parseJsonOrThrow(response, 'Microsoft MAI Image')
   if (!response.ok) {
-    throw new Error(data?.error?.message || data?.message || data?.raw || `MAI Image 请求失败: ${response.status}`)
+    throw createUpstreamHttpError('MAI Image', response, data)
   }
   return {
     images: normalizeProviderImages(data),
@@ -470,7 +544,7 @@ async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
 
   const submitData = await parseJsonOrThrow(submitRes, 'BFL FLUX')
   if (!submitRes.ok && submitRes.status !== 202) {
-    throw new Error(submitData?.error?.message || submitData?.detail || submitData?.raw || `FLUX 提交失败: ${submitRes.status}`)
+    throw createUpstreamHttpError('FLUX', submitRes, submitData)
   }
 
   // Immediate synchronous result
@@ -519,7 +593,14 @@ async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
       return { images: [item], usage: pollData?.usage || null }
     }
     if (['error', 'failed', 'request moderated', 'content moderated', 'task not found'].includes(status)) {
-      throw new Error(`FLUX 生成被拒绝或失败（${pollData?.status || status}）`)
+      const moderated = status.includes('moderated')
+      throw Object.assign(new Error(`FLUX 生成被拒绝或失败（${pollData?.status || status}）`), {
+        upstreamStatus: moderated ? 422 : 502,
+        statusCategory: moderated ? 'content_filter' : 'upstream_error',
+        upstreamErrorCode: moderated ? 'FLUX_CONTENT_MODERATED' : 'FLUX_TASK_FAILED',
+        retryableFailover: false,
+        status: moderated ? 422 : 502,
+      })
     }
     if (Date.now() + pollIntervalMs > deadline) break
     await wait(pollIntervalMs)

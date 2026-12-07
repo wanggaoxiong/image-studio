@@ -439,6 +439,117 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
         `)
       },
     },
+    {
+      version: 6,
+      name: 'phase4e_3bucket_credits_margin_upstreams_templates',
+      up: (db) => {
+        if (!hasColumn(db, 'workspaces', 'promo_credits_micros')) {
+          db.exec('ALTER TABLE workspaces ADD COLUMN promo_credits_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'workspaces', 'monthly_credits_micros')) {
+          db.exec('ALTER TABLE workspaces ADD COLUMN monthly_credits_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'workspaces', 'topup_credits_micros')) {
+          db.exec('ALTER TABLE workspaces ADD COLUMN topup_credits_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'workspaces', 'total_recharged_micros')) {
+          db.exec('ALTER TABLE workspaces ADD COLUMN total_recharged_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'workspaces', 'total_promo_granted_micros')) {
+          db.exec('ALTER TABLE workspaces ADD COLUMN total_promo_granted_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'workspaces', 'total_consumed_micros')) {
+          db.exec('ALTER TABLE workspaces ADD COLUMN total_consumed_micros INTEGER NOT NULL DEFAULT 0')
+        }
+
+        // Backfill existing workspace balances into promo (for seed tier) or topup (for paid tiers)
+        db.exec(`
+          UPDATE workspaces
+          SET promo_credits_micros = CASE WHEN plan_tier = 'seed' THEN credit_balance_micros ELSE 0 END,
+              total_promo_granted_micros = CASE WHEN plan_tier = 'seed' THEN credit_balance_micros ELSE 0 END,
+              topup_credits_micros = CASE WHEN plan_tier != 'seed' THEN credit_balance_micros ELSE 0 END,
+              total_recharged_micros = CASE WHEN plan_tier != 'seed' THEN credit_balance_micros ELSE 0 END
+          WHERE promo_credits_micros = 0 AND monthly_credits_micros = 0 AND topup_credits_micros = 0 AND credit_balance_micros > 0
+        `)
+
+        if (!hasColumn(db, 'usage_ledger', 'upstream_cost_micros')) {
+          db.exec('ALTER TABLE usage_ledger ADD COLUMN upstream_cost_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'usage_ledger', 'deducted_promo_micros')) {
+          db.exec('ALTER TABLE usage_ledger ADD COLUMN deducted_promo_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'usage_ledger', 'deducted_monthly_micros')) {
+          db.exec('ALTER TABLE usage_ledger ADD COLUMN deducted_monthly_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'usage_ledger', 'deducted_topup_micros')) {
+          db.exec('ALTER TABLE usage_ledger ADD COLUMN deducted_topup_micros INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!hasColumn(db, 'usage_ledger', 'gateway_id')) {
+          db.exec("ALTER TABLE usage_ledger ADD COLUMN gateway_id TEXT NOT NULL DEFAULT ''")
+        }
+
+        if (!hasColumn(db, 'redemption_codes', 'credit_bucket')) {
+          db.exec("ALTER TABLE redemption_codes ADD COLUMN credit_bucket TEXT NOT NULL DEFAULT 'topup'")
+        }
+
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS credit_transactions (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL,
+            bucket TEXT NOT NULL DEFAULT 'topup',
+            delta_micros INTEGER NOT NULL,
+            balance_after_micros INTEGER NOT NULL,
+            plan_tier_after TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            ref_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_credit_tx_ws_time ON credit_transactions(workspace_id, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS upstream_gateways (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT 'azure-openai',
+            base_url TEXT NOT NULL,
+            encrypted_api_key TEXT NOT NULL,
+            api_version TEXT NOT NULL DEFAULT '',
+            auth_header TEXT NOT NULL DEFAULT '',
+            model_override TEXT NOT NULL DEFAULT '',
+            supported_models_json TEXT NOT NULL DEFAULT '[]',
+            priority INTEGER NOT NULL DEFAULT 10,
+            max_concurrency INTEGER NOT NULL DEFAULT 8,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            is_foundry_guard INTEGER NOT NULL DEFAULT 0,
+            cooldown_until TEXT,
+            total_calls INTEGER NOT NULL DEFAULT 0,
+            success_calls INTEGER NOT NULL DEFAULT 0,
+            error_429_count INTEGER NOT NULL DEFAULT 0,
+            error_5xx_count INTEGER NOT NULL DEFAULT 0,
+            failover_rescues INTEGER NOT NULL DEFAULT 0,
+            last_status_code INTEGER NOT NULL DEFAULT 0,
+            last_latency_ms INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            last_used_at TEXT,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_upstream_gateways_prio ON upstream_gateways(enabled DESC, priority ASC);
+
+          CREATE TABLE IF NOT EXISTS user_templates (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL DEFAULT '',
+            owner_user_id TEXT NOT NULL,
+            visibility TEXT NOT NULL DEFAULT 'private',
+            name TEXT NOT NULL,
+            workflow TEXT NOT NULL DEFAULT 'generate',
+            template_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_user_templates_ws ON user_templates(workspace_id, owner_user_id, updated_at DESC);
+        `)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
@@ -493,6 +604,37 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_tel_sys_time ON telemetry_system_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS telemetry_request_traces (
+      trace_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT '',
+      workspace_name TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      username TEXT NOT NULL DEFAULT '',
+      workflow TEXT NOT NULL DEFAULT 'generate',
+      provider TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      gateway_id TEXT NOT NULL DEFAULT '',
+      gateway_name TEXT NOT NULL DEFAULT '',
+      failover_attempts INTEGER NOT NULL DEFAULT 0,
+      billing_source TEXT NOT NULL DEFAULT 'platform',
+      prompt_excerpt TEXT NOT NULL DEFAULT '',
+      size TEXT NOT NULL DEFAULT '',
+      quality TEXT NOT NULL DEFAULT '',
+      image_count INTEGER NOT NULL DEFAULT 1,
+      status_code INTEGER NOT NULL DEFAULT 200,
+      status_category TEXT NOT NULL DEFAULT 'ok',
+      error_code TEXT NOT NULL DEFAULT '',
+      error_message TEXT NOT NULL DEFAULT '',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      upstream_cost_micros INTEGER NOT NULL DEFAULT 0,
+      retail_charged_micros INTEGER NOT NULL DEFAULT 0,
+      client_device TEXT NOT NULL DEFAULT 'desktop',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tel_traces_time ON telemetry_request_traces(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tel_traces_cat ON telemetry_request_traces(status_category, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tel_traces_ws ON telemetry_request_traces(workspace_id, created_at DESC);
   `)
 }
 
@@ -692,7 +834,60 @@ export function createStudioDatabases(dataDir, options = {}) {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString()
   }
 
-  // --- Immutable Usage Ledger (Reserve -> Settle / Release) ---
+  // Reconciles 3 credit buckets (`promo` -> `monthly` -> `topup`) with `credit_balance_micros`
+  // so legacy or direct updates never drift from the bucket sum.
+  function normalizeWorkspaceBuckets(wsRow) {
+    const total = Math.max(0, Math.round(Number(wsRow?.credit_balance_micros || 0)))
+    let promo = Math.max(0, Math.round(Number(wsRow?.promo_credits_micros || 0)))
+    let monthly = Math.max(0, Math.round(Number(wsRow?.monthly_credits_micros || 0)))
+    let topup = Math.max(0, Math.round(Number(wsRow?.topup_credits_micros || 0)))
+    const sum = promo + monthly + topup
+    if (sum < total) {
+      const diff = total - sum
+      if (wsRow?.plan_tier === 'seed' && sum === 0) {
+        promo += diff
+      } else {
+        topup += diff
+      }
+    } else if (sum > total) {
+      let excess = sum - total
+      const cutPromo = Math.min(promo, excess)
+      promo -= cutPromo
+      excess -= cutPromo
+      const cutMonthly = Math.min(monthly, excess)
+      monthly -= cutMonthly
+      excess -= cutMonthly
+      topup = Math.max(0, topup - excess)
+    }
+    return { promo, monthly, topup, total: promo + monthly + topup }
+  }
+
+  function deductWaterfallFromBuckets(buckets, amountMicros) {
+    let rem = Math.max(0, Math.round(Number(amountMicros) || 0))
+    const fromPromo = Math.min(buckets.promo, rem)
+    rem -= fromPromo
+    const fromMonthly = Math.min(buckets.monthly, rem)
+    rem -= fromMonthly
+    const fromTopup = Math.min(buckets.topup, rem)
+    rem -= fromTopup
+    const nextPromo = buckets.promo - fromPromo
+    const nextMonthly = buckets.monthly - fromMonthly
+    const nextTopup = buckets.topup - fromTopup
+    return {
+      deducted: fromPromo + fromMonthly + fromTopup,
+      fromPromo,
+      fromMonthly,
+      fromTopup,
+      nextBuckets: {
+        promo: nextPromo,
+        monthly: nextMonthly,
+        topup: nextTopup,
+        total: nextPromo + nextMonthly + nextTopup,
+      },
+    }
+  }
+
+  // --- Immutable Usage Ledger (3-Bucket Waterfall Reserve -> Settle / Release) ---
   function reserveLedger({
     idempotencyKey,
     traceId = generateSortableId('tr'),
@@ -721,10 +916,13 @@ export function createStudioDatabases(dataDir, options = {}) {
     const safeMicros = Math.max(0, Math.round(Number(reservedMicros) || 0))
     const safeMult = Math.max(1.0, Number(retailMultiplier) || 1.0)
     let walletDeducted = 0
+    let deductedPromo = 0
+    let deductedMonthly = 0
+    let deductedTopup = 0
 
     coreDb.exec('BEGIN IMMEDIATE')
     try {
-      // SaaS Workspace Credit Wallet + Member Monthly Cap enforcement
+      // SaaS Workspace Credit Wallet (3-Bucket Waterfall: Promo -> Monthly -> Topup) + Member Monthly Cap
       if (workspaceId && deductWorkspaceWallet && billingSource === 'platform') {
         const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(workspaceId)
         if (!ws || ws.status !== 'active') {
@@ -733,10 +931,16 @@ export function createStudioDatabases(dataDir, options = {}) {
         if (ws.allow_platform_pool === 0) {
           throw Object.assign(new Error('当前空间未启用平台算力池，请切换为空间 BYOK 或联系管理员开启。'), { status: 403 })
         }
-        if (ws.plan_tier === 'seed' && ws.seed_expires_at && Date.parse(ws.seed_expires_at) <= now.getTime()) {
+        const buckets = normalizeWorkspaceBuckets(ws)
+        if (ws.plan_tier === 'seed' && ws.seed_expires_at && Date.parse(ws.seed_expires_at) <= now.getTime() && buckets.topup <= 0 && buckets.monthly <= 0) {
           throw Object.assign(new Error('创世种子体验算力礼金已到期，请升级空间套餐或充值算力包后继续使用。'), { status: 402 })
         }
-        if (Number(ws.credit_balance_micros || 0) < safeMicros) {
+        // If seed promo expired, zero out usable promo bucket before checking sufficiency
+        if (ws.seed_expires_at && Date.parse(ws.seed_expires_at) <= now.getTime() && buckets.promo > 0) {
+          buckets.promo = 0
+          buckets.total = buckets.monthly + buckets.topup
+        }
+        if (buckets.total < safeMicros) {
           throw Object.assign(new Error('当前空间平台算力余额不足，请充值算力包或切换空间授权的 BYOK 密钥。'), { status: 402 })
         }
         if (Number(ws.monthly_limit_micros || 0) > 0) {
@@ -750,9 +954,27 @@ export function createStudioDatabases(dataDir, options = {}) {
             throw Object.assign(new Error('已达当前空间月度算力预算上限，请联系空间管理员调整。'), { status: 402 })
           }
         }
-        coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros - ?, updated_at = ? WHERE id = ?')
-          .run(safeMicros, nowIso, workspaceId)
-        walletDeducted = safeMicros
+        const split = deductWaterfallFromBuckets(buckets, safeMicros)
+        coreDb.prepare(`
+          UPDATE workspaces
+          SET credit_balance_micros = ?,
+              promo_credits_micros = ?,
+              monthly_credits_micros = ?,
+              topup_credits_micros = ?,
+              updated_at = ?
+          WHERE id = ?
+        `).run(
+          split.nextBuckets.total,
+          split.nextBuckets.promo,
+          split.nextBuckets.monthly,
+          split.nextBuckets.topup,
+          nowIso,
+          workspaceId,
+        )
+        walletDeducted = split.deducted
+        deductedPromo = split.fromPromo
+        deductedMonthly = split.fromMonthly
+        deductedTopup = split.fromTopup
       }
 
       // Enforce per-member monthly cap (applies to platform pool AND corporate tenant_byok when configured!)
@@ -823,11 +1045,13 @@ export function createStudioDatabases(dataDir, options = {}) {
       coreDb.prepare(`
         INSERT INTO usage_ledger (
           id, idempotency_key, trace_id, user_id, workspace_id, billing_source, key_track, retail_multiplier, wallet_deducted_micros,
+          deducted_promo_micros, deducted_monthly_micros, deducted_topup_micros,
           status, provider, model, workflow, image_count, size, quality,
-          reserved_usd_micros, settled_usd_micros, cost_source, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, 0, 'declared_estimate', ?)
+          reserved_usd_micros, settled_usd_micros, upstream_cost_micros, cost_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, 0, 0, 'declared_estimate', ?)
       `).run(
         id, idem, traceId, userId, String(workspaceId || ''), billingSource, String(keyTrack || billingSource), safeMult, walletDeducted,
+        deductedPromo, deductedMonthly, deductedTopup,
         provider, model, workflow, Math.max(1, Number(imageCount) || 1),
         size || '1024x1024', quality || 'auto', safeMicros, nowIso,
       )
@@ -839,7 +1063,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     }
   }
 
-  function settleLedger(ledgerId, { settledMicros = 0, costSource = 'declared_estimate', usageSummary = null } = {}) {
+  function settleLedger(ledgerId, { settledMicros = 0, upstreamCostMicros = null, gatewayId = '', costSource = 'declared_estimate', usageSummary = null } = {}) {
     const safeCostSource = costSource === 'verified_usage' ? 'verified_usage' : 'declared_estimate'
     const safeMicros = Math.max(0, Math.round(Number(settledMicros) || 0))
     const nowIso = new Date().toISOString()
@@ -848,21 +1072,83 @@ export function createStudioDatabases(dataDir, options = {}) {
     try {
       const existing = coreDb.prepare("SELECT * FROM usage_ledger WHERE id = ? AND status = 'reserved'").get(ledgerId)
       if (existing) {
+        const mult = Math.max(1.0, Number(existing.retail_multiplier) || 1.0)
+        const resolvedUpstreamCost = existing.billing_source === 'platform'
+          ? (upstreamCostMicros !== null && upstreamCostMicros !== undefined
+              ? Math.max(0, Math.round(Number(upstreamCostMicros) || 0))
+              : Math.round(safeMicros / mult))
+          : 0
+
         let finalWalletDeducted = Number(existing.wallet_deducted_micros || 0)
+        let finalPromo = Number(existing.deducted_promo_micros || 0)
+        let finalMonthly = Number(existing.deducted_monthly_micros || 0)
+        let finalTopup = Number(existing.deducted_topup_micros || 0)
+
         if (existing.workspace_id && finalWalletDeducted > 0) {
-          const delta = safeMicros - finalWalletDeducted
-          if (delta < 0) {
-            // Refund unused reservation difference back to workspace wallet!
-            coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros + ?, updated_at = ? WHERE id = ?')
-              .run(Math.abs(delta), nowIso, existing.workspace_id)
-            finalWalletDeducted = safeMicros
-          } else if (delta > 0) {
-            const ws = coreDb.prepare('SELECT credit_balance_micros FROM workspaces WHERE id = ?').get(existing.workspace_id)
-            const extraDeduct = Math.min(Math.max(0, Number(ws?.credit_balance_micros || 0)), delta)
-            if (extraDeduct > 0) {
-              coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros - ?, updated_at = ? WHERE id = ?')
-                .run(extraDeduct, nowIso, existing.workspace_id)
-              finalWalletDeducted += extraDeduct
+          const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(existing.workspace_id)
+          if (ws) {
+            const buckets = normalizeWorkspaceBuckets(ws)
+            const delta = safeMicros - finalWalletDeducted
+            if (delta < 0) {
+              // Reverse-waterfall refund: protect permanent paid `topup` first, then `monthly`, then `promo`!
+              let refundRem = Math.abs(delta)
+              const refTopup = Math.min(finalTopup, refundRem)
+              refundRem -= refTopup
+              const refMonthly = Math.min(finalMonthly, refundRem)
+              refundRem -= refMonthly
+              const refPromo = Math.min(finalPromo, refundRem)
+              refundRem -= refPromo
+
+              finalTopup -= refTopup
+              finalMonthly -= refMonthly
+              finalPromo -= refPromo
+              finalWalletDeducted = finalPromo + finalMonthly + finalTopup
+
+              const nextPromo = buckets.promo + refPromo
+              const nextMonthly = buckets.monthly + refMonthly
+              const nextTopup = buckets.topup + refTopup
+              const nextTotal = nextPromo + nextMonthly + nextTopup
+              coreDb.prepare(`
+                UPDATE workspaces
+                SET credit_balance_micros = ?,
+                    promo_credits_micros = ?,
+                    monthly_credits_micros = ?,
+                    topup_credits_micros = ?,
+                    total_consumed_micros = total_consumed_micros + ?,
+                    updated_at = ?
+                WHERE id = ?
+              `).run(nextTotal, nextPromo, nextMonthly, nextTopup, finalWalletDeducted, nowIso, existing.workspace_id)
+            } else if (delta > 0) {
+              const extra = deductWaterfallFromBuckets(buckets, delta)
+              finalPromo += extra.fromPromo
+              finalMonthly += extra.fromMonthly
+              finalTopup += extra.fromTopup
+              finalWalletDeducted += extra.deducted
+              coreDb.prepare(`
+                UPDATE workspaces
+                SET credit_balance_micros = ?,
+                    promo_credits_micros = ?,
+                    monthly_credits_micros = ?,
+                    topup_credits_micros = ?,
+                    total_consumed_micros = total_consumed_micros + ?,
+                    updated_at = ?
+                WHERE id = ?
+              `).run(
+                extra.nextBuckets.total,
+                extra.nextBuckets.promo,
+                extra.nextBuckets.monthly,
+                extra.nextBuckets.topup,
+                finalWalletDeducted,
+                nowIso,
+                existing.workspace_id,
+              )
+            } else {
+              coreDb.prepare(`
+                UPDATE workspaces
+                SET total_consumed_micros = total_consumed_micros + ?,
+                    updated_at = ?
+                WHERE id = ?
+              `).run(finalWalletDeducted, nowIso, existing.workspace_id)
             }
           }
         }
@@ -870,12 +1156,29 @@ export function createStudioDatabases(dataDir, options = {}) {
           UPDATE usage_ledger
           SET status = 'settled',
               settled_usd_micros = ?,
+              upstream_cost_micros = ?,
               wallet_deducted_micros = ?,
+              deducted_promo_micros = ?,
+              deducted_monthly_micros = ?,
+              deducted_topup_micros = ?,
+              gateway_id = ?,
               cost_source = ?,
               usage_json = ?,
               settled_at = ?
           WHERE id = ? AND status = 'reserved'
-        `).run(safeMicros, finalWalletDeducted, safeCostSource, JSON.stringify(usageSummary || {}), nowIso, ledgerId)
+        `).run(
+          safeMicros,
+          resolvedUpstreamCost,
+          finalWalletDeducted,
+          finalPromo,
+          finalMonthly,
+          finalTopup,
+          String(gatewayId || ''),
+          safeCostSource,
+          JSON.stringify(usageSummary || {}),
+          nowIso,
+          ledgerId,
+        )
       }
       coreDb.exec('COMMIT')
     } catch (err) {
@@ -893,14 +1196,37 @@ export function createStudioDatabases(dataDir, options = {}) {
       if (existing) {
         const refund = Number(existing.wallet_deducted_micros || 0)
         if (existing.workspace_id && refund > 0) {
-          coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros + ?, updated_at = ? WHERE id = ?')
-            .run(refund, nowIso, existing.workspace_id)
+          const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(existing.workspace_id)
+          if (ws) {
+            const buckets = normalizeWorkspaceBuckets(ws)
+            const refPromo = Number(existing.deducted_promo_micros || 0)
+            const refMonthly = Number(existing.deducted_monthly_micros || 0)
+            const refTopup = Number(existing.deducted_topup_micros || 0)
+            const sumBuckets = refPromo + refMonthly + refTopup
+            const extraTopup = sumBuckets === refund ? 0 : Math.max(0, refund - sumBuckets)
+            const nextPromo = buckets.promo + refPromo
+            const nextMonthly = buckets.monthly + refMonthly
+            const nextTopup = buckets.topup + refTopup + extraTopup
+            coreDb.prepare(`
+              UPDATE workspaces
+              SET credit_balance_micros = ?,
+                  promo_credits_micros = ?,
+                  monthly_credits_micros = ?,
+                  topup_credits_micros = ?,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(nextPromo + nextMonthly + nextTopup, nextPromo, nextMonthly, nextTopup, nowIso, existing.workspace_id)
+          }
         }
         coreDb.prepare(`
           UPDATE usage_ledger
           SET status = 'released',
               settled_usd_micros = 0,
+              upstream_cost_micros = 0,
               wallet_deducted_micros = 0,
+              deducted_promo_micros = 0,
+              deducted_monthly_micros = 0,
+              deducted_topup_micros = 0,
               release_reason = ?,
               settled_at = ?
           WHERE id = ? AND status = 'reserved'
@@ -1159,8 +1485,35 @@ export function createStudioDatabases(dataDir, options = {}) {
     `).get(...paramsMonth)
 
     const wsRow = workspaceId
-      ? coreDb.prepare('SELECT credit_balance_micros, plan_tier, seed_expires_at FROM workspaces WHERE id = ?').get(workspaceId)
+      ? coreDb.prepare(`
+          SELECT credit_balance_micros, promo_credits_micros, monthly_credits_micros, topup_credits_micros,
+                 total_recharged_micros, total_promo_granted_micros, total_consumed_micros,
+                 plan_tier, seed_expires_at
+          FROM workspaces WHERE id = ?
+        `).get(workspaceId)
       : null
+
+    let wsWallet = {}
+    if (wsRow) {
+      const buckets = normalizeWorkspaceBuckets(wsRow)
+      const totalInflow = Math.max(
+        buckets.total,
+        Number(wsRow.total_recharged_micros || 0) + Number(wsRow.total_promo_granted_micros || 0),
+      )
+      const lowThreshold = totalInflow > 0 ? Math.max(200_000, Math.round(totalInflow * 0.15)) : 200_000
+      wsWallet = {
+        workspaceBalanceMicros: buckets.total,
+        promoCreditsMicros: buckets.promo,
+        monthlyCreditsMicros: buckets.monthly,
+        topupCreditsMicros: buckets.topup,
+        totalRechargedMicros: Number(wsRow.total_recharged_micros || 0),
+        totalPromoGrantedMicros: Number(wsRow.total_promo_granted_micros || 0),
+        totalConsumedMicros: Number(wsRow.total_consumed_micros || 0),
+        lowBalanceAlert: buckets.total <= lowThreshold,
+        workspacePlanTier: wsRow.plan_tier,
+        seedExpiresAt: wsRow.seed_expires_at || null,
+      }
+    }
 
     return {
       completedCount: Number(dayRow?.completedCount || 0),
@@ -1171,11 +1524,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       dailyBudgetMicros: settings.dailyBudgetMicros,
       monthlyBudgetMicros: settings.monthlyBudgetMicros,
       singlePeakWarnMicros: settings.singlePeakWarnMicros,
-      ...(wsRow ? {
-        workspaceBalanceMicros: Number(wsRow.credit_balance_micros || 0),
-        workspacePlanTier: wsRow.plan_tier,
-        seedExpiresAt: wsRow.seed_expires_at || null,
-      } : {}),
+      ...wsWallet,
     }
   }
 
@@ -1464,10 +1813,11 @@ export function createStudioDatabases(dataDir, options = {}) {
     return crypto.createHash('sha256').update(`redeem:v1:${canonical}`).digest('hex')
   }
 
-  function issueRedemptionCodes({ planTier = '', creditsMicros = 0, count = 1, maxUses = 1, validDays = 90, note = '', createdBy = 'superadmin' }) {
+  function issueRedemptionCodes({ planTier = '', creditsMicros = 0, creditBucket = 'topup', count = 1, maxUses = 1, validDays = 90, note = '', createdBy = 'superadmin' }) {
     const safeCount = Math.max(1, Math.min(50, Math.round(Number(count) || 1)))
     const safeCredits = Math.max(0, Math.round(Number(creditsMicros) || 0))
     const safeTier = ['pro', 'team', 'enterprise'].includes(planTier) ? planTier : ''
+    const safeBucket = ['promo', 'monthly', 'topup'].includes(creditBucket) ? creditBucket : 'topup'
     if (!safeTier && safeCredits <= 0) {
       throw Object.assign(new Error('兑换码需至少包含套餐升级档位或充值算力金额。'), { status: 400 })
     }
@@ -1481,8 +1831,8 @@ export function createStudioDatabases(dataDir, options = {}) {
     try {
       const stmt = coreDb.prepare(`
         INSERT INTO redemption_codes (
-          code_hash, code_hint, plan_tier, credits_micros, max_uses, used_count, note, expires_at, created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+          code_hash, code_hint, plan_tier, credits_micros, credit_bucket, max_uses, used_count, note, expires_at, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
       `)
       for (let i = 0; i < safeCount; i += 1) {
         const body = generateHighEntropyToken(12).toUpperCase()
@@ -1493,6 +1843,7 @@ export function createStudioDatabases(dataDir, options = {}) {
           hint,
           safeTier,
           safeCredits,
+          safeBucket,
           Math.max(1, Math.round(Number(maxUses) || 1)),
           String(note || '').slice(0, 80),
           expiresAt,
@@ -1506,13 +1857,13 @@ export function createStudioDatabases(dataDir, options = {}) {
       coreDb.exec('ROLLBACK')
       throw err
     }
-    return { rawCodes, count: rawCodes.length, planTier: safeTier, creditsMicros: safeCredits, expiresAt }
+    return { rawCodes, count: rawCodes.length, planTier: safeTier, creditsMicros: safeCredits, creditBucket: safeBucket, expiresAt }
   }
 
   function listRedemptionCodes() {
     return coreDb.prepare(`
       SELECT code_hint AS codeHint, plan_tier AS planTier, credits_micros AS creditsMicros,
-             max_uses AS maxUses, used_count AS usedCount, note, expires_at AS expiresAt,
+             credit_bucket AS creditBucket, max_uses AS maxUses, used_count AS usedCount, note, expires_at AS expiresAt,
              revoked_at AS revokedAt, created_at AS createdAt
       FROM redemption_codes
       ORDER BY created_at DESC LIMIT 60
@@ -1545,6 +1896,14 @@ export function createStudioDatabases(dataDir, options = {}) {
       const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ? AND status = \'active\'').get(workspaceId)
       if (!ws) throw Object.assign(new Error('目标工作空间不存在或不可用。'), { status: 404 })
 
+      const buckets = normalizeWorkspaceBuckets(ws)
+      const added = Math.max(0, Number(rec.credits_micros || 0))
+      const bucket = ['promo', 'monthly', 'topup'].includes(rec.credit_bucket) ? rec.credit_bucket : 'topup'
+      if (bucket === 'promo') buckets.promo += added
+      else if (bucket === 'monthly') buckets.monthly += added
+      else buckets.topup += added
+      const nextBalance = buckets.promo + buckets.monthly + buckets.topup
+
       const TIER_RANK = { seed: 0, pro: 1, team: 2, enterprise: 3 }
       const nextPlan = rec.plan_tier && (TIER_RANK[rec.plan_tier] || 0) > (TIER_RANK[ws.plan_tier] || 0)
         ? rec.plan_tier
@@ -1552,27 +1911,70 @@ export function createStudioDatabases(dataDir, options = {}) {
       const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
       const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
       const clearSeedExp = nextPlan !== 'seed' ? null : ws.seed_expires_at
-      const nextBalance = Number(ws.credit_balance_micros || 0) + Number(rec.credits_micros || 0)
 
       coreDb.prepare('UPDATE redemption_codes SET used_count = used_count + 1 WHERE code_hash = ?').run(hash)
+      const rdmId = generateSortableId('rdm')
       coreDb.prepare(`
         INSERT INTO redemption_redemptions (id, code_hash, workspace_id, user_id, redeemed_at)
         VALUES (?, ?, ?, ?, ?)
-      `).run(generateSortableId('rdm'), hash, workspaceId, userId, nowIso)
+      `).run(rdmId, hash, workspaceId, userId, nowIso)
 
       coreDb.prepare(`
         UPDATE workspaces
-        SET plan_tier = ?, credit_balance_micros = ?, seed_expires_at = ?,
-            white_label_enabled = ?, allow_tenant_byok = ?, updated_at = ?
+        SET plan_tier = ?,
+            credit_balance_micros = ?,
+            promo_credits_micros = ?,
+            monthly_credits_micros = ?,
+            topup_credits_micros = ?,
+            total_recharged_micros = total_recharged_micros + ?,
+            total_promo_granted_micros = total_promo_granted_micros + ?,
+            seed_expires_at = ?,
+            white_label_enabled = ?,
+            allow_tenant_byok = ?,
+            updated_at = ?
         WHERE id = ?
-      `).run(nextPlan, nextBalance, clearSeedExp, unlockWhiteLabel, unlockTenantByok, nowIso, workspaceId)
+      `).run(
+        nextPlan,
+        nextBalance,
+        buckets.promo,
+        buckets.monthly,
+        buckets.topup,
+        bucket === 'promo' ? 0 : added,
+        bucket === 'promo' ? added : 0,
+        clearSeedExp,
+        unlockWhiteLabel,
+        unlockTenantByok,
+        nowIso,
+        workspaceId,
+      )
+
+      coreDb.prepare(`
+        INSERT INTO credit_transactions (
+          id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
+        ) VALUES (?, ?, ?, 'redeem_code', ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        generateSortableId('ctx'),
+        workspaceId,
+        userId,
+        bucket,
+        added,
+        nextBalance,
+        nextPlan,
+        rec.note ? `激活码兑换 · ${rec.note}` : `激活码兑换 (${rec.code_hint})`,
+        rdmId,
+        nowIso,
+      )
 
       coreDb.exec('COMMIT')
       return {
         ok: true,
-        addedCreditsMicros: Number(rec.credits_micros || 0),
+        addedCreditsMicros: added,
+        creditBucket: bucket,
         planTier: nextPlan,
         creditBalanceMicros: nextBalance,
+        promoCreditsMicros: buckets.promo,
+        monthlyCreditsMicros: buckets.monthly,
+        topupCreditsMicros: buckets.topup,
       }
     } catch (err) {
       coreDb.exec('ROLLBACK')
@@ -1580,7 +1982,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     }
   }
 
-  function applyIdempotentPaymentWebhook({ provider = 'stripe', externalEventId, workspaceId, amountCents = 0, currency = 'USD', creditsMicros = 0, planTier = '' }) {
+  function applyIdempotentPaymentWebhook({ provider = 'stripe', externalEventId, workspaceId, amountCents = 0, currency = 'USD', creditsMicros = 0, creditBucket = 'topup', planTier = '' }) {
     const extId = String(externalEventId || '').trim()
     if (!extId || !workspaceId) {
       throw Object.assign(new Error('支付回调缺少 externalEventId 或 workspaceId。'), { status: 400 })
@@ -1598,30 +2000,730 @@ export function createStudioDatabases(dataDir, options = {}) {
       if (!ws) throw Object.assign(new Error('支付回调对应的空间不存在。'), { status: 404 })
 
       const safeCredits = Math.max(0, Math.round(Number(creditsMicros) || 0))
+      const bucket = ['promo', 'monthly', 'topup'].includes(creditBucket) ? creditBucket : 'topup'
+      const buckets = normalizeWorkspaceBuckets(ws)
+      if (bucket === 'promo') buckets.promo += safeCredits
+      else if (bucket === 'monthly') buckets.monthly += safeCredits
+      else buckets.topup += safeCredits
+      const nextBalance = buckets.promo + buckets.monthly + buckets.topup
+
       const TIER_RANK = { seed: 0, pro: 1, team: 2, enterprise: 3 }
       const nextPlan = planTier && (TIER_RANK[planTier] || 0) > (TIER_RANK[ws.plan_tier] || 0) ? planTier : ws.plan_tier
       const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
       const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
-      const nextBalance = Number(ws.credit_balance_micros || 0) + safeCredits
 
+      const payId = generateSortableId('pay')
       coreDb.prepare(`
         INSERT INTO payment_events (id, provider, external_event_id, workspace_id, amount_cents, currency, credits_micros, plan_tier, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(generateSortableId('pay'), String(provider).slice(0, 32), extId, workspaceId, Math.round(Number(amountCents) || 0), String(currency || 'USD').slice(0, 8), safeCredits, nextPlan, nowIso)
+      `).run(payId, String(provider).slice(0, 32), extId, workspaceId, Math.round(Number(amountCents) || 0), String(currency || 'USD').slice(0, 8), safeCredits, nextPlan, nowIso)
 
       coreDb.prepare(`
         UPDATE workspaces
-        SET plan_tier = ?, credit_balance_micros = ?, seed_expires_at = ?,
-            white_label_enabled = ?, allow_tenant_byok = ?, updated_at = ?
+        SET plan_tier = ?,
+            credit_balance_micros = ?,
+            promo_credits_micros = ?,
+            monthly_credits_micros = ?,
+            topup_credits_micros = ?,
+            total_recharged_micros = total_recharged_micros + ?,
+            seed_expires_at = ?,
+            white_label_enabled = ?,
+            allow_tenant_byok = ?,
+            updated_at = ?
         WHERE id = ?
-      `).run(nextPlan, nextBalance, nextPlan !== 'seed' ? null : ws.seed_expires_at, unlockWhiteLabel, unlockTenantByok, nowIso, workspaceId)
+      `).run(nextPlan, nextBalance, buckets.promo, buckets.monthly, buckets.topup, safeCredits, nextPlan !== 'seed' ? null : ws.seed_expires_at, unlockWhiteLabel, unlockTenantByok, nowIso, workspaceId)
+
+      coreDb.prepare(`
+        INSERT INTO credit_transactions (
+          id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
+        ) VALUES (?, ?, '', 'payment_topup', ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        generateSortableId('ctx'),
+        workspaceId,
+        bucket,
+        safeCredits,
+        nextBalance,
+        nextPlan,
+        `在线充值入账 (${String(provider).toUpperCase()})`,
+        payId,
+        nowIso,
+      )
 
       coreDb.exec('COMMIT')
-      return { ok: true, deduped: false, creditBalanceMicros: nextBalance, planTier: nextPlan }
+      return {
+        ok: true,
+        deduped: false,
+        creditBalanceMicros: nextBalance,
+        promoCreditsMicros: buckets.promo,
+        monthlyCreditsMicros: buckets.monthly,
+        topupCreditsMicros: buckets.topup,
+        planTier: nextPlan,
+      }
     } catch (err) {
       coreDb.exec('ROLLBACK')
       throw err
     }
+  }
+
+  function grantWorkspaceCredits({ workspaceId, creditsMicros = 0, bucket = 'topup', planTier = '', note = '', actorId = 'superadmin' }) {
+    const wsId = String(workspaceId || '').trim()
+    const safeCredits = Math.max(0, Math.round(Number(creditsMicros) || 0))
+    const safeBucket = ['promo', 'monthly', 'topup'].includes(bucket) ? bucket : 'topup'
+    const safeTier = ['seed', 'pro', 'team', 'enterprise'].includes(planTier) ? planTier : ''
+    if (!wsId) throw Object.assign(new Error('缺少目标空间 ID。'), { status: 400 })
+    if (safeCredits <= 0 && !safeTier) {
+      throw Object.assign(new Error('请指定要划拨的算力点或套餐档位。'), { status: 400 })
+    }
+
+    const nowIso = new Date().toISOString()
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(wsId)
+      if (!ws) throw Object.assign(new Error('工作空间不存在。'), { status: 404 })
+      const buckets = normalizeWorkspaceBuckets(ws)
+      if (safeBucket === 'promo') buckets.promo += safeCredits
+      else if (safeBucket === 'monthly') buckets.monthly += safeCredits
+      else buckets.topup += safeCredits
+      const nextBalance = buckets.promo + buckets.monthly + buckets.topup
+      const nextPlan = safeTier || ws.plan_tier
+      const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
+      const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
+
+      coreDb.prepare(`
+        UPDATE workspaces
+        SET plan_tier = ?,
+            credit_balance_micros = ?,
+            promo_credits_micros = ?,
+            monthly_credits_micros = ?,
+            topup_credits_micros = ?,
+            total_recharged_micros = total_recharged_micros + ?,
+            total_promo_granted_micros = total_promo_granted_micros + ?,
+            seed_expires_at = ?,
+            white_label_enabled = ?,
+            allow_tenant_byok = ?,
+            updated_at = ?
+        WHERE id = ?
+      `).run(
+        nextPlan,
+        nextBalance,
+        buckets.promo,
+        buckets.monthly,
+        buckets.topup,
+        safeBucket === 'promo' ? 0 : safeCredits,
+        safeBucket === 'promo' ? safeCredits : 0,
+        nextPlan !== 'seed' ? null : ws.seed_expires_at,
+        unlockWhiteLabel,
+        unlockTenantByok,
+        nowIso,
+        wsId,
+      )
+
+      coreDb.prepare(`
+        INSERT INTO credit_transactions (
+          id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
+        ) VALUES (?, ?, ?, 'founder_grant', ?, ?, ?, ?, ?, '', ?)
+      `).run(
+        generateSortableId('ctx'),
+        wsId,
+        actorId,
+        safeBucket,
+        safeCredits,
+        nextBalance,
+        nextPlan,
+        note ? `平台划拨 · ${String(note).slice(0, 60)}` : (safeBucket === 'promo' ? '体验算力礼包赠送' : '订阅/充值算力划拨'),
+        nowIso,
+      )
+      coreDb.exec('COMMIT')
+      return {
+        ok: true,
+        workspaceId: wsId,
+        planTier: nextPlan,
+        creditBalanceMicros: nextBalance,
+        promoCreditsMicros: buckets.promo,
+        monthlyCreditsMicros: buckets.monthly,
+        topupCreditsMicros: buckets.topup,
+      }
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  // Customer-safe billing ledger: NEVER exposes platform `upstream_cost_micros` wholesale margins!
+  function getCustomerBillingLedger({ workspaceId = '', userId = '', isWorkspaceAdmin = false, limit = 40 } = {}) {
+    const safeLimit = Math.max(5, Math.min(200, Math.round(Number(limit) || 40)))
+    const ws = workspaceId ? coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(workspaceId) : null
+    const buckets = ws ? normalizeWorkspaceBuckets(ws) : { promo: 0, monthly: 0, topup: 0, total: 0 }
+    const totalInflow = ws
+      ? Math.max(buckets.total, Number(ws.total_recharged_micros || 0) + Number(ws.total_promo_granted_micros || 0))
+      : 0
+    const lowThreshold = totalInflow > 0 ? Math.max(200_000, Math.round(totalInflow * 0.15)) : 200_000
+
+    const creditTransactions = workspaceId
+      ? coreDb.prepare(`
+          SELECT id, kind, bucket, delta_micros AS deltaMicros, balance_after_micros AS balanceAfterMicros,
+                 plan_tier_after AS planTierAfter, title, created_at AS createdAt
+          FROM credit_transactions
+          WHERE workspace_id = ?
+          ORDER BY created_at DESC LIMIT ?
+        `).all(workspaceId, safeLimit)
+      : []
+
+    const usageRecords = workspaceId
+      ? (isWorkspaceAdmin
+          ? coreDb.prepare(`
+              SELECT l.id, l.trace_id AS traceId, l.user_id AS userId, COALESCE(u.display_name, u.username, l.user_id) AS memberName,
+                     l.billing_source AS billingSource, l.key_track AS keyTrack, l.status,
+                     l.model, l.workflow, l.image_count AS imageCount, l.size, l.quality,
+                     l.settled_usd_micros AS chargedMicros,
+                     l.deducted_promo_micros AS deductedPromoMicros,
+                     l.deducted_monthly_micros AS deductedMonthlyMicros,
+                     l.deducted_topup_micros AS deductedTopupMicros,
+                     l.created_at AS createdAt
+              FROM usage_ledger l
+              LEFT JOIN users u ON u.id = l.user_id
+              WHERE l.workspace_id = ?
+              ORDER BY l.created_at DESC LIMIT ?
+            `).all(workspaceId, safeLimit)
+          : coreDb.prepare(`
+              SELECT l.id, l.trace_id AS traceId, l.user_id AS userId, COALESCE(u.display_name, u.username, l.user_id) AS memberName,
+                     l.billing_source AS billingSource, l.key_track AS keyTrack, l.status,
+                     l.model, l.workflow, l.image_count AS imageCount, l.size, l.quality,
+                     l.settled_usd_micros AS chargedMicros,
+                     l.deducted_promo_micros AS deductedPromoMicros,
+                     l.deducted_monthly_micros AS deductedMonthlyMicros,
+                     l.deducted_topup_micros AS deductedTopupMicros,
+                     l.created_at AS createdAt
+              FROM usage_ledger l
+              LEFT JOIN users u ON u.id = l.user_id
+              WHERE l.workspace_id = ? AND l.user_id = ?
+              ORDER BY l.created_at DESC LIMIT ?
+            `).all(workspaceId, userId, safeLimit))
+      : []
+
+    return {
+      wallet: {
+        workspaceId: ws?.id || '',
+        workspaceName: ws?.name || '',
+        planTier: ws?.plan_tier || 'seed',
+        creditBalanceMicros: buckets.total,
+        promoCreditsMicros: buckets.promo,
+        monthlyCreditsMicros: buckets.monthly,
+        topupCreditsMicros: buckets.topup,
+        totalRechargedMicros: Number(ws?.total_recharged_micros || 0),
+        totalPromoGrantedMicros: Number(ws?.total_promo_granted_micros || 0),
+        totalConsumedMicros: Number(ws?.total_consumed_micros || 0),
+        seedExpiresAt: ws?.seed_expires_at || null,
+        lowBalanceAlert: Boolean(ws && buckets.total <= lowThreshold),
+      },
+      creditTransactions,
+      usageRecords,
+    }
+  }
+
+  // --- Multi-Source Upstream Gateway Pool + Foundry Guard Failover Tracking ---
+  function listUpstreamGateways({ includeEncrypted = false } = {}) {
+    const rows = coreDb.prepare(`
+      SELECT * FROM upstream_gateways ORDER BY enabled DESC, priority ASC, updated_at ASC
+    `).all()
+    const nowMs = Date.now()
+    return rows.map((r) => {
+      let supportedModels = []
+      try { supportedModels = JSON.parse(r.supported_models_json || '[]') } catch { supportedModels = [] }
+      const coolingDown = Boolean(r.cooldown_until && Date.parse(r.cooldown_until) > nowMs)
+      return {
+        id: r.id,
+        name: r.name,
+        provider: r.provider,
+        baseUrl: r.base_url,
+        apiVersion: r.api_version || '',
+        authHeader: r.auth_header || '',
+        modelOverride: r.model_override || '',
+        supportedModels: Array.isArray(supportedModels) ? supportedModels : [],
+        priority: Number(r.priority || 10),
+        maxConcurrency: Number(r.max_concurrency || 8),
+        enabled: Boolean(r.enabled),
+        isFoundryGuard: Boolean(r.is_foundry_guard),
+        coolingDown,
+        cooldownUntil: coolingDown ? r.cooldown_until : null,
+        totalCalls: Number(r.total_calls || 0),
+        successCalls: Number(r.success_calls || 0),
+        error429Count: Number(r.error_429_count || 0),
+        error5xxCount: Number(r.error_5xx_count || 0),
+        failoverRescues: Number(r.failover_rescues || 0),
+        lastStatusCode: Number(r.last_status_code || 0),
+        lastLatencyMs: Number(r.last_latency_ms || 0),
+        lastError: r.last_error || '',
+        lastUsedAt: r.last_used_at || null,
+        updatedAt: r.updated_at,
+        ...(includeEncrypted ? { encryptedApiKey: r.encrypted_api_key } : {}),
+      }
+    })
+  }
+
+  function saveUpstreamGateway({
+    id = '',
+    name,
+    provider = 'azure-openai',
+    baseUrl,
+    encryptedApiKey = '',
+    apiVersion = '',
+    authHeader = '',
+    modelOverride = '',
+    supportedModels = [],
+    priority = 10,
+    maxConcurrency = 8,
+    enabled = true,
+    isFoundryGuard = false,
+  }) {
+    const cleanName = String(name || '').trim().slice(0, 60)
+    const cleanUrl = String(baseUrl || '').trim().replace(/\/+$/, '')
+    if (!cleanName || !cleanUrl) {
+      throw Object.assign(new Error('请填写上游节点名称与 Endpoint URL。'), { status: 400 })
+    }
+    const existing = id ? coreDb.prepare('SELECT * FROM upstream_gateways WHERE id = ?').get(String(id).trim()) : null
+    const finalEncKey = encryptedApiKey || existing?.encrypted_api_key || ''
+    if (!finalEncKey) {
+      throw Object.assign(new Error('新增上游模型节点需要提供 API Key。'), { status: 400 })
+    }
+    const gwId = existing?.id || generateSortableId('gw')
+    const nowIso = new Date().toISOString()
+    const modelsJson = JSON.stringify(Array.isArray(supportedModels) ? supportedModels.map((m) => String(m).trim()).filter(Boolean) : [])
+
+    coreDb.prepare(`
+      INSERT INTO upstream_gateways (
+        id, name, provider, base_url, encrypted_api_key, api_version, auth_header, model_override,
+        supported_models_json, priority, max_concurrency, enabled, is_foundry_guard, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        provider = excluded.provider,
+        base_url = excluded.base_url,
+        encrypted_api_key = excluded.encrypted_api_key,
+        api_version = excluded.api_version,
+        auth_header = excluded.auth_header,
+        model_override = excluded.model_override,
+        supported_models_json = excluded.supported_models_json,
+        priority = excluded.priority,
+        max_concurrency = excluded.max_concurrency,
+        enabled = excluded.enabled,
+        is_foundry_guard = excluded.is_foundry_guard,
+        cooldown_until = CASE WHEN excluded.enabled = 1 THEN NULL ELSE upstream_gateways.cooldown_until END,
+        updated_at = excluded.updated_at
+    `).run(
+      gwId,
+      cleanName,
+      String(provider || 'azure-openai').trim(),
+      cleanUrl,
+      finalEncKey,
+      String(apiVersion || '').trim(),
+      String(authHeader || '').trim(),
+      String(modelOverride || '').trim(),
+      modelsJson,
+      Math.max(1, Math.min(999, Math.round(Number(priority) || 10))),
+      Math.max(1, Math.min(200, Math.round(Number(maxConcurrency) || 8))),
+      enabled ? 1 : 0,
+      isFoundryGuard ? 1 : 0,
+      nowIso,
+    )
+    return listUpstreamGateways().find((g) => g.id === gwId)
+  }
+
+  function deleteUpstreamGateway(id) {
+    coreDb.prepare('DELETE FROM upstream_gateways WHERE id = ?').run(String(id || '').trim())
+    return listUpstreamGateways()
+  }
+
+  function recordUpstreamGatewayOutcome(id, { ok = true, statusCode = 200, latencyMs = 0, error = '', failoverRescued = false, cooldownSeconds = 20 } = {}) {
+    if (!id || id === 'default-env') return
+    const now = Date.now()
+    const nowIso = new Date(now).toISOString()
+    const is429 = Number(statusCode) === 429
+    const is5xx = !ok && (Number(statusCode) >= 500 || Number(statusCode) === 0)
+    const cooldownIso = (is429 || is5xx) && cooldownSeconds > 0
+      ? new Date(now + cooldownSeconds * 1000).toISOString()
+      : null
+
+    try {
+      coreDb.prepare(`
+        UPDATE upstream_gateways
+        SET total_calls = total_calls + 1,
+            success_calls = success_calls + ?,
+            error_429_count = error_429_count + ?,
+            error_5xx_count = error_5xx_count + ?,
+            failover_rescues = failover_rescues + ?,
+            cooldown_until = CASE WHEN ? IS NOT NULL THEN ? WHEN ? = 1 THEN NULL ELSE cooldown_until END,
+            last_status_code = ?,
+            last_latency_ms = ?,
+            last_error = ?,
+            last_used_at = ?
+        WHERE id = ?
+      `).run(
+        ok ? 1 : 0,
+        is429 ? 1 : 0,
+        is5xx ? 1 : 0,
+        failoverRescued ? 1 : 0,
+        cooldownIso,
+        cooldownIso,
+        ok ? 1 : 0,
+        Number(statusCode) || (ok ? 200 : 500),
+        Math.max(0, Math.round(Number(latencyMs) || 0)),
+        ok ? '' : String(error || '').slice(0, 240),
+        nowIso,
+        id,
+      )
+    } catch { /* non-blocking */ }
+  }
+
+  // --- Full SRE Request Trace & Azure Content-Safety Audit Explorer ---
+  function recordRequestTrace({
+    traceId = generateSortableId('tr'),
+    workspaceId = '',
+    workspaceName = '',
+    userId = 'local',
+    username = '',
+    workflow = 'generate',
+    provider = '',
+    model = '',
+    gatewayId = '',
+    gatewayName = '',
+    failoverAttempts = 0,
+    billingSource = 'platform',
+    promptExcerpt = '',
+    size = '',
+    quality = '',
+    imageCount = 1,
+    statusCode = 200,
+    statusCategory = 'ok',
+    errorCode = '',
+    errorMessage = '',
+    latencyMs = 0,
+    upstreamCostMicros = 0,
+    retailChargedMicros = 0,
+    clientDevice = 'desktop',
+  }) {
+    try {
+      telemetryDb.prepare(`
+        INSERT OR REPLACE INTO telemetry_request_traces (
+          trace_id, workspace_id, workspace_name, user_id, username, workflow, provider, model,
+          gateway_id, gateway_name, failover_attempts, billing_source, prompt_excerpt,
+          size, quality, image_count, status_code, status_category, error_code, error_message,
+          latency_ms, upstream_cost_micros, retail_charged_micros, client_device, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        String(traceId),
+        String(workspaceId || ''),
+        String(workspaceName || '').slice(0, 80),
+        String(userId || 'local'),
+        String(username || '').slice(0, 60),
+        String(workflow || 'generate'),
+        String(provider || ''),
+        String(model || ''),
+        String(gatewayId || ''),
+        String(gatewayName || '').slice(0, 60),
+        Math.max(0, Math.round(Number(failoverAttempts) || 0)),
+        String(billingSource || 'platform'),
+        String(promptExcerpt || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+        String(size || ''),
+        String(quality || ''),
+        Math.max(1, Math.round(Number(imageCount) || 1)),
+        Number(statusCode) || 200,
+        String(statusCategory || 'ok'),
+        String(errorCode || '').slice(0, 80),
+        String(errorMessage || '').slice(0, 260),
+        Math.max(0, Math.round(Number(latencyMs) || 0)),
+        Math.max(0, Math.round(Number(upstreamCostMicros) || 0)),
+        Math.max(0, Math.round(Number(retailChargedMicros) || 0)),
+        clientDevice === 'mobile' ? 'mobile' : 'desktop',
+        new Date().toISOString(),
+      )
+    } catch { /* non-blocking telemetry */ }
+  }
+
+  function queryRequestTraces({ category = '', search = '', workspaceId = '', limit = 60 } = {}) {
+    const safeLimit = Math.max(5, Math.min(200, Math.round(Number(limit) || 60)))
+    const clauses = ['1 = 1']
+    const args = []
+    if (category === 'failover') {
+      clauses.push('AND failover_attempts > 0')
+    } else if (category) {
+      clauses.push('AND status_category = ?')
+      args.push(String(category))
+    }
+    if (workspaceId) {
+      clauses.push('AND workspace_id = ?')
+      args.push(String(workspaceId))
+    }
+    const q = String(search || '').trim()
+    if (q) {
+      clauses.push('AND (trace_id LIKE ? OR username LIKE ? OR workspace_name LIKE ? OR prompt_excerpt LIKE ? OR model LIKE ? OR error_code LIKE ?)')
+      const pat = `%${q}%`
+      args.push(pat, pat, pat, pat, pat, pat)
+    }
+    args.push(safeLimit)
+
+    const items = telemetryDb.prepare(`
+      SELECT trace_id AS traceId, workspace_id AS workspaceId, workspace_name AS workspaceName,
+             user_id AS userId, username, workflow, provider, model, gateway_id AS gatewayId,
+             gateway_name AS gatewayName, failover_attempts AS failoverAttempts, billing_source AS billingSource,
+             prompt_excerpt AS promptExcerpt, size, quality, image_count AS imageCount,
+             status_code AS statusCode, status_category AS statusCategory, error_code AS errorCode,
+             error_message AS errorMessage, latency_ms AS latencyMs,
+             upstream_cost_micros AS upstreamCostMicros, retail_charged_micros AS retailChargedMicros,
+             client_device AS clientDevice, created_at AS createdAt
+      FROM telemetry_request_traces
+      WHERE ${clauses.join(' ')}
+      ORDER BY created_at DESC
+      LIMIT ?
+    `).all(...args)
+
+    const since24h = new Date(Date.now() - 24 * 3600_000).toISOString()
+    const stats24h = telemetryDb.prepare(`
+      SELECT
+        COUNT(*) AS totalTraces,
+        COUNT(*) FILTER (WHERE status_category = 'ok') AS okCount,
+        COUNT(*) FILTER (WHERE status_category = 'rate_limit_429') AS rateLimit429Count,
+        COUNT(*) FILTER (WHERE status_category = 'content_filter') AS contentFilterCount,
+        COUNT(*) FILTER (WHERE status_category = 'upstream_error') AS upstreamErrorCount,
+        COUNT(*) FILTER (WHERE failover_attempts > 0 AND status_category = 'ok') AS failoverRescuedCount,
+        COUNT(*) FILTER (WHERE client_device = 'mobile') AS mobileCount,
+        COUNT(*) FILTER (WHERE workflow = 'voice') AS voiceCount,
+        COUNT(*) FILTER (WHERE workflow = 'voice' AND status_category = 'ok') AS voiceOkCount,
+        COALESCE(ROUND(AVG(latency_ms)), 0) AS avgLatencyMs
+      FROM telemetry_request_traces
+      WHERE created_at >= ?
+    `).get(since24h)
+
+    return { items, stats24h }
+  }
+
+  // --- Solo-Founder Single-Book Business Cockpit & Renewal Radar ---
+  function getFounderBusinessCockpit() {
+    const wsRows = coreDb.prepare(`
+      SELECT w.*,
+        (SELECT COUNT(*) FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.status = 'active') AS member_count,
+        (SELECT COALESCE(u.display_name, u.username, '') FROM users u WHERE u.id = w.created_by) AS owner_display,
+        (SELECT COALESCE(u.email, u.phone, u.username, '') FROM users u WHERE u.id = w.created_by) AS owner_contact
+      FROM workspaces w
+      ORDER BY w.total_recharged_micros DESC, w.updated_at DESC
+    `).all()
+
+    const usageByWsStmt = coreDb.prepare(`
+      SELECT
+        COUNT(*) FILTER (WHERE status = 'settled') AS settled_calls,
+        COALESCE(SUM(CASE WHEN status = 'settled' THEN image_count ELSE 0 END), 0) AS total_images,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN settled_usd_micros ELSE 0 END), 0) AS retail_consumed_micros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN (deducted_monthly_micros + deducted_topup_micros) ELSE 0 END), 0) AS paid_consumed_micros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN deducted_promo_micros ELSE 0 END), 0) AS promo_consumed_micros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN upstream_cost_micros ELSE 0 END), 0) AS upstream_cost_micros,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS byok_volume_micros,
+        MAX(created_at) AS last_call_at
+      FROM usage_ledger
+      WHERE workspace_id = ?
+    `)
+
+    let totalCashRechargedMicros = 0
+    let totalPromoGrantedMicros = 0
+    let totalConsumedMicros = 0
+    let paidConsumedMicros = 0
+    let promoConsumedMicros = 0
+    let remainingLiabilityMicros = 0
+    let paidRemainingLiabilityMicros = 0
+    let promoRemainingMicros = 0
+    let totalUpstreamCostMicros = 0
+
+    const customers = wsRows.map((ws) => {
+      const buckets = normalizeWorkspaceBuckets(ws)
+      const u = usageByWsStmt.get(ws.id) || {}
+      const recharged = Number(ws.total_recharged_micros || 0)
+      const promoGranted = Number(ws.total_promo_granted_micros || 0)
+      const retailConsumed = Math.max(Number(ws.total_consumed_micros || 0), Number(u.retail_consumed_micros || 0))
+      const wsPaidConsumed = Number(u.paid_consumed_micros || 0)
+      const wsPromoConsumed = Number(u.promo_consumed_micros || 0)
+      const wsUpstreamCost = Number(u.upstream_cost_micros || 0)
+      const wsNetMargin = wsPaidConsumed - wsUpstreamCost
+
+      totalCashRechargedMicros += recharged
+      totalPromoGrantedMicros += promoGranted
+      totalConsumedMicros += retailConsumed
+      paidConsumedMicros += wsPaidConsumed
+      promoConsumedMicros += wsPromoConsumed
+      remainingLiabilityMicros += buckets.total
+      paidRemainingLiabilityMicros += (buckets.monthly + buckets.topup)
+      promoRemainingMicros += buckets.promo
+      totalUpstreamCostMicros += wsUpstreamCost
+
+      const totalInflow = Math.max(buckets.total, recharged + promoGranted)
+      const lowThreshold = totalInflow > 0 ? Math.max(200_000, Math.round(totalInflow * 0.15)) : 200_000
+      const expiringSoon = Boolean(
+        ws.seed_expires_at &&
+        Date.parse(ws.seed_expires_at) > Date.now() &&
+        Date.parse(ws.seed_expires_at) - Date.now() <= 7 * 86400_000,
+      )
+      const lowBalance = buckets.total <= lowThreshold && (retailConsumed > 0 || recharged > 0)
+
+      return {
+        id: ws.id,
+        name: ws.name,
+        kind: ws.kind,
+        planTier: ws.plan_tier,
+        status: ws.status,
+        ownerDisplay: ws.owner_display || '未命名用户',
+        ownerContact: ws.owner_contact || '',
+        memberCount: Number(ws.member_count || 1),
+        settledCalls: Number(u.settled_calls || 0),
+        totalImages: Number(u.total_images || 0),
+        totalRechargedMicros: recharged,
+        totalPromoGrantedMicros: promoGranted,
+        totalConsumedMicros: retailConsumed,
+        paidConsumedMicros: wsPaidConsumed,
+        promoConsumedMicros: wsPromoConsumed,
+        upstreamCostMicros: wsUpstreamCost,
+        netMarginMicros: wsNetMargin,
+        byokVolumeMicros: Number(u.byok_volume_micros || 0),
+        creditBalanceMicros: buckets.total,
+        promoCreditsMicros: buckets.promo,
+        monthlyCreditsMicros: buckets.monthly,
+        topupCreditsMicros: buckets.topup,
+        seedExpiresAt: ws.seed_expires_at || null,
+        needsRenewalFollowup: lowBalance || expiringSoon,
+        renewalReason: lowBalance ? '算力余量低于 15%' : expiringSoon ? '体验礼金 7 天内到期' : '',
+        lastActiveAt: u.last_call_at || ws.updated_at,
+      }
+    })
+
+    // Include any platform calls without a workspace_id (e.g. Web single-team mode)
+    const unattachedPlatform = coreDb.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN settled_usd_micros ELSE 0 END), 0) AS retail,
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN upstream_cost_micros ELSE 0 END), 0) AS upstream
+      FROM usage_ledger
+      WHERE workspace_id = ''
+    `).get()
+    totalConsumedMicros += Number(unattachedPlatform?.retail || 0)
+    paidConsumedMicros += Number(unattachedPlatform?.retail || 0)
+    totalUpstreamCostMicros += Number(unattachedPlatform?.upstream || 0)
+
+    const realizedGrossProfitMicros = paidConsumedMicros - totalUpstreamCostMicros
+    const grossMarginPct = paidConsumedMicros > 0
+      ? Math.round((realizedGrossProfitMicros / paidConsumedMicros) * 1000) / 10
+      : 0
+
+    const jobCounts = coreDb.prepare(`
+      SELECT
+        COUNT(*) FILTER (WHERE status = 'queued') AS queuedJobs,
+        COUNT(*) FILTER (WHERE status = 'running') AS runningJobs,
+        COUNT(*) FILTER (WHERE status = 'failed' AND created_at >= ?) AS failed24h
+      FROM generation_jobs
+    `).get(new Date(Date.now() - 24 * 3600_000).toISOString())
+
+    return {
+      ledgerSummary: {
+        totalCustomers: customers.length,
+        paidCustomers: customers.filter((c) => c.planTier !== 'seed' || c.totalRechargedMicros > 0).length,
+        totalCashRechargedMicros,
+        totalPromoGrantedMicros,
+        totalConsumedMicros,
+        paidConsumedMicros,
+        promoConsumedMicros,
+        remainingLiabilityMicros,
+        paidRemainingLiabilityMicros,
+        promoRemainingMicros,
+        totalUpstreamCostMicros,
+        realizedGrossProfitMicros,
+        grossMarginPct,
+      },
+      customers,
+      renewalRadar: customers.filter((c) => c.needsRenewalFollowup),
+      queueSummary: {
+        queuedJobs: Number(jobCounts?.queuedJobs || 0),
+        runningJobs: Number(jobCounts?.runningJobs || 0),
+        failed24h: Number(jobCounts?.failed24h || 0),
+      },
+    }
+  }
+
+  // --- Cross-Device Cloud Recipe / Template Sync ---
+  function listUserTemplates({ workspaceId = '', userId = '' } = {}) {
+    if (!userId) return []
+    const rows = workspaceId
+      ? coreDb.prepare(`
+          SELECT id, workspace_id, owner_user_id, visibility, name, workflow, template_json, updated_at
+          FROM user_templates
+          WHERE workspace_id = ? AND (owner_user_id = ? OR visibility = 'workspace')
+          ORDER BY updated_at DESC LIMIT 100
+        `).all(workspaceId, userId)
+      : coreDb.prepare(`
+          SELECT id, workspace_id, owner_user_id, visibility, name, workflow, template_json, updated_at
+          FROM user_templates
+          WHERE owner_user_id = ?
+          ORDER BY updated_at DESC LIMIT 100
+        `).all(userId)
+
+    return rows.map((r) => {
+      let parsed = {}
+      try { parsed = JSON.parse(r.template_json || '{}') } catch { parsed = {} }
+      return {
+        ...parsed,
+        id: r.id,
+        name: r.name,
+        workflow: r.workflow,
+        visibility: r.visibility || 'private',
+        ownerUserId: r.owner_user_id,
+        updatedAt: r.updated_at,
+      }
+    })
+  }
+
+  function saveUserTemplate({ workspaceId = '', userId = '', input = {}, canShareWorkspace = false } = {}) {
+    if (!userId) throw Object.assign(new Error('请先登录以同步云端配方模板。'), { status: 401 })
+    const cleanName = String(input.name || '').trim().slice(0, 60)
+    if (!cleanName) throw Object.assign(new Error('模板名称不能为空。'), { status: 400 })
+    const id = String(input.id || generateSortableId('tpl')).trim().slice(0, 64)
+    const existing = coreDb.prepare('SELECT * FROM user_templates WHERE id = ?').get(id)
+    if (existing && existing.owner_user_id !== userId && !canShareWorkspace) {
+      throw Object.assign(new Error('无权修改其他成员创建的模板。'), { status: 403 })
+    }
+    const visibility = input.visibility === 'workspace' && canShareWorkspace ? 'workspace' : (existing?.visibility || 'private')
+    const workflow = ['generate', 'edit'].includes(input.workflow) ? input.workflow : 'generate'
+    const nowIso = new Date().toISOString()
+    const payload = {
+      id,
+      name: cleanName,
+      category: String(input.category || 'general').slice(0, 40),
+      workflow,
+      prompt: String(input.prompt || input.settings?.prompt || '').slice(0, 4000),
+      size: String(input.size || input.settings?.size || '1024x1024').slice(0, 24),
+      quality: String(input.quality || input.settings?.quality || 'auto').slice(0, 24),
+      background: String(input.background || input.settings?.background || 'auto').slice(0, 24),
+      count: Math.max(1, Math.min(10, Number(input.count || input.settings?.count || 1))),
+      ...(input.settings && typeof input.settings === 'object' ? { settings: input.settings } : {}),
+      visibility,
+      createdAt: existing ? undefined : nowIso,
+      updatedAt: nowIso,
+    }
+    coreDb.prepare(`
+      INSERT INTO user_templates (id, workspace_id, owner_user_id, visibility, name, workflow, template_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        visibility = excluded.visibility,
+        name = excluded.name,
+        workflow = excluded.workflow,
+        template_json = excluded.template_json,
+        updated_at = excluded.updated_at
+    `).run(id, String(workspaceId || ''), existing?.owner_user_id || userId, visibility, cleanName, workflow, JSON.stringify(payload), nowIso)
+    return listUserTemplates({ workspaceId, userId })
+  }
+
+  function deleteUserTemplate({ workspaceId = '', userId = '', templateId = '', isWorkspaceAdmin = false } = {}) {
+    const cleanId = String(templateId || '').trim()
+    const existing = coreDb.prepare('SELECT * FROM user_templates WHERE id = ?').get(cleanId)
+    if (!existing) return listUserTemplates({ workspaceId, userId })
+    if (existing.owner_user_id !== userId && !(isWorkspaceAdmin && existing.workspace_id === workspaceId)) {
+      throw Object.assign(new Error('无权删除他人创建的模板。'), { status: 403 })
+    }
+    coreDb.prepare('DELETE FROM user_templates WHERE id = ?').run(cleanId)
+    return listUserTemplates({ workspaceId, userId })
   }
 
   function close() {
@@ -1662,6 +2764,18 @@ export function createStudioDatabases(dataDir, options = {}) {
     listRedemptionCodes,
     redeemActivationCode,
     applyIdempotentPaymentWebhook,
+    grantWorkspaceCredits,
+    getCustomerBillingLedger,
+    listUpstreamGateways,
+    saveUpstreamGateway,
+    deleteUpstreamGateway,
+    recordUpstreamGatewayOutcome,
+    recordRequestTrace,
+    queryRequestTraces,
+    getFounderBusinessCockpit,
+    listUserTemplates,
+    saveUserTemplate,
+    deleteUserTemplate,
     recordBusinessEvent,
     recordOpsReach,
     recordSystemLog,

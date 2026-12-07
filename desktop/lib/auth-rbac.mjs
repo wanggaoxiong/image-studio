@@ -123,13 +123,30 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     )
     let brandSettings = null
     try { brandSettings = JSON.parse(wsRow.brand_json || 'null') } catch { brandSettings = null }
+    const creditBalanceMicros = Number(wsRow.credit_balance_micros || 0)
+    const promoCreditsMicros = Number(wsRow.promo_credits_micros || 0)
+    const monthlyCreditsMicros = Number(wsRow.monthly_credits_micros || 0)
+    const topupCreditsMicros = Number(wsRow.topup_credits_micros || 0)
+    const totalRechargedMicros = Number(wsRow.total_recharged_micros || 0)
+    const totalPromoGrantedMicros = Number(wsRow.total_promo_granted_micros || 0)
+    const totalConsumedMicros = Number(wsRow.total_consumed_micros || 0)
+    const totalInflow = Math.max(creditBalanceMicros, totalRechargedMicros + totalPromoGrantedMicros)
+    const lowThreshold = totalInflow > 0 ? Math.max(200_000, Math.round(totalInflow * 0.15)) : 200_000
+
     return {
       id: wsRow.id,
       slug: wsRow.slug,
       name: wsRow.name,
       kind: wsRow.kind,
       planTier: wsRow.plan_tier,
-      creditBalanceMicros: Number(wsRow.credit_balance_micros || 0),
+      creditBalanceMicros,
+      promoCreditsMicros,
+      monthlyCreditsMicros,
+      topupCreditsMicros,
+      totalRechargedMicros,
+      totalPromoGrantedMicros,
+      totalConsumedMicros,
+      lowBalanceAlert: creditBalanceMicros <= lowThreshold,
       seedExpiresAt: wsRow.seed_expires_at || null,
       monthlyLimitMicros: Number(wsRow.monthly_limit_micros || 0),
       allowPlatformPool: Boolean(wsRow.allow_platform_pool),
@@ -159,13 +176,20 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const now = new Date().toISOString()
     const wsId = generateSortableId('ws')
     const dek = createTenantDek(vaultOptions)
+    const initCredits = 100_000_000
     coreDb.prepare(`
       INSERT INTO workspaces (
-        id, slug, name, kind, plan_tier, credit_balance_micros, monthly_limit_micros,
-        allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
+        id, slug, name, kind, plan_tier, credit_balance_micros, topup_credits_micros, total_recharged_micros,
+        monthly_limit_micros, allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
         encrypted_tenant_dek, status, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, 'team', 'enterprise', 100000000, 0, 1, 1, 1, 1, ?, 'active', ?, ?, ?)
-    `).run(wsId, slugifyWorkspace('main-team'), String(displayTitle || '默认团队空间').slice(0, 60), dek, ownerUserId, now, now)
+      ) VALUES (?, ?, ?, 'team', 'enterprise', ?, ?, ?, 0, 1, 1, 1, 1, ?, 'active', ?, ?, ?)
+    `).run(wsId, slugifyWorkspace('main-team'), String(displayTitle || '默认团队空间').slice(0, 60), initCredits, initCredits, initCredits, dek, ownerUserId, now, now)
+
+    coreDb.prepare(`
+      INSERT INTO credit_transactions (
+        id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
+      ) VALUES (?, ?, ?, 'founder_grant', 'topup', ?, ?, 'enterprise', '创始旗舰空间初始算力池', '', ?)
+    `).run(generateSortableId('ctx'), wsId, ownerUserId, initCredits, initCredits, now)
 
     coreDb.prepare(`
       INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, member_monthly_limit_micros, status, joined_at, updated_at)
@@ -190,14 +214,16 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
 
     coreDb.prepare(`
       INSERT INTO workspaces (
-        id, slug, name, kind, plan_tier, credit_balance_micros, seed_expires_at, monthly_limit_micros,
-        allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
+        id, slug, name, kind, plan_tier, credit_balance_micros, promo_credits_micros, total_promo_granted_micros,
+        seed_expires_at, monthly_limit_micros, allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
         encrypted_tenant_dek, status, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, 'personal', 'seed', ?, ?, 0, 1, 0, 1, 0, ?, 'active', ?, ?, ?)
+      ) VALUES (?, ?, ?, 'personal', 'seed', ?, ?, ?, ?, 0, 1, 0, 1, 0, ?, 'active', ?, ?, ?)
     `).run(
       wsId,
       slugifyWorkspace(displayName || 'studio'),
       `${String(displayName || '创作者').slice(0, 36)} 的个人空间`,
+      seedCredits,
+      seedCredits,
       seedCredits,
       seedExpiresAt,
       dek,
@@ -205,6 +231,14 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
       nowIso,
       nowIso,
     )
+
+    if (seedCredits > 0) {
+      coreDb.prepare(`
+        INSERT INTO credit_transactions (
+          id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
+        ) VALUES (?, ?, ?, 'seed_gift', 'promo', ?, ?, 'seed', '新用户注册 · 创世体验算力礼包', '', ?)
+      `).run(generateSortableId('ctx'), wsId, userId, seedCredits, seedCredits, nowIso)
+    }
 
     coreDb.prepare(`
       INSERT INTO workspace_members (workspace_id, user_id, role, member_monthly_limit_micros, status, joined_at, updated_at)
@@ -1153,11 +1187,19 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     try {
       coreDb.prepare(`
         INSERT INTO workspaces (
-          id, slug, name, kind, plan_tier, credit_balance_micros, seed_expires_at, monthly_limit_micros,
-          allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
+          id, slug, name, kind, plan_tier, credit_balance_micros, promo_credits_micros, total_promo_granted_micros,
+          seed_expires_at, monthly_limit_micros, allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
           encrypted_tenant_dek, status, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'seed', ?, ?, 0, 1, 0, 1, 0, ?, 'active', ?, ?, ?)
-      `).run(wsId, slugifyWorkspace(cleanName), cleanName, safeKind, seedCredits, seedExpiresAt, dek, actorAuth.user.id, nowIso, nowIso)
+        ) VALUES (?, ?, ?, ?, 'seed', ?, ?, ?, ?, 0, 1, 0, 1, 0, ?, 'active', ?, ?, ?)
+      `).run(wsId, slugifyWorkspace(cleanName), cleanName, safeKind, seedCredits, seedCredits, seedCredits, seedExpiresAt, dek, actorAuth.user.id, nowIso, nowIso)
+
+      if (seedCredits > 0) {
+        coreDb.prepare(`
+          INSERT INTO credit_transactions (
+            id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
+          ) VALUES (?, ?, ?, 'seed_gift', 'promo', ?, ?, 'seed', '新建空间 · 体验算力礼包', '', ?)
+        `).run(generateSortableId('ctx'), wsId, actorAuth.user.id, seedCredits, seedCredits, nowIso)
+      }
 
       coreDb.prepare(`
         INSERT INTO workspace_members (workspace_id, user_id, role, member_monthly_limit_micros, status, joined_at, updated_at)
