@@ -4358,9 +4358,9 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={handleUploaderDrop}
                 >
-                  <span>需要垫图或改图？拖入图片自动切入图生图</span>
+                  <span>拖入垫图或参考图</span>
                   <button type="button" className="toolbar-link" onClick={() => uploaderInputRef.current?.click()}>
-                    + 选择图片
+                    + 选图
                   </button>
                   <input
                     accept="image/*"
