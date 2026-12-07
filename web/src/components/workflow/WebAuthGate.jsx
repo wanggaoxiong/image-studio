@@ -6,6 +6,7 @@ export default function WebAuthGate({
   initialized = true,
   studioMode = 'web',
   forcePasswordChange = false,
+  firstLoginToken = '',
   inviteToken = '',
   brandLogo,
   onAuthenticated,
@@ -34,8 +35,9 @@ export default function WebAuthGate({
   // Enterprise SSO state
   const [ssoIdentifier, setSsoIdentifier] = useState('')
 
-  // Invite preview state
+  // Invite & First-Login onboarding preview state
   const [inviteInfo, setInviteInfo] = useState(null)
+  const [firstLoginInfo, setFirstLoginInfo] = useState(null)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -53,6 +55,17 @@ export default function WebAuthGate({
       .then((d) => { if (d?.invite) setInviteInfo(d.invite) })
       .catch(() => {})
   }, [inviteToken])
+
+  useEffect(() => {
+    if (!firstLoginToken) return
+    apiFetch(`/api/auth/first-login/${encodeURIComponent(firstLoginToken)}`)
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}))
+        if (r.ok && d.onboarding) setFirstLoginInfo(d.onboarding)
+        else setError(d.error || '首次登录激活链接已失效或已使用')
+      })
+      .catch(() => setError('无法核验首次登录激活链接'))
+  }, [firstLoginToken])
 
   async function handlePasswordSubmit(event) {
     event.preventDefault()
@@ -173,6 +186,82 @@ export default function WebAuthGate({
       setError(err.message || '启动企业单点登录失败')
       setBusy(false)
     }
+  }
+
+  async function handleCompleteFirstLoginLink(event) {
+    event.preventDefault()
+    if (newPassword.length < 8) return
+    if (newPassword !== confirmPassword) {
+      setError('两次输入的口令不一致，请重新核对。')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const res = await apiFetch('/api/auth/first-login/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: firstLoginToken, newPassword }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '激活失败')
+      onAuthenticated?.(data)
+    } catch (err) {
+      setError(err.message || '激活账号失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (firstLoginToken) {
+    return (
+      <div className="web-auth-gate">
+        <section className="workflow-dialog web-auth-card" aria-label="首次登录激活账号">
+          <header className="web-auth-header">
+            <img src={logoSrc} alt="" className="web-auth-logo" aria-hidden="true" />
+            <div>
+              <h2>{firstLoginInfo ? `欢迎加入，${firstLoginInfo.displayName || firstLoginInfo.username}` : '首次登录账号激活'}</h2>
+              <p>请设置您的个人登录口令以完成激活，此单次激活链接将在完成后立即失效。</p>
+            </div>
+          </header>
+          <form onSubmit={handleCompleteFirstLoginLink}>
+            <label>
+              <span>设置个人口令（至少 8 位）{newPassword.length > 0 && newPassword.length < 8 ? ` · 还差 ${8 - newPassword.length} 位` : ''}</span>
+              <input
+                type="text"
+                autoFocus
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                className="masked-secret-input"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="请输入至少 8 位个人口令"
+                disabled={!firstLoginInfo}
+              />
+            </label>
+            <label>
+              再次确认口令
+              <input
+                type="text"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                className="masked-secret-input"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="再次输入相同的口令"
+                disabled={!firstLoginInfo}
+              />
+            </label>
+            {error && <p className="project-save-error" role="alert">{error}</p>}
+            <button type="submit" className="primary-btn" disabled={busy || !firstLoginInfo || newPassword.length < 8 || !confirmPassword}>
+              {busy ? '激活中…' : '完成激活并进入工作台'}
+            </button>
+          </form>
+        </section>
+      </div>
+    )
   }
 
   if (forcePasswordChange) {

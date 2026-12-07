@@ -499,6 +499,112 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     })
   }
 
+  function issueFirstLoginTokenInternal(targetUserId, actorId = 'system', workspaceId = '', ttlHours = 24) {
+    const now = Date.now()
+    const nowIso = new Date(now).toISOString()
+    const hours = Math.max(1, Math.min(168, Number(ttlHours) || 24))
+    const expiresAt = new Date(now + hours * 3600_000).toISOString()
+    const rawToken = generateHighEntropyToken(22)
+    const tokenHash = sha256Hex(rawToken)
+
+    coreDb.prepare('UPDATE user_onboarding_tokens SET revoked_at = ? WHERE user_id = ? AND consumed_at IS NULL AND revoked_at IS NULL')
+      .run(nowIso, targetUserId)
+    coreDb.prepare(`
+      INSERT INTO user_onboarding_tokens (token_hash, user_id, workspace_id, expires_at, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(tokenHash, targetUserId, String(workspaceId || ''), expiresAt, String(actorId || 'system'), nowIso)
+
+    return { rawToken, expiresAt }
+  }
+
+  function issueFirstLoginLink(actorUser, targetUserId, { ttlHours = 24 } = {}) {
+    if (!['owner', 'admin'].includes(actorUser?.role) && !actorUser?.isPlatformSuperadmin) {
+      throw Object.assign(new Error('无权生成成员首次登录链接。'), { status: 403 })
+    }
+    const target = coreDb.prepare('SELECT * FROM users WHERE id = ?').get(String(targetUserId || '').trim())
+    if (!target) throw Object.assign(new Error('目标成员不存在。'), { status: 404 })
+    if (target.role === 'owner' && actorUser.id !== target.id) {
+      throw Object.assign(new Error('禁止重置 Owner 账号的登录链接。'), { status: 403 })
+    }
+    if (actorUser.role === 'admin' && !actorUser.isPlatformSuperadmin && target.role === 'admin') {
+      throw Object.assign(new Error('Admin 仅可为普通成员生成首次登录链接。'), { status: 403 })
+    }
+    const nowIso = new Date().toISOString()
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      coreDb.prepare('UPDATE users SET must_change_password = 1, updated_at = ? WHERE id = ?').run(nowIso, target.id)
+      const issued = issueFirstLoginTokenInternal(target.id, actorUser.id, target.default_workspace_id || '', ttlHours)
+      coreDb.exec('COMMIT')
+      return {
+        rawToken: issued.rawToken,
+        expiresAt: issued.expiresAt,
+        user: sanitizeUser(coreDb.prepare('SELECT * FROM users WHERE id = ?').get(target.id)),
+      }
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  function inspectFirstLoginToken(rawToken) {
+    const clean = String(rawToken || '').trim()
+    if (!/^[1-9A-HJ-NP-Za-km-z]{16,36}$/.test(clean)) return null
+    const row = coreDb.prepare(`
+      SELECT t.*, u.username, u.display_name, u.role, u.status AS user_status
+      FROM user_onboarding_tokens t
+      JOIN users u ON u.id = t.user_id
+      WHERE t.token_hash = ?
+    `).get(sha256Hex(clean))
+    if (!row || row.consumed_at || row.revoked_at || row.user_status !== 'active') return null
+    if (Date.parse(row.expires_at) <= Date.now()) return null
+    return {
+      userId: row.user_id,
+      username: row.username,
+      displayName: row.display_name,
+      role: row.role,
+      workspaceId: row.workspace_id || '',
+      expiresAt: row.expires_at,
+    }
+  }
+
+  function completeFirstLoginWithToken(rawToken, { newPassword = '' }, meta = {}) {
+    const clean = String(rawToken || '').trim()
+    rateLimiter.assertAllowed(meta.ipHint || '', `firstlogin:${clean.slice(0, 8)}`)
+    const info = inspectFirstLoginToken(clean)
+    if (!info) {
+      rateLimiter.recordFailure(meta.ipHint || '', `firstlogin:${clean.slice(0, 8)}`)
+      throw Object.assign(new Error('首次登录激活链接已失效或已使用，请联系管理员重新发送。'), { status: 400 })
+    }
+    const nextHash = hashPassword(newPassword)
+    const nowIso = new Date().toISOString()
+
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const updated = coreDb.prepare(`
+        UPDATE user_onboarding_tokens
+        SET consumed_at = ?
+        WHERE token_hash = ? AND consumed_at IS NULL AND revoked_at IS NULL
+      `).run(nowIso, sha256Hex(clean))
+      if (!updated.changes) {
+        throw Object.assign(new Error('该首次登录链接已被使用。'), { status: 400 })
+      }
+      coreDb.prepare(`
+        UPDATE users
+        SET password_hash = ?, must_change_password = 0, session_epoch = session_epoch + 1, updated_at = ?
+        WHERE id = ?
+      `).run(nextHash, nowIso, info.userId)
+      coreDb.prepare('UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(nowIso, info.userId)
+      const freshUser = coreDb.prepare('SELECT * FROM users WHERE id = ?').get(info.userId)
+      const session = createSessionForUser(freshUser, { ...meta, activeWorkspaceId: info.workspaceId })
+      coreDb.exec('COMMIT')
+      rateLimiter.recordSuccess(meta.ipHint || '', `firstlogin:${clean.slice(0, 8)}`)
+      return session
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
+  }
+
   function createUser(actorUser, { username, displayName = '', password = '', generateTempPassword = false, role = 'creator', monthlyQuotaMicros, workspaceId = '' }) {
     if (!['owner', 'admin'].includes(actorUser?.role)) {
       throw Object.assign(new Error('无权创建成员账号。'), { status: 403 })
@@ -551,14 +657,18 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
           VALUES (?, ?, ?, ?, 'active', ?, ?)
         `).run(targetWsId, id, role, quota, now, now)
       }
+      const onboarding = generateTempPassword
+        ? issueFirstLoginTokenInternal(id, actorUser.id || 'owner', targetWsId, 48)
+        : null
       coreDb.exec('COMMIT')
+      const created = sanitizeUser(coreDb.prepare('SELECT * FROM users WHERE id = ?').get(id))
+      return oneTimePasscode
+        ? { ...created, oneTimePasscode, firstLoginToken: onboarding?.rawToken || '', firstLoginExpiresAt: onboarding?.expiresAt || '' }
+        : created
     } catch (err) {
       coreDb.exec('ROLLBACK')
       throw err
     }
-
-    const created = sanitizeUser(coreDb.prepare('SELECT * FROM users WHERE id = ?').get(id))
-    return oneTimePasscode ? { ...created, oneTimePasscode } : created
   }
 
   function updateUser(actorUser, targetUserId, patch = {}) {
@@ -645,6 +755,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     coreDb.exec('BEGIN IMMEDIATE')
     try {
       coreDb.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(target.id)
+      coreDb.prepare('DELETE FROM user_onboarding_tokens WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM user_identities WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM workspace_members WHERE user_id = ?').run(target.id)
       coreDb.prepare('DELETE FROM user_byok_vault WHERE user_id = ?').run(target.id)
@@ -1677,6 +1788,9 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     completeOidcCallback,
     listUsers,
     createUser,
+    issueFirstLoginLink,
+    inspectFirstLoginToken,
+    completeFirstLoginWithToken,
     updateUser,
     deleteUser,
     getUserByokSummary,

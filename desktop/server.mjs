@@ -1106,12 +1106,11 @@ async function handleRequest(request, response) {
       const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
       const cspNonce = randomBytes(16).toString('base64')
       const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`, brandName, { cspNonce })
-      const scriptPolicy = record.share_mode === 'live_copy' ? ` script-src 'nonce-${cspNonce}';` : ''
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'private, no-store, max-age=0',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': `default-src 'none';${scriptPolicy} style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       })
       response.end(html)
       return
@@ -1319,6 +1318,32 @@ async function handleRequest(request, response) {
       const invite = authRbac.inspectWorkspaceInvite(invToken)
       if (!invite) throw Object.assign(new Error('邀请链接已失效、已撤回或已达使用上限。'), { status: 404 })
       sendJson(response, 200, { ok: true, invite })
+      return
+    }
+
+    if (requestPathname.startsWith('/api/auth/first-login/') && requestPathname !== '/api/auth/first-login/complete' && request.method === 'GET') {
+      const rawToken = decodeURIComponent(requestPathname.slice('/api/auth/first-login/'.length))
+      const info = authRbac.inspectFirstLoginToken(rawToken)
+      if (!info) throw Object.assign(new Error('首次登录激活链接已失效或已被使用。'), { status: 404 })
+      sendJson(response, 200, { ok: true, onboarding: info })
+      return
+    }
+
+    if (requestPathname === '/api/auth/first-login/complete' && request.method === 'POST') {
+      const body = await parseJsonBody(request)
+      const session = authRbac.completeFirstLoginWithToken(body.token, { newPassword: body.newPassword }, {
+        ipHint: clientIpHint,
+        userAgent: request.headers['user-agent'] || '',
+      })
+      studioDb.recordBusinessEvent({ traceId, actorId: session.user.id, actorRole: session.user.role, eventName: 'first_login_completed' })
+      sendJson(response, 200, {
+        ok: true,
+        user: session.user,
+        activeWorkspace: session.activeWorkspace,
+        workspaces: session.workspaces,
+      }, {
+        'Set-Cookie': formatSessionCookie(session.rawSessionToken, { secure: isSecureReq }),
+      })
       return
     }
 
@@ -2282,7 +2307,30 @@ async function handleRequest(request, response) {
           const body = await parseJsonBody(request)
           const actor = webAuth?.user || { id: 'local', role: 'owner', isPlatformSuperadmin: true }
           const created = authRbac.createUser(actor, { ...body, workspaceId: body.workspaceId || webAuth?.activeWorkspace?.id || '' })
-          sendJson(response, 200, { ok: true, user: created, oneTimePasscode: created.oneTimePasscode || undefined }); return
+          const proto = isSecureReq ? 'https' : 'http'
+          const firstLoginUrl = created.firstLoginToken
+            ? `${proto}://${requestHost}/first-login/${created.firstLoginToken}`
+            : undefined
+          sendJson(response, 200, {
+            ok: true,
+            user: created,
+            oneTimePasscode: created.oneTimePasscode || undefined,
+            firstLoginUrl,
+          })
+          return
+        }
+        if (request.method === 'POST' && requestPathname === '/api/admin/users/first-login-link') {
+          const body = await parseJsonBody(request)
+          const actor = webAuth?.user || { id: 'local', role: 'owner', isPlatformSuperadmin: true }
+          const issued = authRbac.issueFirstLoginLink(actor, body.userId, { ttlHours: body.ttlHours || 24 })
+          const proto = isSecureReq ? 'https' : 'http'
+          sendJson(response, 200, {
+            ok: true,
+            user: issued.user,
+            expiresAt: issued.expiresAt,
+            firstLoginUrl: `${proto}://${requestHost}/first-login/${issued.rawToken}`,
+          })
+          return
         }
         if (request.method === 'POST' && requestPathname === '/api/admin/users/update') {
           const body = await parseJsonBody(request)

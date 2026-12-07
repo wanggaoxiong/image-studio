@@ -2213,7 +2213,13 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
   const [queueState,setQueueState] = useState({paused:false,stopped:false})
   const queueControl = useRef(null)
   const runLock = useRef(false)
-  const [completionNotice,setCompletionNotice] = useState('')
+  const [completionNotice,setCompletionNotice] = useState(null)
+
+  useEffect(() => {
+    if (!completionNotice || completionNotice.tone !== 'ok') return undefined
+    const t = setTimeout(() => setCompletionNotice(null), 4800)
+    return () => clearTimeout(t)
+  }, [completionNotice])
   const [maskEnabled, setMaskEnabled] = useState(() => initialWorkspace.maskEnabled ?? false)
   const [brushSize, setBrushSize] = useState(() => initialWorkspace.brushSize ?? 42)
   const [lightboxState, setLightboxState] = useState(null)
@@ -3627,11 +3633,12 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
 
     runLock.current=true
     setQueueState({paused:false,stopped:false});queueControl.current=createQueueControl(setQueueState)
-    setCompletionNotice('')
+    setCompletionNotice(null)
     onBusyChange?.(true)
     setTaskStatus('running')
     setIsRunning(true)
     setRequestError('')
+    let finalNotice = null
     try {
       await checkpoint({ taskStatus: 'running' })
       if (mode === 'generate') {
@@ -3639,6 +3646,12 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
         let actualCount=0,requestedCount=0
         const results=await runSubjectTasks({regions:[{id:crypto.randomUUID(),label:'文生图'}],control:queueControl.current,onUpdate:updateCurrentRunQueue,processSubject:async(region,index,onStage,attemptId)=>{const response=await runGenerate(onStage,attemptId);actualCount=response.actualCount;requestedCount=response.requestedCount}})
         const failed=Object.values(results).find(item=>item.status==='failed');if(failed)throw new Error(failed.error)
+        const stopped=Object.values(results).some(item=>item.status==='stopped')
+        if (stopped && actualCount === 0) {
+          finalNotice = { tone: 'warn', text: '已停止本次生成任务' }
+          setGlobalStatus('已停止')
+          return
+        }
         const generatedSuffix =
           requestedCount > 1
             ? ` · 返回 ${actualCount}/${requestedCount} 张结果`
@@ -3646,6 +3659,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
               ? ` · 共 ${actualCount} 张`
               : ''
         setGlobalStatus(`文生图完成${generatedSuffix}`)
+        finalNotice = { tone: 'ok', text: actualCount > 1 ? `✓ 生成成功（共 ${actualCount} 张）` : '✓ 生成成功' }
         setMobilePane('stage')
         return
       }
@@ -3654,6 +3668,15 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
         setGlobalStatus(`准备处理 ${selectedSubjectRegions.length} 个主体`)
         const { completed, failed, stopped } = await runMultiSubjectTask(regionsToRun)
         setGlobalStatus(`多主体处理完成 ${completed}/${regionsToRun.length}${failed ? ` · 失败 ${failed}` : ''}${stopped ? ` · 未提交 ${stopped}` : ''}`)
+        if (failed === 0 && stopped === 0) {
+          finalNotice = { tone: 'ok', text: `✓ 全部 ${completed} 个主体处理成功` }
+        } else if (completed > 0) {
+          finalNotice = { tone: 'warn', text: `部分完成：成功 ${completed} 个${failed ? ` · 失败 ${failed} 个` : ''}${stopped ? ` · 已停止 ${stopped} 个` : ''}` }
+        } else if (failed > 0) {
+          finalNotice = { tone: 'error', text: `处理失败：共 ${failed} 个主体未成功` }
+        } else {
+          finalNotice = { tone: 'warn', text: '已停止处理任务' }
+        }
         setMobilePane('stage')
         return
       }
@@ -3678,6 +3701,7 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
         }
       })
       const wholeFailures=Object.values(wholeOutcomes).filter(item=>item.status==='failed')
+      const wholeStopped=Object.values(wholeOutcomes).filter(item=>item.status==='stopped').length
       if(wholeFailures.length)setRequestError(wholeFailures.map(item=>`${item.label}：${item.error}`).join('\n'))
       const wholeCompleted=Object.values(wholeOutcomes).filter(item=>item.status==='succeeded').length
       const suffix =
@@ -3685,11 +3709,30 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
           ? ` · 返回 ${totalResultCount}/${totalRequestedResultCount} 张结果`
           : ''
       setGlobalStatus(`已完成 ${wholeCompleted}/${runnableItems.length} 张图片${suffix}${wholeFailures.length?` · 失败 ${wholeFailures.length}`:''}`)
+      if (wholeFailures.length === 0 && wholeStopped === 0) {
+        finalNotice = {
+          tone: 'ok',
+          text: wholeCompleted > 1 ? `✓ 处理成功（已完成 ${wholeCompleted} 张）` : '✓ 图片处理成功',
+        }
+      } else if (wholeCompleted > 0) {
+        finalNotice = {
+          tone: 'warn',
+          text: `部分完成：成功 ${wholeCompleted} 张${wholeFailures.length ? ` · 失败 ${wholeFailures.length} 张` : ''}${wholeStopped ? ` · 已停止 ${wholeStopped} 张` : ''}`,
+        }
+      } else if (wholeFailures.length > 0) {
+        finalNotice = {
+          tone: 'error',
+          text: `处理失败：${wholeFailures[0].error || '请检查连接配置后重试'}`,
+        }
+      } else {
+        finalNotice = { tone: 'warn', text: '已停止本次任务' }
+      }
     } catch (error) {
       setRequestError(error.message)
       setGlobalStatus('执行失败')
+      finalNotice = { tone: 'error', text: `执行失败：${error.message || '请求未成功'}` }
     } finally {
-      setCompletionNotice('本轮任务已结束。请检查结果或失败原因。')
+      if (finalNotice) setCompletionNotice(finalNotice)
       setTaskStatus('idle')
       try { await checkpoint({ taskStatus: 'idle' }) } catch (error) { setRequestError(`项目保存失败：${error.message}`) }
       runLock.current=false
@@ -4626,7 +4669,15 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                     </ToolbarMenu>
                   </div>
                 </div>
-                {completionNotice && <div className="completion-notice" role="status">{completionNotice}<button onClick={()=>setCompletionNotice('')}>知道了</button></div>}
+                {completionNotice?.text && (
+                  <div
+                    className={`completion-notice tone-${completionNotice.tone || 'ok'}`}
+                    role={completionNotice.tone === 'error' ? 'alert' : 'status'}
+                  >
+                    <span>{completionNotice.text}</span>
+                    <button type="button" onClick={() => setCompletionNotice(null)}>关闭</button>
+                  </div>
+                )}
               </div>
 
               {activeWorkspaceTab === 'compare' ? (

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -510,6 +510,48 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   assert.match(pubHtml, /原物像素级防伪锚定 · 免 PS 活字交付卡/)
   assert.match(pubHtml, /王总微信语音已确认定稿/)
   assert.match(pubHtml, /限时买 1 享 2/)
+  assert.match(pubHtml, /转发审稿/)
+  assert.match(pubHtml, /复制卡片/)
   assert.ok(!pubHtml.includes('AI一键生成'))
   assert.ok(!pubHtml.includes('/api/admin'))
+
+  // 11. Single-Use First-Login Activation Link (`/first-login/:token`) for Created / Pending Members
+  assert.ok(tempMember.json.firstLoginUrl?.includes('/first-login/'))
+  const reissuedFl = await callApi('/api/admin/users/first-login-link', {
+    method: 'POST',
+    cookie: superCookie,
+    body: { userId: tempMember.json.user.id, ttlHours: 24 },
+  })
+  assert.equal(reissuedFl.status, 200)
+  const flToken = reissuedFl.json.firstLoginUrl.split('/first-login/')[1]
+
+  const inspectFl = await callApi(`/api/auth/first-login/${flToken}`)
+  assert.equal(inspectFl.status, 200)
+  assert.equal(inspectFl.json.onboarding.username, 'temp_designer')
+
+  const completeFl = await callApi('/api/auth/first-login/complete', {
+    method: 'POST',
+    body: { token: flToken, newPassword: 'ActivatedViaLink88!' },
+  })
+  assert.equal(completeFl.status, 200)
+  assert.equal(completeFl.json.user.mustChangePassword, false)
+  assert.ok(completeFl.cookie.includes('__studio_sid='))
+
+  // Re-using the consumed first-login link MUST fail!
+  assert.equal((await callApi(`/api/auth/first-login/${flToken}`)).status, 404)
+  assert.equal((await callApi('/api/auth/first-login/complete', {
+    method: 'POST',
+    body: { token: flToken, newPassword: 'AnotherPassword99!' },
+  })).status, 400)
+
+  // 12. Truthful Completion Notice & Decluttered Share Dialog static gate
+  const [appSrc, shareSrc] = await Promise.all([
+    readFile(path.join(root, 'web/src/App.jsx'), 'utf8'),
+    readFile(path.join(root, 'web/src/components/workflow/ShareDialog.jsx'), 'utf8'),
+  ])
+  assert.ok(!appSrc.includes('本轮任务已结束。请检查结果或失败原因。'))
+  assert.match(appSrc, /✓ 生成成功/)
+  assert.match(appSrc, /tone-\$\{completionNotice\.tone/)
+  assert.match(shareSrc, /微信 \/ 企微/)
+  assert.match(shareSrc, /飞书 \/ 钉钉/)
 })

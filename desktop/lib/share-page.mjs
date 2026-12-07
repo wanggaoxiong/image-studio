@@ -132,6 +132,71 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
     })();
   </script>` : ''
 
+  const pageActionsScript = cspNonce ? `
+  <script nonce="${cspNonce}">
+    (function(){
+      var shareTitle = ${JSON.stringify(shareRecord.title || '视觉审稿')};
+      var shareBtn = document.getElementById('proof-share-btn');
+      var copyCardBtn = document.getElementById('proof-copy-btn');
+      var saveImgBtn = document.getElementById('proof-save-btn');
+      var toastEl = document.getElementById('proof-toast');
+      var baseImg = document.getElementById('live-base-img');
+
+      function flashToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.hidden = false;
+        clearTimeout(window.__proofToastT);
+        window.__proofToastT = setTimeout(function(){ toastEl.hidden = true; }, 2400);
+      }
+
+      function copyPlain(text, okMsg) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function(){ flashToast(okMsg); }).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+        function fallbackCopy() {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); flashToast(okMsg); } catch(e) {}
+          document.body.removeChild(ta);
+        }
+      }
+
+      if (shareBtn) {
+        shareBtn.addEventListener('click', function() {
+          var url = window.location.href;
+          var cardText = '【审稿确认】' + shareTitle + '\\n高清预览：' + url;
+          if (navigator.share) {
+            navigator.share({ title: shareTitle, text: '请审阅定稿方案：' + shareTitle, url: url }).catch(function(){});
+          } else {
+            copyPlain(cardText, '✓ 已复制审稿消息，可直接粘贴到微信 / 企微 / 飞书 / 钉钉');
+          }
+        });
+      }
+
+      if (copyCardBtn) {
+        copyCardBtn.addEventListener('click', function() {
+          copyPlain('【审稿确认】' + shareTitle + '\\n' + window.location.href, '✓ 已复制链接与标题，可直接粘贴发送');
+        });
+      }
+
+      if (saveImgBtn && baseImg && !${isLiveCopy ? 'true' : 'false'}) {
+        saveImgBtn.addEventListener('click', function() {
+          var a = document.createElement('a');
+          a.href = baseImg.src;
+          a.download = shareTitle + '.png';
+          a.click();
+        });
+      }
+    })();
+  </script>` : ''
+
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -140,7 +205,7 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
   <title>${title} · ${brandName}</title>
   <meta property="og:type" content="website" />
   <meta property="og:title" content="${title}" />
-  <meta property="og:description" content="${workflow} · ${excerpt}" />
+  <meta property="og:description" content="${brandName} · ${escapeHtml(dimensions)}" />
   <meta property="og:image" content="${ogImage}" />
   <meta name="robots" content="noindex, nofollow" />
   <style>
@@ -158,13 +223,13 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       padding: 16px;
     }
     .card {
-      width: min(780px, 100%);
+      width: min(820px, 100%);
       background: #1C1F27;
       border: 1px solid rgba(255,255,255,0.09);
       border-radius: 18px;
       padding: 16px;
       display: grid;
-      gap: 14px;
+      gap: 12px;
     }
     header {
       display: flex;
@@ -173,26 +238,38 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       gap: 10px;
       flex-wrap: wrap;
     }
-    .title-group { display: grid; gap: 4px; }
-    h1 { margin: 0; font-size: 18px; font-weight: 700; text-wrap: balance; }
+    .title-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+    h1 { margin: 0; font-size: 17px; font-weight: 700; }
     .meta { font-size: 12px; color: #94A3B8; }
-    .badge-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-    .trust-pill {
-      font-size: 11px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: rgba(75, 123, 245, 0.14);
-      color: #93B4FA;
-      border: 1px solid rgba(75, 123, 245, 0.28);
+    .header-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .act-btn {
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 8px;
+      padding: 6px 12px;
+      background: #252934;
+      color: #F1F5F9;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
     }
+    .act-btn:hover { border-color: rgba(255,255,255,0.28); background: #2D3240; }
+    .act-btn.primary { background: #4B7BF5; border-color: #4B7BF5; color: #FFFFFF; font-weight: 600; }
     .locked-pill {
-      font-size: 11px;
+      font-size: 11.5px;
       padding: 4px 10px;
       border-radius: 999px;
       background: rgba(16, 185, 129, 0.15);
       color: #6EE7B7;
       border: 1px solid rgba(16, 185, 129, 0.32);
       font-weight: 600;
+    }
+    .toast {
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      color: #A7F3D0;
+      font-size: 12.5px;
     }
     .stage {
       background: #0F1115;
@@ -208,12 +285,12 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       gap: 12px;
     }
     figure { margin: 0; display: grid; gap: 6px; justify-items: center; }
-    figcaption { font-size: 11px; color: #94A3B8; justify-self: start; }
+    figcaption { font-size: 11.5px; color: #94A3B8; justify-self: start; }
     .live-stage-box { position: relative; display: inline-block; max-width: 100%; }
     img {
       display: block;
       max-width: 100%;
-      max-height: 70dvh;
+      max-height: 74dvh;
       object-fit: contain;
       border-radius: 10px;
       background: repeating-conic-gradient(#27272A 0% 25%, #1F1F23 0% 50%) 50% / 16px 16px;
@@ -251,23 +328,6 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       color: #F8FAFC;
       font-size: 16px;
     }
-    .dl-btn {
-      border: 0;
-      border-radius: 9px;
-      padding: 9px 16px;
-      background: #4B7BF5;
-      color: #FFFFFF;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .prompt {
-      margin: 0;
-      font-size: 13px;
-      line-height: 1.6;
-      color: #CBD5E1;
-      text-wrap: pretty;
-    }
     footer {
       display: flex;
       justify-content: space-between;
@@ -275,8 +335,7 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       gap: 8px;
       font-size: 11px;
       color: #64748B;
-      border-top: 1px solid rgba(255,255,255,0.08);
-      padding-top: 10px;
+      padding-top: 2px;
     }
   </style>
 </head>
@@ -286,17 +345,20 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
       <div class="title-group">
         <h1>${title}</h1>
         <span class="meta">${brandName} · ${escapeHtml(dimensions)}</span>
-      </div>
-      <div class="badge-row">
-        <span class="trust-pill">🛡️ 原物像素级防伪锚定 · ${isLiveCopy ? '免 PS 活字交付卡' : '印前矢量审稿台'}</span>
         ${isClientLocked ? `<span class="locked-pill">✓ ${lockedNote}</span>` : ''}
       </div>
+      <div class="header-actions">
+        <button id="proof-share-btn" type="button" class="act-btn primary">转发审稿</button>
+        <button id="proof-copy-btn" type="button" class="act-btn">复制卡片</button>
+        ${!isLiveCopy ? '<button id="proof-save-btn" type="button" class="act-btn">下载原图</button>' : ''}
+      </div>
     </header>
+    <div id="proof-toast" class="toast" role="status" hidden></div>
     <section class="stage" aria-label="作品预览">
       <div class="pair">
-        ${hasBefore && !isLiveCopy ? `<figure><figcaption>实拍原图对照（双指放大核验包装细节）</figcaption><img src="${escapeHtml(shareRecord.before_data_url)}" alt="原始素材" /></figure>` : ''}
+        ${hasBefore && !isLiveCopy ? `<figure><figcaption>原图</figcaption><img src="${escapeHtml(shareRecord.before_data_url)}" alt="原始素材" /></figure>` : ''}
         <figure>
-          <figcaption>${isLiveCopy ? '底图已像素锁死，修改下方文案即可实时预览并导出高清 PNG' : (hasBefore ? '精修定稿方案（长按图片可保存或转发微信）' : '高清定稿大图（长按图片可保存或转发微信）')}</figcaption>
+          ${hasBefore && !isLiveCopy ? '<figcaption>定稿方案</figcaption>' : ''}
           <div class="live-stage-box">
             <img id="live-base-img" src="${escapeHtml(shareRecord.after_data_url)}" alt="${title}" />
             ${isLiveCopy ? '<div id="live-overlay-nodes" class="live-overlay-layer"></div>' : ''}
@@ -307,16 +369,16 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
     ${isLiveCopy ? `
     <section class="live-editor-panel" aria-label="自助文案微调">
       <div class="live-editor-head">
-        <strong>自助微调促销文案 / 价格签（本地无损合成）</strong>
-        <button id="live-download-btn" type="button" class="dl-btn">下载改字后高清 PNG</button>
+        <strong>修改文案实时预览</strong>
+        <button id="live-download-btn" type="button" class="act-btn primary">下载高清 PNG</button>
       </div>
       <div id="live-copy-inputs" class="copy-inputs"></div>
-    </section>` : `<p class="prompt">${excerpt}</p>`}
+    </section>` : ''}
     <footer>
-      <span>${brandName} · 商业视觉交付凭证</span>
-      <span>实物丝印与主体轮廓锚定保护</span>
+      <span>${brandName}</span>
+      <span>🛡️ 原物像素级防伪锚定 · ${isLiveCopy ? '免 PS 活字交付卡' : '高清审稿'}</span>
     </footer>
-  </main>${liveCopyScript}
+  </main>${pageActionsScript}${liveCopyScript}
 </body>
 </html>`
 }

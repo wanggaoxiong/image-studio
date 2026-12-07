@@ -37,6 +37,7 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
   })
   const [tenants, setTenants] = useState([])
   const [latestInviteUrl, setLatestInviteUrl] = useState('')
+  const [latestFirstLoginInfo, setLatestFirstLoginInfo] = useState(null)
   const [hasBlindTempPassFor, setHasBlindTempPassFor] = useState('')
   const blindTempPassRef = useRef('')
 
@@ -284,16 +285,52 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
       setNewUser((prev) => ({ ...prev, username: '', displayName: '', password: '' }))
       const list = await (await apiFetch('/api/admin/users')).json()
       setUsers(list.users || [])
-      if (data.oneTimePasscode) {
+      if (data.firstLoginUrl) {
+        setLatestFirstLoginInfo({ username: data.user.username, url: data.firstLoginUrl })
+        const shareText = `【账号开通】您的账号 ${data.user.username} 已就绪，请点击链接设置个人口令并登录：\n${data.firstLoginUrl}`
+        const copied = await copyTextSafely(shareText)
+        if (data.oneTimePasscode) {
+          blindTempPassRef.current = data.oneTimePasscode
+          setHasBlindTempPassFor(data.user.username)
+        }
+        setNotice(copied.ok
+          ? `✓ 已创建成员 ${data.user.username}，首次登录激活链接已自动复制，可直接粘贴发给对方！`
+          : `✓ 已创建成员 ${data.user.username}，请复制下方首次登录链接发送给对方。`)
+      } else if (data.oneTimePasscode) {
         blindTempPassRef.current = data.oneTimePasscode
         setHasBlindTempPassFor(data.user.username)
         const copied = await copyTextSafely(data.oneTimePasscode)
         setNotice(copied.ok
-          ? `✓ 已创建成员 ${data.user.username}，一次性临时口令已自动盲复制到剪贴板（首次登录将强制改密）`
-          : `✓ 已创建成员 ${data.user.username}，请点击下方「盲复制临时口令」发送给成员（屏幕零明文）`)
+          ? `✓ 已创建成员 ${data.user.username}，一次性临时口令已盲复制`
+          : `✓ 已创建成员 ${data.user.username}`)
       } else {
         setNotice(`✓ 已创建成员 ${data.user.username}`)
       }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function issueMemberFirstLoginLink(user) {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await apiFetch('/api/admin/users/first-login-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: user.id, ttlHours: 24 }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '生成首次登录链接失败')
+      setLatestFirstLoginInfo({ username: user.username, url: data.firstLoginUrl })
+      const shareText = `【账号开通】您的账号 ${user.username} 已就绪，请点击首次登录链接设置个人口令（24小时内单次有效）：\n${data.firstLoginUrl}`
+      const copied = await copyTextSafely(shareText)
+      setCopyId(`fl_${user.id}`)
+      setTimeout(() => setCopyId((c) => (c === `fl_${user.id}` ? '' : c)), 2400)
+      setNotice(copied.ok
+        ? `✓ 已复制 ${user.username} 的首次登录链接，可直接粘贴到微信 / 企微 / 飞书发送！`
+        : `✓ 已生成 ${user.username} 的首次登录链接，请复制发送。`)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -761,18 +798,23 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                     </button>
                   </div>
 
-                  {hasBlindTempPassFor && (
-                    <div className="td-card-foot" style={{ paddingTop: 8 }}>
-                      <small className="workflow-muted">
-                        成员 <strong>{hasBlindTempPassFor}</strong> 的一次性口令 <code>Tmp-••••-••••</code> 已在内存就绪（防截屏零明文展示）
-                      </small>
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        onClick={() => copyCmd('tmppass', blindTempPassRef.current)}
-                      >
-                        {copyId === 'tmppass' ? '✓ 已盲复制临时口令' : '再次盲复制一次性口令'}
-                      </button>
+                  {latestFirstLoginInfo && (
+                    <div className="share-active-box" style={{ marginTop: 6 }}>
+                      <small className="workflow-muted">成员 <strong>{latestFirstLoginInfo.username}</strong> 的 24h 首次登录激活链接（对方点开自行设密即进工作台）：</small>
+                      <code style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}>{latestFirstLoginInfo.url}</code>
+                      <div className="workflow-toolbar">
+                        <button type="button" onClick={() => copyCmd('fllink', `【账号开通】您的账号 ${latestFirstLoginInfo.username} 已就绪，请点击链接设置个人口令并登录：\n${latestFirstLoginInfo.url}`)}>
+                          {copyId === 'fllink' ? '✓ 已复制首登邀请卡片' : '复制微信/飞书发送文案'}
+                        </button>
+                        <button type="button" onClick={() => copyCmd('flraw', latestFirstLoginInfo.url)}>
+                          {copyId === 'flraw' ? '✓ 已复制纯链接' : '仅复制链接'}
+                        </button>
+                        {hasBlindTempPassFor === latestFirstLoginInfo.username && (
+                          <button type="button" onClick={() => copyCmd('tmppass', blindTempPassRef.current)}>
+                            {copyId === 'tmppass' ? '✓ 已盲复制临时口令' : '备用：盲复制临时口令'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </form>
@@ -784,17 +826,20 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                   ) : (
                     <div className="td-list">
                       {users.map((u) => (
-                        <div key={u.id} className="td-list-row">
+                        <div key={u.id} className="td-list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                           <span>
                             <strong>{u.username}</strong>
                             {u.email ? <small className="workflow-muted"> ({u.email})</small> : null}
                             {' · '}<span className="td-role-tag">{u.role}</span>
-                            {u.mustChangePassword ? ' · 待首登改密' : ''}
+                            {u.mustChangePassword ? ' · 待首登激活' : ''}
                             {' · '}{u.status === 'frozen' ? '已冻结' : '正常'}
                             {' · '}本月已用 {formatUsdFromMicros(u.monthlyUsedMicros)} / {u.monthlyQuotaMicros > 0 ? formatUsdFromMicros(u.monthlyQuotaMicros) : '不限'}
                           </span>
                           {u.role !== 'owner' && (
                             <div className="workflow-toolbar">
+                              <button type="button" onClick={() => issueMemberFirstLoginLink(u)}>
+                                {copyId === `fl_${u.id}` ? '✓ 已复制首登链接' : (u.mustChangePassword ? '复制首登链接' : '重置首登链接')}
+                              </button>
                               <button type="button" onClick={() => mutateMember('update', u, { status: u.status === 'frozen' ? 'active' : 'frozen' })}>
                                 {u.status === 'frozen' ? '解冻恢复' : '冻结账号'}
                               </button>

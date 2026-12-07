@@ -24,6 +24,12 @@ function detectUrlInviteToken() {
   return m ? m[1] : ''
 }
 
+function detectUrlFirstLoginToken() {
+  if (typeof window === 'undefined') return ''
+  const m = /^\/first-login\/([1-9A-HJ-NP-Za-km-z]{16,36})\/?$/.exec(window.location.pathname)
+  return m ? m[1] : ''
+}
+
 function readInitialTheme() {
   try { return localStorage.getItem('image-studio-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
 }
@@ -41,6 +47,7 @@ export default function ProjectWorkspace() {
   const [adminOpen,setAdminOpen]=useState(false)
   const [workspaceSettingsOpen,setWorkspaceSettingsOpen]=useState(false)
   const [pendingInviteToken,setPendingInviteToken]=useState(detectUrlInviteToken)
+  const [pendingFirstLoginToken,setPendingFirstLoginToken]=useState(detectUrlFirstLoginToken)
   const [authInfo,setAuthInfo]=useState(null)
   const [todaySummary,setTodaySummary]=useState(null)
   const [pwaPrompt,setPwaPrompt]=useState(null)
@@ -576,18 +583,20 @@ export default function ProjectWorkspace() {
     || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme)
   const isRevisionConflict = /已被更新/.test(error)
 
-  if (isWebTeamMode && (!authInfo.authenticated || authInfo.requiresPasswordChange) && !accessPrompt) {
+  if ((pendingFirstLoginToken || (isWebTeamMode && (!authInfo.authenticated || authInfo.requiresPasswordChange))) && !accessPrompt) {
     return (
       <div className="project-workspace">
         <WebAuthGate
-          initialized={authInfo.initialized}
-          studioMode={authInfo.studioMode}
-          forcePasswordChange={Boolean(authInfo.authenticated && authInfo.requiresPasswordChange)}
+          initialized={authInfo?.initialized !== false}
+          studioMode={authInfo?.studioMode || 'web'}
+          forcePasswordChange={Boolean(!pendingFirstLoginToken && authInfo?.authenticated && authInfo?.requiresPasswordChange)}
+          firstLoginToken={pendingFirstLoginToken}
           inviteToken={pendingInviteToken}
           brandLogo={brandLogo}
-          onLogout={authInfo.authenticated ? handleWebLogout : null}
+          onLogout={authInfo?.authenticated ? handleWebLogout : null}
           onAuthenticated={async (payload) => {
-            if (pendingInviteToken) {
+            if (pendingFirstLoginToken || pendingInviteToken) {
+              setPendingFirstLoginToken('')
               setPendingInviteToken('')
               try { window.history.replaceState(null, '', '/') } catch {}
             }

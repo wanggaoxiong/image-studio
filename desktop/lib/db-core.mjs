@@ -334,6 +334,26 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
         db.exec("UPDATE users SET is_platform_superadmin = 1 WHERE role = 'owner' AND is_platform_superadmin = 0")
       },
     },
+    {
+      version: 4,
+      name: 'v4_user_first_login_onboarding_tokens',
+      up: (db) => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS user_onboarding_tokens (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL,
+            consumed_at TEXT,
+            revoked_at TEXT,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_onboarding_tokens_user ON user_onboarding_tokens(user_id, created_at DESC);
+        `)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
