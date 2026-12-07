@@ -140,3 +140,9 @@
 - **多源模型网关池抗 `429`**：主节点返回 `HTTP 429` 或 `5xx`/网络超时时，自动将该节点置入短暂冷却期并毫秒级切往下一健康备份节点；遇到 Azure Foundry 原生内容安全拦截（`content_filter` / `ResponsibleAIPolicyViolation`）则立即终止重试、全额退费并写入合规审计日志。
 - **Cloudflare 零端口暴露与无状态弹性扩容**：支持 `Cloudflare Tunnel` + 三域名隔离（`app` / `s` / `ops`）+ `Cloudflare R2` 外部化图片对象存储 + 纯 Node `docker-socket-proxy` 容器热升级回滚，单台 Ubuntu VM 起步即可平滑横向扩展至多机负载均衡。
 
+### 4.4 超管邮件/短信验证码（OTP）热配置中心与全端极简去框体验
+- **免重启多通道 OTP 热配置（`/ops → 认证与验证码`）**：内置零依赖原生签名适配器（邮件支持 `Resend` / `SendGrid` / `HTTPS Webhook`；短信支持 `阿里云短信 HMAC-SHA1` / `腾讯云短信 TC3-HMAC-SHA256` / `Twilio` / `HTTPS Webhook`），密钥经 `sealSecret` AES-256-GCM 加密入库、前端 100% 掩码。
+- **前后端通道联动、反假 `200` 探针与防短信盗刷熔断**：支持「开发沙箱 / 正式生产」一键切换及邮件/短信独立启停（前端登录框自动同步提示语）；内置真实投递探针校验上游业务回执；支持「每日短信硬顶上限」（触顶仅熔断付费短信、保留免费邮箱登录不断服）与脱敏投递排障流水。
+- **iOS 安全区防重叠与全局去框极简重构**：支持 `viewport-fit=cover`、动态浅/深色 `theme-color` 与 `env(safe-area-inset-top/bottom)`；合并手机单行顶栏与双层一体化圆角输入舱（零 Safari 悬浮栏遮挡）；桌面与专业版拍平多层嵌套框为单层对称 `2×2` 参数网格，SaaS 登录 `0` 点击直达创作画布。
+
+

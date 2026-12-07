@@ -2,23 +2,23 @@ import React from 'react'
 import { getModelCapabilities, isExperimentalSize, validateSize, outputCompatibilityErrors } from '../../shared/model-capabilities.mjs'
 
 const qualityLabels = {
-  auto: '自动 · auto', low: '草稿 · low', medium: '标准 · medium',
-  high: '精细 · high', xhigh: '极高 · xhigh', max: '最高 · max',
+  auto: '自动', low: '草稿', medium: '标准',
+  high: '精细', xhigh: '极高', max: '最高',
 }
 const sizeLabels = {
-  auto: '自动匹配原图比例',
-  '1024x1024': '1:1 方图 · 主图 (1024²)',
-  '1536x1024': '3:2 横版 · 海报 (1536×1024)',
-  '1024x1536': '2:3 竖版 · 种草 (1024×1536)',
-  '1536x864': '16:9 宽屏 · 横幅 (1536×864)',
-  '864x1536': '9:16 竖屏 · 手机海报 (864×1536)',
-  '2048x2048': '1:1 2K 方图 (2048²)',
-  '2048x1152': '16:9 2K 宽屏 (2048×1152)',
-  '1152x2048': '9:16 2K 竖屏 (1152×2048)',
-  '2560x1440': '16:9 QHD 宽屏 (2560×1440)',
-  '1440x2560': '9:16 QHD 竖屏 (1440×2560)',
-  '3840x2160': '16:9 4K 超清横屏 (3840×2160)',
-  '2160x3840': '9:16 4K 超清竖屏 (2160×3840)',
+  auto: '原图比例',
+  '1024x1024': '1:1 方图 (1024)',
+  '1536x1024': '3:2 横版 (1536×1024)',
+  '1024x1536': '2:3 竖版 (1024×1536)',
+  '1536x864': '16:9 宽屏 (1536×864)',
+  '864x1536': '9:16 竖屏 (864×1536)',
+  '2048x2048': '1:1 2K (2048)',
+  '2048x1152': '16:9 2K (2048×1152)',
+  '1152x2048': '9:16 2K (1152×2048)',
+  '2560x1440': '16:9 QHD (2560×1440)',
+  '1440x2560': '9:16 QHD (1440×2560)',
+  '3840x2160': '16:9 4K (3840×2160)',
+  '2160x3840': '9:16 4K (2160×3840)',
 }
 
 export default function OutputSettings({
@@ -51,19 +51,19 @@ export default function OutputSettings({
             </select>
           </label>
           <label className="field compact-field control-card">
+            <span>背景</span>
+            <select aria-label="输出背景" value={background} onChange={(event) => onBackgroundChange(event.target.value)}>
+              <option value="auto">自动</option>
+              {!caps.transparent && background==='transparent' && <option value="transparent">透明 PNG（不支持）</option>}
+              {caps.transparent && <option value="transparent">透明 PNG</option>}
+              <option value="opaque">不透明</option>
+            </select>
+          </label>
+          <label className="field compact-field control-card">
             <span>数量</span>
             <select aria-label="输出数量" disabled={!multiResult} value={multiResult ? resultCount : 1}
               onChange={(event) => onResultCountChange(Number(event.target.value))}>
               {[1, 2, 3, 4].map((value) => <option key={value} value={value}>{value} 张</option>)}
-            </select>
-          </label>
-          <label className="field compact-field control-card">
-            <span>背景</span>
-            <select aria-label="输出背景" value={background} onChange={(event) => onBackgroundChange(event.target.value)}>
-              <option value="auto">自动</option>
-              {!caps.transparent && background==='transparent' && <option value="transparent">透明 PNG（当前模型不支持）</option>}
-              {caps.transparent && <option value="transparent">透明 PNG</option>}
-              <option value="opaque">不透明背景</option>
             </select>
           </label>
         </div>

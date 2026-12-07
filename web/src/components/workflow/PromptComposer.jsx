@@ -79,7 +79,12 @@ export default function PromptComposer({value,onChange,templates,onTemplateComma
         )}
       </div>
     )}
-    <div className="prompt-composer-meta"><span role="status">{disabled?'处理中 · 当前提示词只读':voice.hint || notice || '描述目标、保留内容与修改要求'}</span><span aria-label="提示词字符数">{value.length.toLocaleString()} 字符</span></div>
+    {(disabled || voice.hint || notice || value.length > 0) && (
+      <div className="prompt-composer-meta">
+        <span role="status">{disabled ? '处理中 · 只读' : (voice.hint || notice || '')}</span>
+        {value.length > 0 && <span aria-label="提示词字符数">{value.length.toLocaleString()} 字</span>}
+      </div>
+    )}
     {sheet==='templates' && <WorkflowModal label="工作模板" onClose={close} busy={templateBusy}><section className="workflow-dialog template-sheet">
       <header><div><h2>工作模板</h2><p>从已有设置开始，或保存常用设置。浏览不会改动当前提示词。</p></div><button disabled={templateBusy} onClick={close}>关闭模板</button></header>
       <div className="template-sheet-content"><TemplatePanel templates={templates} onCommand={onTemplateCommand} onApply={apply} current={current} disabled={templatesDisabled} onBusyChange={setTemplateBusy}/></div>

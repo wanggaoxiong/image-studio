@@ -635,6 +635,21 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
     CREATE INDEX IF NOT EXISTS idx_tel_traces_time ON telemetry_request_traces(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_tel_traces_cat ON telemetry_request_traces(status_category, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_tel_traces_ws ON telemetry_request_traces(workspace_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS telemetry_otp_deliveries (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      masked_target TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT '',
+      purpose TEXT NOT NULL DEFAULT 'login',
+      status TEXT NOT NULL DEFAULT 'sent',
+      message_id TEXT NOT NULL DEFAULT '',
+      error_message TEXT NOT NULL DEFAULT '',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      ip_hint TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tel_otp_time ON telemetry_otp_deliveries(created_at DESC);
   `)
 }
 
@@ -2726,6 +2741,106 @@ export function createStudioDatabases(dataDir, options = {}) {
     return listUserTemplates({ workspaceId, userId })
   }
 
+  // --- Email & SMS OTP Channel Configuration + Anti-Pumping Daily Cap + Delivery Audit ---
+  function getRawOtpConfig() {
+    const defaultSandbox = Boolean(
+      process.env.STUDIO_OTP_DEV_SANDBOX === '1' ||
+      (process.env.NODE_ENV !== 'production' && !process.env.OTP_WEBHOOK_URL),
+    )
+    let saved = null
+    try { saved = JSON.parse(getMeta('otp_channel_config', 'null')) } catch { saved = null }
+    return {
+      sandboxMode: saved?.sandboxMode !== undefined ? Boolean(saved.sandboxMode) : defaultSandbox,
+      emailEnabled: saved?.emailEnabled !== undefined ? Boolean(saved.emailEnabled) : true,
+      smsEnabled: saved?.smsEnabled !== undefined ? Boolean(saved.smsEnabled) : true,
+      dailySmsCap: Math.max(0, Math.round(Number(saved?.dailySmsCap ?? 200))),
+      email: {
+        provider: String(saved?.email?.provider || 'resend'),
+        fromName: String(saved?.email?.fromName || 'Image Studio'),
+        fromEmail: String(saved?.email?.fromEmail || ''),
+        endpoint: String(saved?.email?.endpoint || ''),
+        encryptedApiKey: String(saved?.email?.encryptedApiKey || ''),
+      },
+      sms: {
+        provider: String(saved?.sms?.provider || 'aliyun'),
+        accessKeyId: String(saved?.sms?.accessKeyId || ''),
+        encryptedAccessKeySecret: String(saved?.sms?.encryptedAccessKeySecret || ''),
+        sdkAppId: String(saved?.sms?.sdkAppId || ''),
+        region: String(saved?.sms?.region || 'ap-guangzhou'),
+        signName: String(saved?.sms?.signName || ''),
+        templateCode: String(saved?.sms?.templateCode || ''),
+        fromNumber: String(saved?.sms?.fromNumber || ''),
+        endpoint: String(saved?.sms?.endpoint || ''),
+      },
+      updatedAt: saved?.updatedAt || '',
+    }
+  }
+
+  function saveRawOtpConfig(nextObj) {
+    const payload = { ...nextObj, updatedAt: new Date().toISOString() }
+    setMeta('otp_channel_config', JSON.stringify(payload))
+    return getRawOtpConfig()
+  }
+
+  function recordOtpDelivery({
+    channel,
+    maskedTarget,
+    provider = '',
+    purpose = 'login',
+    status = 'sent',
+    messageId = '',
+    errorMessage = '',
+    latencyMs = 0,
+    ipHint = '',
+  }) {
+    try {
+      telemetryDb.prepare(`
+        INSERT INTO telemetry_otp_deliveries (
+          id, channel, masked_target, provider, purpose, status, message_id, error_message, latency_ms, ip_hint, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        generateSortableId('otplog'),
+        String(channel || 'email_otp'),
+        String(maskedTarget || '').slice(0, 80),
+        String(provider || ''),
+        String(purpose || 'login').slice(0, 32),
+        status === 'failed' ? 'failed' : 'sent',
+        String(messageId || '').slice(0, 80),
+        String(errorMessage || '').slice(0, 240),
+        Math.max(0, Math.round(Number(latencyMs) || 0)),
+        String(ipHint || '').slice(0, 64),
+        new Date().toISOString(),
+      )
+    } catch { /* non-blocking */ }
+  }
+
+  function countTodaySmsDeliveries() {
+    try {
+      const dStart = dayStartIso(new Date())
+      const row = telemetryDb.prepare(`
+        SELECT COUNT(*) AS cnt FROM telemetry_otp_deliveries
+        WHERE channel = 'sms_otp' AND status = 'sent' AND provider != 'local_sandbox' AND created_at >= ?
+      `).get(dStart)
+      return Number(row?.cnt || 0)
+    } catch {
+      return 0
+    }
+  }
+
+  function listOtpDeliveries(limit = 40) {
+    const safeLimit = Math.max(5, Math.min(100, Math.round(Number(limit) || 40)))
+    try {
+      return telemetryDb.prepare(`
+        SELECT id, channel, masked_target AS maskedTarget, provider, purpose, status,
+               message_id AS messageId, error_message AS errorMessage, latency_ms AS latencyMs, created_at AS createdAt
+        FROM telemetry_otp_deliveries
+        ORDER BY created_at DESC LIMIT ?
+      `).all(safeLimit)
+    } catch {
+      return []
+    }
+  }
+
   function close() {
     try { coreDb.close() } catch {}
     try { telemetryDb.close() } catch {}
@@ -2776,6 +2891,11 @@ export function createStudioDatabases(dataDir, options = {}) {
     listUserTemplates,
     saveUserTemplate,
     deleteUserTemplate,
+    getRawOtpConfig,
+    saveRawOtpConfig,
+    recordOtpDelivery,
+    countTodaySmsDeliveries,
+    listOtpDeliveries,
     recordBusinessEvent,
     recordOpsReach,
     recordSystemLog,

@@ -82,11 +82,43 @@ export function formatSessionCookie(rawToken, { secure = false, maxAgeSeconds = 
 export function createAuthRbacController(studioDb, vaultOptions = {}, authOptions = {}) {
   const { coreDb } = studioDb
   const rateLimiter = authOptions.rateLimiter || createAuthRateLimiter({ db: coreDb, ...(authOptions.rateLimitOptions || {}) })
-  const otpDelivery = authOptions.otpDelivery || createOtpDeliveryAdapter(authOptions.otpOptions || {})
-  const allowDevOtpEcho = Boolean(
-    authOptions.allowDevOtpEcho ??
-    (process.env.STUDIO_OTP_DEV_SANDBOX === '1' || (process.env.NODE_ENV !== 'production' && !process.env.OTP_WEBHOOK_URL)),
-  )
+
+  function resolveDecryptedOtpRuntime() {
+    const raw = studioDb.getRawOtpConfig()
+    let emailApiKey = ''
+    let smsAccessKeySecret = ''
+    try { if (raw.email.encryptedApiKey) emailApiKey = openSecret(raw.email.encryptedApiKey, vaultOptions) } catch {}
+    try { if (raw.sms.encryptedAccessKeySecret) smsAccessKeySecret = openSecret(raw.sms.encryptedAccessKeySecret, vaultOptions) } catch {}
+    return {
+      sandboxMode: raw.sandboxMode,
+      emailEnabled: raw.emailEnabled,
+      smsEnabled: raw.smsEnabled,
+      dailySmsCap: raw.dailySmsCap,
+      email: {
+        provider: raw.email.provider,
+        fromName: raw.email.fromName,
+        fromEmail: raw.email.fromEmail,
+        endpoint: raw.email.endpoint,
+        apiKey: emailApiKey,
+      },
+      sms: {
+        provider: raw.sms.provider,
+        accessKeyId: raw.sms.accessKeyId,
+        accessKeySecret: smsAccessKeySecret,
+        sdkAppId: raw.sms.sdkAppId,
+        region: raw.sms.region,
+        signName: raw.sms.signName,
+        templateCode: raw.sms.templateCode,
+        fromNumber: raw.sms.fromNumber,
+        endpoint: raw.sms.endpoint,
+      },
+    }
+  }
+
+  const otpDelivery = authOptions.otpDelivery || createOtpDeliveryAdapter({
+    getRuntimeConfig: resolveDecryptedOtpRuntime,
+    ...(authOptions.otpOptions || {}),
+  })
 
   function slugifyWorkspace(raw = '') {
     const base = String(raw || '')
@@ -1024,9 +1056,174 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     throw Object.assign(new Error('不支持的项目操作。'), { status: 400 })
   }
 
-  // --- SaaS Email / SMS 6-Digit OTP Passwordless Auth ---
+  // --- SaaS Email / SMS 6-Digit OTP Passwordless Auth & Admin Channel Hub ---
+  function getPublicOtpCapabilities() {
+    const raw = studioDb.getRawOtpConfig()
+    return {
+      emailEnabled: raw.emailEnabled,
+      smsEnabled: raw.smsEnabled,
+      sandboxMode: authOptions.allowDevOtpEcho !== undefined ? Boolean(authOptions.allowDevOtpEcho) : raw.sandboxMode,
+    }
+  }
+
+  function getOtpSettingsSummary() {
+    const raw = studioDb.getRawOtpConfig()
+    let plainEmailKey = ''
+    let plainSmsSecret = ''
+    try { if (raw.email.encryptedApiKey) plainEmailKey = openSecret(raw.email.encryptedApiKey, vaultOptions) } catch {}
+    try { if (raw.sms.encryptedAccessKeySecret) plainSmsSecret = openSecret(raw.sms.encryptedAccessKeySecret, vaultOptions) } catch {}
+    return {
+      sandboxMode: raw.sandboxMode,
+      emailEnabled: raw.emailEnabled,
+      smsEnabled: raw.smsEnabled,
+      dailySmsCap: raw.dailySmsCap,
+      todaySmsSent: studioDb.countTodaySmsDeliveries(),
+      updatedAt: raw.updatedAt,
+      email: {
+        provider: raw.email.provider,
+        fromName: raw.email.fromName,
+        fromEmail: raw.email.fromEmail,
+        endpoint: raw.email.endpoint,
+        hasApiKey: Boolean(plainEmailKey),
+        maskedApiKey: plainEmailKey ? maskSecret(plainEmailKey) : '',
+      },
+      sms: {
+        provider: raw.sms.provider,
+        accessKeyId: raw.sms.accessKeyId,
+        hasSecretKey: Boolean(plainSmsSecret),
+        maskedSecretKey: plainSmsSecret ? maskSecret(plainSmsSecret) : '',
+        sdkAppId: raw.sms.sdkAppId,
+        region: raw.sms.region,
+        signName: raw.sms.signName,
+        templateCode: raw.sms.templateCode,
+        fromNumber: raw.sms.fromNumber,
+        endpoint: raw.sms.endpoint,
+      },
+      deliveries: studioDb.listOtpDeliveries(40),
+    }
+  }
+
+  function saveOtpSettings(patch = {}) {
+    const cur = studioDb.getRawOtpConfig()
+    const allowLoopback = process.env.ALLOW_HTTP_LOOPBACK === '1'
+    const nextEmailEndpoint = patch.email?.endpoint !== undefined ? String(patch.email.endpoint || '').trim() : cur.email.endpoint
+    const nextSmsEndpoint = patch.sms?.endpoint !== undefined ? String(patch.sms.endpoint || '').trim() : cur.sms.endpoint
+    if (nextEmailEndpoint) assertSafeEndpointUrl(nextEmailEndpoint, { allowHttpLoopback: allowLoopback })
+    if (nextSmsEndpoint) assertSafeEndpointUrl(nextSmsEndpoint, { allowHttpLoopback: allowLoopback })
+
+    const rawEmailKey = String(patch.email?.apiKey || '').trim()
+    const rawSmsSecret = String(patch.sms?.accessKeySecret || '').trim()
+
+    const nextEmailEnabled = patch.emailEnabled !== undefined ? Boolean(patch.emailEnabled) : cur.emailEnabled
+    const nextSmsEnabled = patch.smsEnabled !== undefined ? Boolean(patch.smsEnabled) : cur.smsEnabled
+    if (!nextEmailEnabled && !nextSmsEnabled) {
+      throw Object.assign(new Error('请至少保留开启邮箱或短信其中一种验证码通道。'), { status: 400 })
+    }
+
+    studioDb.saveRawOtpConfig({
+      sandboxMode: patch.sandboxMode !== undefined ? Boolean(patch.sandboxMode) : cur.sandboxMode,
+      emailEnabled: nextEmailEnabled,
+      smsEnabled: nextSmsEnabled,
+      dailySmsCap: patch.dailySmsCap !== undefined ? Math.max(0, Math.min(100_000, Math.round(Number(patch.dailySmsCap) || 0))) : cur.dailySmsCap,
+      email: {
+        provider: String(patch.email?.provider || cur.email.provider || 'resend').toLowerCase(),
+        fromName: patch.email?.fromName !== undefined ? String(patch.email.fromName || '').trim().slice(0, 60) : cur.email.fromName,
+        fromEmail: patch.email?.fromEmail !== undefined ? String(patch.email.fromEmail || '').trim().slice(0, 120) : cur.email.fromEmail,
+        endpoint: nextEmailEndpoint,
+        encryptedApiKey: rawEmailKey ? sealSecret(rawEmailKey, vaultOptions) : (patch.email?.clearKey ? '' : cur.email.encryptedApiKey),
+      },
+      sms: {
+        provider: String(patch.sms?.provider || cur.sms.provider || 'aliyun').toLowerCase(),
+        accessKeyId: patch.sms?.accessKeyId !== undefined ? String(patch.sms.accessKeyId || '').trim().slice(0, 120) : cur.sms.accessKeyId,
+        encryptedAccessKeySecret: rawSmsSecret ? sealSecret(rawSmsSecret, vaultOptions) : (patch.sms?.clearSecret ? '' : cur.sms.encryptedAccessKeySecret),
+        sdkAppId: patch.sms?.sdkAppId !== undefined ? String(patch.sms.sdkAppId || '').trim().slice(0, 64) : cur.sms.sdkAppId,
+        region: patch.sms?.region !== undefined ? String(patch.sms.region || 'ap-guangzhou').trim().slice(0, 40) : cur.sms.region,
+        signName: patch.sms?.signName !== undefined ? String(patch.sms.signName || '').trim().slice(0, 60) : cur.sms.signName,
+        templateCode: patch.sms?.templateCode !== undefined ? String(patch.sms.templateCode || '').trim().slice(0, 60) : cur.sms.templateCode,
+        fromNumber: patch.sms?.fromNumber !== undefined ? String(patch.sms.fromNumber || '').trim().slice(0, 40) : cur.sms.fromNumber,
+        endpoint: nextSmsEndpoint,
+      },
+    })
+    return getOtpSettingsSummary()
+  }
+
+  async function probeOtpChannel({ contact, brandName = 'Image Studio', ipHint = '' }) {
+    const { channel, target, maskedTarget } = normalizeContactTarget(contact)
+    const code = generateSixDigitOtp()
+    const startedMs = Date.now()
+    try {
+      const delivery = await otpDelivery.deliverOtp({
+        channel,
+        target,
+        maskedTarget,
+        code,
+        purpose: 'admin_probe',
+        brandName,
+        forceRealSend: true,
+      })
+      const latencyMs = Date.now() - startedMs
+      studioDb.recordOtpDelivery({
+        channel,
+        maskedTarget,
+        provider: delivery.deliveredVia,
+        purpose: 'admin_probe',
+        status: 'sent',
+        messageId: delivery.messageId || '',
+        latencyMs,
+        ipHint,
+      })
+      return {
+        ok: true,
+        channel,
+        maskedTarget,
+        deliveredVia: delivery.deliveredVia,
+        messageId: delivery.messageId || '',
+        latencyMs,
+      }
+    } catch (err) {
+      studioDb.recordOtpDelivery({
+        channel,
+        maskedTarget,
+        provider: 'probe_failed',
+        purpose: 'admin_probe',
+        status: 'failed',
+        errorMessage: err.message,
+        latencyMs: Date.now() - startedMs,
+        ipHint,
+      })
+      throw err
+    }
+  }
+
   async function requestOtpChallenge({ contact, purpose = 'login', ipHint = '', brandName = 'Image Studio' }) {
     const { channel, target, maskedTarget } = normalizeContactTarget(contact)
+    const rt = resolveDecryptedOtpRuntime()
+
+    if (channel === 'email_otp' && !rt.emailEnabled) {
+      throw Object.assign(new Error('当前未开启邮箱验证，请使用手机短信或口令登录。'), { status: 400 })
+    }
+    if (channel === 'sms_otp' && !rt.smsEnabled) {
+      throw Object.assign(new Error('当前仅开放邮箱验证码登录，请输入邮箱地址。'), { status: 400 })
+    }
+    if (channel === 'sms_otp' && !rt.sandboxMode && rt.dailySmsCap > 0) {
+      const sentToday = studioDb.countTodaySmsDeliveries()
+      if (sentToday >= rt.dailySmsCap) {
+        studioDb.recordOtpDelivery({
+          channel,
+          maskedTarget,
+          provider: 'daily_cap_breaker',
+          purpose,
+          status: 'failed',
+          errorMessage: `已达每日短信上限 (${rt.dailySmsCap})`,
+          ipHint,
+        })
+        throw Object.assign(
+          new Error('今日短信发送量已达安全保护上限，请改用邮箱验证码或口令登录。'),
+          { status: 429 },
+        )
+      }
+    }
+
     rateLimiter.assertAndRecordOtpSend(ipHint, target)
 
     const code = generateSixDigitOtp()
@@ -1041,15 +1238,43 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
       VALUES (?, ?, ?, ?, ?, ?, 0, 5, ?, ?)
     `).run(id, channel, target, String(purpose || 'login').slice(0, 24), salt, codeHash, expiresAt, new Date(now).toISOString())
 
-    const delivery = await otpDelivery.deliverOtp({ channel, target, maskedTarget, code, purpose, brandName })
-    return {
-      ok: true,
-      challengeId: id,
-      channel,
-      maskedTarget,
-      expiresInSec: 300,
-      deliveredVia: delivery.deliveredVia,
-      ...(allowDevOtpEcho ? { devSandboxCode: code } : {}),
+    const startedMs = Date.now()
+    try {
+      const delivery = await otpDelivery.deliverOtp({ channel, target, maskedTarget, code, purpose, brandName })
+      studioDb.recordOtpDelivery({
+        channel,
+        maskedTarget,
+        provider: delivery.deliveredVia,
+        purpose,
+        status: 'sent',
+        messageId: delivery.messageId || '',
+        latencyMs: Date.now() - startedMs,
+        ipHint,
+      })
+      const shouldEchoSandbox = authOptions.allowDevOtpEcho !== undefined
+        ? Boolean(authOptions.allowDevOtpEcho)
+        : Boolean(rt.sandboxMode && delivery.deliveredVia === 'local_sandbox')
+      return {
+        ok: true,
+        challengeId: id,
+        channel,
+        maskedTarget,
+        expiresInSec: 300,
+        deliveredVia: delivery.deliveredVia,
+        ...(shouldEchoSandbox ? { devSandboxCode: code } : {}),
+      }
+    } catch (err) {
+      studioDb.recordOtpDelivery({
+        channel,
+        maskedTarget,
+        provider: channel === 'email_otp' ? rt.email.provider : rt.sms.provider,
+        purpose,
+        status: 'failed',
+        errorMessage: err.message,
+        latencyMs: Date.now() - startedMs,
+        ipHint,
+      })
+      throw err
     }
   }
 
@@ -1823,6 +2048,10 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     assertPermission,
     requestOtpChallenge,
     verifyOtpAndAuthenticate,
+    getPublicOtpCapabilities,
+    getOtpSettingsSummary,
+    saveOtpSettings,
+    probeOtpChannel,
     listUserWorkspaces,
     createWorkspace,
     switchActiveWorkspace,

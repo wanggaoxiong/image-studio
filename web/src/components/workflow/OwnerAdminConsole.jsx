@@ -83,6 +83,30 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
   const [hasBlindTempPassFor, setHasBlindTempPassFor] = useState('')
   const blindTempPassRef = useRef('')
 
+  const [authSubTab, setAuthSubTab] = useState('otp')
+  const [otpSummary, setOtpSummary] = useState(null)
+  const [otpDraft, setOtpDraft] = useState({
+    sandboxMode: true,
+    emailEnabled: true,
+    smsEnabled: true,
+    dailySmsCap: '200',
+    emailProvider: 'resend',
+    emailFromName: 'Image Studio',
+    emailFromEmail: '',
+    emailEndpoint: '',
+    emailApiKey: '',
+    smsProvider: 'aliyun',
+    smsAccessKeyId: '',
+    smsAccessKeySecret: '',
+    smsSdkAppId: '',
+    smsRegion: 'ap-guangzhou',
+    smsSignName: '',
+    smsTemplateCode: '',
+    smsFromNumber: '',
+    smsEndpoint: '',
+  })
+  const [probeTarget, setProbeTarget] = useState('')
+
   const loadCockpitAndOverview = useCallback(async () => {
     setError('')
     try {
@@ -135,9 +159,43 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     }
   }, [traceFilter])
 
+  const loadOtpSettings = useCallback(async () => {
+    const res = await apiFetch('/api/admin/otp-settings').catch(() => null)
+    if (!res?.ok) return
+    const data = await res.json()
+    const s = data.otpSettings
+    if (!s) return
+    setOtpSummary(s)
+    setOtpDraft((prev) => ({
+      ...prev,
+      sandboxMode: Boolean(s.sandboxMode),
+      emailEnabled: s.emailEnabled !== false,
+      smsEnabled: s.smsEnabled !== false,
+      dailySmsCap: String(s.dailySmsCap ?? 200),
+      emailProvider: s.email?.provider || 'resend',
+      emailFromName: s.email?.fromName || 'Image Studio',
+      emailFromEmail: s.email?.fromEmail || '',
+      emailEndpoint: s.email?.endpoint || '',
+      emailApiKey: '',
+      smsProvider: s.sms?.provider || 'aliyun',
+      smsAccessKeyId: s.sms?.accessKeyId || '',
+      smsAccessKeySecret: '',
+      smsSdkAppId: s.sms?.sdkAppId || '',
+      smsRegion: s.sms?.region || 'ap-guangzhou',
+      smsSignName: s.sms?.signName || '',
+      smsTemplateCode: s.sms?.templateCode || '',
+      smsFromNumber: s.sms?.fromNumber || '',
+      smsEndpoint: s.sms?.endpoint || '',
+    }))
+  }, [])
+
   useEffect(() => {
     if (tab === 'cockpit') {
       apiFetch('/api/admin/redemption-codes').then((r) => r.json()).then((d) => setRedemptionCodes(d.codes || [])).catch(() => {})
+    }
+    if (tab === 'auth') {
+      loadOtpSettings()
+      apiFetch('/api/admin/users').then((r) => r.json()).then((d) => setUsers(d.users || [])).catch(() => {})
     }
     if (tab === 'sre') {
       loadTraces(traceFilter)
@@ -146,10 +204,74 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     if (tab === 'releases' && !releases.length) {
       apiFetch('/api/admin/releases').then((r) => r.json()).then((d) => setReleases(d.releases || [])).catch(() => {})
     }
-    if (tab === 'team') {
-      apiFetch('/api/admin/users').then((r) => r.json()).then((d) => setUsers(d.users || [])).catch(() => {})
+  }, [loadOtpSettings, loadTraces, releases.length, tab, traceFilter])
+
+  async function handleSaveOtpSettings(e) {
+    e.preventDefault()
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await apiFetch('/api/admin/otp-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sandboxMode: otpDraft.sandboxMode,
+          emailEnabled: otpDraft.emailEnabled,
+          smsEnabled: otpDraft.smsEnabled,
+          dailySmsCap: Number(otpDraft.dailySmsCap) || 0,
+          email: {
+            provider: otpDraft.emailProvider,
+            fromName: otpDraft.emailFromName,
+            fromEmail: otpDraft.emailFromEmail,
+            endpoint: otpDraft.emailEndpoint,
+            apiKey: otpDraft.emailApiKey,
+          },
+          sms: {
+            provider: otpDraft.smsProvider,
+            accessKeyId: otpDraft.smsAccessKeyId,
+            accessKeySecret: otpDraft.smsAccessKeySecret,
+            sdkAppId: otpDraft.smsSdkAppId,
+            region: otpDraft.smsRegion,
+            signName: otpDraft.smsSignName,
+            templateCode: otpDraft.smsTemplateCode,
+            fromNumber: otpDraft.smsFromNumber,
+            endpoint: otpDraft.smsEndpoint,
+          },
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '保存验证码配置失败')
+      setOtpSummary(data.otpSettings)
+      setOtpDraft((d) => ({ ...d, emailApiKey: '', smsAccessKeySecret: '' }))
+      setNotice('✓ 已加密保存邮箱与短信验证码配置，无需重启服务立即生效')
+      onSettingsChanged?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
     }
-  }, [loadTraces, releases.length, tab, traceFilter])
+  }
+
+  async function handleProbeOtp(e) {
+    e.preventDefault()
+    if (!probeTarget.trim() || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await apiFetch('/api/admin/otp-settings/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contact: probeTarget.trim() }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '测试发送未通过')
+      if (data.otpSettings) setOtpSummary(data.otpSettings)
+      setNotice(`✓ 真实投递成功（${data.deliveredVia} · ${data.latencyMs}ms · 回执 ${data.messageId || 'OK'}），请查收 ${data.maskedTarget}`)
+    } catch (err) {
+      setError(`测试发送失败：${err.message}`)
+      loadOtpSettings()
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function pollGuardianJob(jobId) {
     clearInterval(pollTimer.current)
@@ -715,8 +837,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
           {[
             ['cockpit', '商业总账', '客户 / 充值 / 毛利'],
             ['upstreams', '模型池', 'Foundry Guard / 429'],
+            ['auth', '认证与验证码', '邮箱 / 短信 / 成员邀请'],
             ['sre', 'SRE 审计', '容量 / Trace / 风控'],
-            ['team', '账号邀请', '首登短链 / 配额'],
             ['releases', '版本发布', `v${vInfo?.version || '1.5'} / 平滑回滚`],
             ...(vInfo?.canViewSourceBuild === true ? [['source', '源码编译', '源码包 / 多端脚本']] : []),
           ].map(([key, title, sub]) => (
@@ -1333,8 +1455,243 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
             </div>
           )}
 
-          {tab === 'team' && (
+          {tab === 'auth' && (
             <div className="td-section-stack">
+              <div className="mode-switch-bar" role="tablist" aria-label="认证子分区" style={{ maxWidth: 340 }}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authSubTab === 'otp'}
+                  className={`mode-pill ${authSubTab === 'otp' ? 'active' : ''}`}
+                  onClick={() => setAuthSubTab('otp')}
+                >
+                  邮箱与短信网关
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authSubTab === 'members'}
+                  className={`mode-pill ${authSubTab === 'members' ? 'active' : ''}`}
+                  onClick={() => setAuthSubTab('members')}
+                >
+                  账号与邀请 ({users.length})
+                </button>
+              </div>
+
+              {authSubTab === 'otp' ? (
+                <>
+                  <form className="td-section-stack" onSubmit={handleSaveOtpSettings}>
+                    <div className="td-card">
+                      <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                        <div>
+                          <strong>验证码运行模式与防盗刷护栏</strong>
+                          <p className="workflow-muted">
+                            关闭某通道后，前台登录框会自动隐藏对应提示；短信触及日上限仅熔断付费短信，保留免费邮箱登录不断服。
+                          </p>
+                        </div>
+                        <span className="td-role-tag">
+                          {otpDraft.sandboxMode ? '开发沙箱模式' : `正式发信 · 今日短信 ${otpSummary?.todaySmsSent || 0}/${otpDraft.dailySmsCap || '∞'}`}
+                        </span>
+                      </div>
+
+                      <div className="td-form-grid-3" style={{ marginTop: 8 }}>
+                        <label className="td-field">
+                          <span>运行模式</span>
+                          <select
+                            aria-label="验证码运行模式"
+                            value={otpDraft.sandboxMode ? 'sandbox' : 'production'}
+                            onChange={(e) => setOtpDraft((d) => ({ ...d, sandboxMode: e.target.value === 'sandbox' }))}
+                          >
+                            <option value="sandbox">开发沙箱（免网关测试，不消耗发信费）</option>
+                            <option value="production">正式生产（强制真实网关发信，零明文回显）</option>
+                          </select>
+                        </label>
+                        <label className="td-field">
+                          <span>启用通道组合</span>
+                          <div className="workflow-toolbar" style={{ minHeight: 34 }}>
+                            <label className="td-checkbox-inline">
+                              <input
+                                type="checkbox"
+                                checked={otpDraft.emailEnabled}
+                                onChange={(e) => setOtpDraft((d) => ({ ...d, emailEnabled: e.target.checked }))}
+                              />
+                              邮箱验证码
+                            </label>
+                            <label className="td-checkbox-inline">
+                              <input
+                                type="checkbox"
+                                checked={otpDraft.smsEnabled}
+                                onChange={(e) => setOtpDraft((d) => ({ ...d, smsEnabled: e.target.checked }))}
+                              />
+                              手机短信
+                            </label>
+                          </div>
+                        </label>
+                        <label className="td-field">
+                          <span>每日短信防刷硬顶（条，0 不限）</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="50"
+                            value={otpDraft.dailySmsCap}
+                            onChange={(e) => setOtpDraft((d) => ({ ...d, dailySmsCap: e.target.value }))}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="td-card">
+                      <div className="td-card-head">
+                        <strong>邮件验证码通道（Email OTP）</strong>
+                        <small className="workflow-muted">
+                          {otpSummary?.email?.hasApiKey ? `已存加密密钥 ${otpSummary.email.maskedApiKey}` : '尚未保存密钥'}
+                        </small>
+                      </div>
+                      <div className="td-form-grid-3">
+                        <label className="td-field">
+                          <span>邮件服务商</span>
+                          <select value={otpDraft.emailProvider} onChange={(e) => setOtpDraft((d) => ({ ...d, emailProvider: e.target.value }))}>
+                            <option value="resend">Resend API（推荐）</option>
+                            <option value="sendgrid">SendGrid API</option>
+                            <option value="webhook">自定义 HTTPS Webhook</option>
+                          </select>
+                        </label>
+                        <label className="td-field">
+                          <span>发件人名称</span>
+                          <input value={otpDraft.emailFromName} onChange={(e) => setOtpDraft((d) => ({ ...d, emailFromName: e.target.value }))} placeholder="Image Studio" />
+                        </label>
+                        <label className="td-field">
+                          <span>发件邮箱地址</span>
+                          <input value={otpDraft.emailFromEmail} onChange={(e) => setOtpDraft((d) => ({ ...d, emailFromEmail: e.target.value }))} placeholder="noreply@yourdomain.com" />
+                        </label>
+                        <label className="td-field">
+                          <span>API Key / Bearer 密钥（加密落盘）</span>
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            className="masked-secret-input"
+                            value={otpDraft.emailApiKey}
+                            onChange={(e) => setOtpDraft((d) => ({ ...d, emailApiKey: e.target.value }))}
+                            placeholder={otpSummary?.email?.hasApiKey ? '留空保持已加密密钥不变' : '粘贴 API Key'}
+                          />
+                        </label>
+                        <label className="td-field" style={{ gridColumn: 'span 2' }}>
+                          <span>自定义接口地址（Resend / SendGrid 留空即用官方默认地址）</span>
+                          <input
+                            value={otpDraft.emailEndpoint}
+                            onChange={(e) => setOtpDraft((d) => ({ ...d, emailEndpoint: e.target.value }))}
+                            placeholder={otpDraft.emailProvider === 'webhook' ? 'https://your-worker.example.com/otp' : '默认官方 HTTPS 地址'}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="td-card">
+                      <div className="td-card-head">
+                        <strong>手机短信通道（SMS OTP）</strong>
+                        <small className="workflow-muted">
+                          {otpSummary?.sms?.hasSecretKey ? `已存加密密钥 ${otpSummary.sms.maskedSecretKey}` : '尚未保存密钥'}
+                        </small>
+                      </div>
+                      <div className="td-form-grid-3">
+                        <label className="td-field">
+                          <span>短信服务商</span>
+                          <select value={otpDraft.smsProvider} onChange={(e) => setOtpDraft((d) => ({ ...d, smsProvider: e.target.value }))}>
+                            <option value="aliyun">阿里云短信（原生签名）</option>
+                            <option value="tencent">腾讯云短信（TC3 原生签名）</option>
+                            <option value="twilio">Twilio（海外短信）</option>
+                            <option value="webhook">自定义 HTTPS Webhook</option>
+                          </select>
+                        </label>
+                        <label className="td-field">
+                          <span>{otpDraft.smsProvider === 'twilio' ? 'Account SID' : 'AccessKeyId / SecretId'}</span>
+                          <input value={otpDraft.smsAccessKeyId} onChange={(e) => setOtpDraft((d) => ({ ...d, smsAccessKeyId: e.target.value }))} placeholder="输入账号标识" />
+                        </label>
+                        <label className="td-field">
+                          <span>{otpDraft.smsProvider === 'twilio' ? 'Auth Token' : 'AccessKeySecret / SecretKey'}</span>
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            className="masked-secret-input"
+                            value={otpDraft.smsAccessKeySecret}
+                            onChange={(e) => setOtpDraft((d) => ({ ...d, smsAccessKeySecret: e.target.value }))}
+                            placeholder={otpSummary?.sms?.hasSecretKey ? '留空保持已加密密钥不变' : '粘贴密钥'}
+                          />
+                        </label>
+
+                        {otpDraft.smsProvider === 'twilio' ? (
+                          <label className="td-field">
+                            <span>Twilio 发信号码 (From)</span>
+                            <input value={otpDraft.smsFromNumber} onChange={(e) => setOtpDraft((d) => ({ ...d, smsFromNumber: e.target.value }))} placeholder="+14155550100" />
+                          </label>
+                        ) : (
+                          <>
+                            <label className="td-field">
+                              <span>短信签名 (SignName)</span>
+                              <input value={otpDraft.smsSignName} onChange={(e) => setOtpDraft((d) => ({ ...d, smsSignName: e.target.value }))} placeholder="如：云图视觉" />
+                            </label>
+                            <label className="td-field">
+                              <span>模板编码 (TemplateCode / ID)</span>
+                              <input value={otpDraft.smsTemplateCode} onChange={(e) => setOtpDraft((d) => ({ ...d, smsTemplateCode: e.target.value }))} placeholder="如：SMS_123456789" />
+                            </label>
+                          </>
+                        )}
+
+                        {otpDraft.smsProvider === 'tencent' && (
+                          <label className="td-field">
+                            <span>腾讯云 SdkAppId</span>
+                            <input value={otpDraft.smsSdkAppId} onChange={(e) => setOtpDraft((d) => ({ ...d, smsSdkAppId: e.target.value }))} placeholder="如：1400006666" />
+                          </label>
+                        )}
+
+                        <label className="td-field">
+                          <span>自定义网关地址（留空使用官方地址）</span>
+                          <input value={otpDraft.smsEndpoint} onChange={(e) => setOtpDraft((d) => ({ ...d, smsEndpoint: e.target.value }))} placeholder="可选覆盖 Endpoint" />
+                        </label>
+                      </div>
+
+                      <div className="td-card-foot" style={{ marginTop: 10 }}>
+                        <small className="workflow-muted">保存后立即热生效，无需修改服务器环境变量或重启容器。</small>
+                        <button type="submit" className="primary-btn" disabled={busy}>
+                          保存验证码通道配置
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  <form className="td-card" onSubmit={handleProbeOtp}>
+                    <strong>真实投递探针（校验上游回执，防假 200）</strong>
+                    <div className="otp-input-row" style={{ marginTop: 8 }}>
+                      <input
+                        value={probeTarget}
+                        onChange={(e) => setProbeTarget(e.target.value)}
+                        placeholder="输入您的真实测试邮箱或手机号"
+                        autoComplete="off"
+                      />
+                      <button type="submit" className="secondary-btn" disabled={busy || !probeTarget.trim()}>
+                        {busy ? '正在投递…' : '发送真实测试码'}
+                      </button>
+                    </div>
+
+                    {(otpSummary?.deliveries || []).length > 0 && (
+                      <div className="td-list" style={{ marginTop: 10 }}>
+                        {otpSummary.deliveries.slice(0, 12).map((item) => (
+                          <div key={item.id} className="td-list-row">
+                            <span>
+                              <code>{item.maskedTarget}</code>
+                              {' · '}<span className="td-role-tag">{item.provider || item.channel}</span>
+                              {' · '}{item.status === 'sent' ? '✓ 已送达' : `✕ 失败：${item.errorMessage || '异常'}`}
+                              {item.latencyMs > 0 ? ` · ${item.latencyMs}ms` : ''}
+                            </span>
+                            <small className="workflow-muted">{item.createdAt?.slice(5, 19).replace('T', ' ')}</small>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
+                </>
+              ) : (
+                <>
               {vInfo?.studioMode === 'desktop' && (
                 <div className="td-subtle-note">
                   当前运行于 <strong>桌面单机免登录模式</strong>；当在服务器通过 <code>STUDIO_MODE=web</code> 或 <code>STUDIO_MODE=saas</code> 启动时，下方创建的邀请短链与权限配额自动接管访问控制。
@@ -1477,6 +1834,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
           )}
 

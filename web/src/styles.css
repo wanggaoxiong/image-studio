@@ -2890,13 +2890,29 @@ button.asset-role-chip.reference {
 
 @media (max-width: 767px) {
   .project-workspace { min-width: 0; height: auto; min-height: 100dvh; overflow-x: hidden; }
+  .project-workspace:has(.mobile-lite-shell) { height: 100dvh !important; max-height: 100dvh !important; overflow: hidden !important; }
+  .project-content:has(.mobile-lite-shell) { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
   .project-content .shell, .project-content .board { height: auto; }
 }
 
 @media (max-width: 767px) {
-  .studio-appbar { height: auto !important; min-height: 52px; flex-wrap: wrap !important; padding: 8px 12px !important; gap: 8px !important; }
-  .compact-brand { border-right: 0 !important; padding-right: 4px !important; }
-  .appbar-right { width: 100%; justify-content: space-between; margin-left: 0 !important; }
+  .studio-appbar {
+    height: calc(50px + env(safe-area-inset-top, 0px)) !important;
+    min-height: calc(50px + env(safe-area-inset-top, 0px)) !important;
+    flex-wrap: nowrap !important;
+    padding: calc(4px + env(safe-area-inset-top, 0px)) 10px 4px !important;
+    gap: 6px !important;
+  }
+  .compact-brand { border-right: 0 !important; padding: 4px !important; }
+  .compact-brand > span { display: none !important; }
+  .studio-appbar .workspace-switcher-trigger,
+  .studio-appbar .recovery-toast,
+  .studio-appbar .compact-save,
+  .studio-appbar .appbar-icon-btn { display: none !important; }
+  .studio-appbar .project-switcher { min-width: 0 !important; max-width: 148px !important; padding: 4px 6px !important; font-size: 13px !important; }
+  .project-current-name { max-width: 118px !important; }
+  .appbar-right { width: auto !important; justify-content: flex-end; margin-left: auto !important; gap: 6px !important; flex-shrink: 0; }
+  .appbar-right .connection-menu { max-width: 112px !important; padding: 4px 7px !important; font-size: 11.5px !important; }
   .appbar-right:empty { display: none !important; }
   .studio-workbar { flex-wrap: wrap; padding-bottom: 8px; }
   .workbar-actions { flex-wrap: wrap; width: auto; margin-left: auto; justify-content: flex-end; }
@@ -3056,17 +3072,57 @@ button.asset-role-chip.reference {
   border-radius: 9px !important;
 }
 
+.task-config-strip {
+  border: 0 !important;
+  padding: 2px 0 0 !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+
 .output-2x2-grid {
   display: grid !important;
-  grid-template-columns: 1fr 1fr !important;
-  gap: 8px !important;
-}
-.output-2x2-grid > label:first-child {
-  grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px 10px !important;
 }
 .output-settings .control-card {
-  padding: 6px 8px !important;
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
   gap: 4px !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.output-settings .control-card > span {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  padding-left: 2px;
+}
+.output-settings .control-card select {
+  width: 100%;
+  min-height: 34px;
+  border: 1px solid var(--line) !important;
+  background: var(--panel-2) !important;
+  border-radius: 9px !important;
+  padding: 5px 24px 5px 10px !important;
+  font-size: 12.5px;
+}
+.asset-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.single-drop-card {
+  cursor: pointer;
+  padding: 18px 14px !important;
+  border: 1px dashed var(--line-strong) !important;
+  border-radius: 12px !important;
+  background: var(--panel-2) !important;
+  transition: border-color .15s ease, background .15s ease;
+}
+.single-drop-card:hover {
+  border-color: var(--accent) !important;
+  background: var(--accent-soft) !important;
 }
 
 [data-theme="dark"] .panel,

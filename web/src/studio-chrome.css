@@ -1,5 +1,5 @@
 /* Figma UI3 / Tencent CoDesign unified top bar & contextual stage bar */
-.studio-appbar{height:48px;min-height:48px;display:flex;align-items:center;flex-wrap:nowrap;padding:0 14px;gap:10px;background:var(--appbar-bg, var(--panel));border-bottom:1px solid var(--line);position:relative;z-index:20}
+.studio-appbar{height:calc(48px + env(safe-area-inset-top, 0px));min-height:calc(48px + env(safe-area-inset-top, 0px));display:flex;align-items:center;flex-wrap:nowrap;padding:env(safe-area-inset-top, 0px) 14px 0;gap:10px;background:var(--appbar-bg, var(--panel));border-bottom:1px solid var(--line);position:relative;z-index:20}
 .compact-brand{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;padding:4px 10px 4px 4px;border:0;border-right:1px solid var(--line);border-radius:0;background:transparent!important;color:var(--text);cursor:pointer}
 .compact-brand:hover{opacity:.88}
 .compact-brand-img{width:22px;height:22px;border-radius:6px;object-fit:cover;display:block;flex-shrink:0}

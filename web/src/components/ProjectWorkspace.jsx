@@ -108,6 +108,8 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem('image-studio-theme', theme) } catch {}
+    const themeMeta = document.querySelector("meta[name='theme-color']")
+    if (themeMeta) themeMeta.setAttribute('content', theme === 'dark' ? '#141416' : '#F7F7F8')
     const accentVars = deriveBrandAccentCssVars(brandLogo?.accentColor || '#4B7BF5', theme)
     for (const [k, v] of Object.entries(accentVars)) {
       document.documentElement.style.setProperty(k, v)
@@ -274,6 +276,11 @@ export default function ProjectWorkspace() {
       } catch (cause) {
         setError(`上次项目未能恢复：${cause.message} 可从列表打开其他项目；原文件未覆盖。`)
       }
+    } else if (isRemoteAuth) {
+      // SaaS / Web mode: 0-click direct entry into a clean in-memory draft canvas (no intermediate empty box!)
+      const freshDraft = { id: crypto.randomUUID(), name: '未命名项目', revision: 0, workspace: { schemaVersion: 1 } }
+      apply(freshDraft, false)
+      setStatus('就绪')
     } else {
       latest.current = null
       setProject(null)
@@ -648,6 +655,7 @@ export default function ProjectWorkspace() {
         <WebAuthGate
           initialized={authInfo?.initialized !== false}
           studioMode={authInfo?.studioMode || 'web'}
+          otpChannels={authInfo?.otpChannels || null}
           forcePasswordChange={Boolean(!pendingFirstLoginToken && authInfo?.authenticated && authInfo?.requiresPasswordChange)}
           firstLoginToken={pendingFirstLoginToken}
           inviteToken={pendingInviteToken}
@@ -765,6 +773,22 @@ export default function ProjectWorkspace() {
           <div className="popover-divider"/>
           <button disabled={!ready || busy || switching || isViewerOnly} onClick={()=>{close();switchProject('')}}>新建项目</button>
           <button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
+          {isPhoneViewport && isWebTeamMode && activeWs && (authInfo?.workspaces?.length || 0) > 0 && (
+            <>
+              <div className="popover-divider"/>
+              <span className="popover-heading">所属空间（{activeWs.name}）</span>
+              {(authInfo?.workspaces || []).map((ws) => (
+                <button
+                  key={ws.id}
+                  disabled={switching || ws.id === activeWs.id}
+                  onClick={() => { close(); handleSwitchTenantWorkspace(ws.id) }}
+                >
+                  <span>{ws.name}</span>
+                  <kbd>{ws.id === activeWs.id ? '当前' : ws.planTier}</kbd>
+                </button>
+              ))}
+            </>
+          )}
           </>}
         </ToolbarMenu>
 
@@ -808,8 +832,17 @@ export default function ProjectWorkspace() {
                 <span>应用下载与多端安装</span>
                 <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
               </button>
-              {isPhoneViewport && mobileProOverride && (
-                <button onClick={()=>{close();setMobileProOverride(false)}}>切换移动极简模式</button>
+              {isPhoneViewport && (
+                <button onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
+                  <span>{mobileProOverride ? '切换移动极简视图' : '切换完整专业参数'}</span>
+                  <kbd>{mobileProOverride ? '极简' : 'Pro'}</kbd>
+                </button>
+              )}
+              {isPhoneViewport && (
+                <button onClick={()=>{close();setTheme((t)=>(t==='dark'?'light':'dark'))}}>
+                  <span>{theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}</span>
+                  <kbd>{theme === 'dark' ? '浅色' : '深色'}</kbd>
+                </button>
               )}
               {isWebTeamMode && activeWs?.kind === 'personal' && (
                 <button onClick={()=>{close();setPersonalAccountOpen(true)}}>

@@ -4236,10 +4236,34 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
       <div className="board">
         {headerTarget && createPortal(<>
           {(isRunning || hasStatusDetail) && <button aria-label={hasStatusDetail?'查看执行详情':'当前执行状态'} className={`compact-task-status ${isFailureStatus?'failed':''}`} disabled={!hasStatusDetail} onClick={()=>setStatusDetailOpen(true)} title={requestError || globalStatus}><span aria-hidden="true">{isFailureStatus?'!':'●'}</span>{isRunning?'正在处理':globalStatus}</button>}
-          <ToolbarMenu label={`${serviceMeta?.model || '配置连接'} ⌄`} className="connection-menu" disabled={isRunning || configBusy}>
-            {close=><><span className="popover-heading">当前连接</span><strong>{serviceMeta?.activeProfileName || '尚未配置'}</strong><span>{serviceMeta?.model || '请选择模型部署'}</span><small>{serviceMeta?.baseUrl || '配置 Azure Endpoint 和 API Key 后开始'}</small>
-            {connectionChanged && <div className="connection-history-note"><span>项目上次使用</span><strong>{savedConnection.activeProfileName || '原连接'} · {savedConnection.model}</strong><small>{savedConnection.baseUrl}</small><p>本次使用当前连接，历史结果保持不变。</p></div>}
-            <div className="popover-divider"/><button onClick={()=>{close();openSettings()}}>连接设置</button></>}
+          <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" disabled={isRunning || configBusy}>
+            {close => (
+              serviceMeta?.canEdit === false ? (
+                <>
+                  <span className="popover-heading">当前画图模型</span>
+                  <div style={{ padding: '4px 10px 6px' }}>
+                    <strong style={{ display: 'block', fontSize: 13 }}>{serviceMeta?.model || '平台高速模型池'}</strong>
+                    <small>{serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
+                  </div>
+                  {serviceMeta?.allowSessionByok !== false && (
+                    <>
+                      <div className="popover-divider" />
+                      <button onClick={() => { close(); openSettings() }}>切换自备密钥 (BYOK)…</button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="popover-heading">当前连接</span>
+                  <strong>{serviceMeta?.activeProfileName || '尚未配置'}</strong>
+                  <span>{serviceMeta?.model || '请选择模型部署'}</span>
+                  <small>{serviceMeta?.baseUrl || '配置 Endpoint 和 API Key 后开始'}</small>
+                  {connectionChanged && <div className="connection-history-note"><span>项目上次使用</span><strong>{savedConnection.activeProfileName || '原连接'} · {savedConnection.model}</strong><small>{savedConnection.baseUrl}</small><p>本次使用当前连接，历史结果保持不变。</p></div>}
+                  <div className="popover-divider"/>
+                  <button onClick={() => { close(); openSettings() }}>连接设置</button>
+                </>
+              )
+            )}
           </ToolbarMenu>
         </>,headerTarget)}
 
@@ -4269,15 +4293,25 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
 
               <div className="intent-chip-row" aria-label="快捷意图">
                 {mode === 'generate' ? (
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    aria-pressed={layeredPosterMode}
-                    className={layeredPosterMode ? 'intent-chip active' : 'intent-chip'}
-                    onClick={() => setLayeredPosterMode((v) => !v)}
-                  >
-                    ✨ 图文分层排版（留白底图 + 可编辑字）
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      aria-pressed={layeredPosterMode}
+                      className={layeredPosterMode ? 'intent-chip active' : 'intent-chip'}
+                      onClick={() => setLayeredPosterMode((v) => !v)}
+                    >
+                      图文分层海报
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRunning || readOnly}
+                      className="intent-chip"
+                      onClick={() => setWorkflowDialog('arena')}
+                    >
+                      多模型对比
+                    </button>
+                  </>
                 ) : (
                   workflowOptions.filter((item) => item.value !== 'generate').map((item) => (
                     <button
@@ -4398,51 +4432,45 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                     type="file"
                   />
                 </div>
-              ) : (
-              <>
-              <div className="panel-header">
-                <span className="panel-tag">主图与参考图</span>
-                <div className="toolbar-actions">
-                  <button className="toolbar-link" onClick={() => uploaderInputRef.current?.click()} type="button">
-                    + 添加
-                  </button>
-                  <button className="toolbar-link" onClick={() => selectAll(true)} type="button">
-                    全选
-                  </button>
-                  <button className="toolbar-link" onClick={() => selectAll(false)} type="button">
-                    清空
-                  </button>
-                </div>
-              </div>
-
-              <div className="asset-scroll-window">
+              ) : !batchFiles.length ? (
                 <div
-                  className={isDraggingFiles ? 'uploader compact-uploader dragging' : 'uploader compact-uploader'}
-                  onDragEnter={(event) => {
-                    event.preventDefault()
-                    setIsDraggingFiles(true)
-                  }}
-                  onDragLeave={(event) => {
-                    event.preventDefault()
-                    if (event.currentTarget === event.target) {
-                      setIsDraggingFiles(false)
-                    }
-                  }}
+                  role="button"
+                  tabIndex={0}
+                  className={isDraggingFiles ? 'uploader compact-uploader single-drop-card dragging' : 'uploader compact-uploader single-drop-card'}
+                  onClick={() => uploaderInputRef.current?.click()}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); uploaderInputRef.current?.click() } }}
+                  onDragEnter={(event) => { event.preventDefault(); setIsDraggingFiles(true) }}
+                  onDragLeave={(event) => { event.preventDefault(); if (event.currentTarget === event.target) setIsDraggingFiles(false) }}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={handleUploaderDrop}
                 >
                   <div className="uploader-copy">
-                    <strong>拖入主图或 @参考图</strong>
-                    <span>主图作为修改底板；参考图可提供材质、配色或构图参照。</span>
+                    <strong>点击或拖入主图 / 参考图</strong>
+                    <span>自动保留包装文字与结构比例，支持多图上传</span>
                   </div>
-                  <div className="uploader-actions">
-                    <div className="uploader-cta">
-                      <button
-                        className="primary-btn slim-btn uploader-btn"
-                        onClick={() => uploaderInputRef.current?.click()}
-                        type="button"
-                      >
-                        选择图片上传
+                  <input
+                    accept="image/*"
+                    className="uploader-native-input sr-only-input"
+                    id={uploaderInputId}
+                    multiple
+                    onChange={onFileChange}
+                    ref={uploaderInputRef}
+                    type="file"
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="panel-header">
+                    <span className="asset-section-label">素材 ({batchFiles.length})</span>
+                    <div className="toolbar-actions">
+                      <button className="toolbar-link" onClick={() => uploaderInputRef.current?.click()} type="button">
+                        + 添加
+                      </button>
+                      <button className="toolbar-link" onClick={() => selectAll(true)} type="button">
+                        全选
+                      </button>
+                      <button className="toolbar-link" onClick={() => selectAll(false)} type="button">
+                        清空
                       </button>
                     </div>
                     <input
@@ -4455,17 +4483,15 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                       type="file"
                     />
                   </div>
-                </div>
 
-                <div className="asset-list">
-                  {!batchFiles.length ? (
-                    <div className="empty">
-                      <strong>还没有素材</strong>
-                      <span>上传图片后可在这里切换当前处理对象。</span>
-                    </div>
-                  ) : null}
-
-                  {batchFiles.map((item) => (
+                  <div className="asset-scroll-window"
+                    onDragEnter={(event) => { event.preventDefault(); setIsDraggingFiles(true) }}
+                    onDragLeave={(event) => { event.preventDefault(); if (event.currentTarget === event.target) setIsDraggingFiles(false) }}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={handleUploaderDrop}
+                  >
+                    <div className="asset-list">
+                      {batchFiles.map((item) => (
                     <article
                       key={item.id}
                       className={item.id === activeItem?.id ? 'asset-card active' : 'asset-card'}
@@ -4644,6 +4670,9 @@ function App({ headerTarget, brandLogo = null, initialWorkspace = {}, templates 
                       <div className="canvas-actions" aria-label="画布编辑"><button title="撤销本地画布编辑（⌘Z），不撤销已提交的生成请求" aria-label="撤销" disabled={!canvasUndo.canUndo || isRunning} onClick={canvasUndo.undo}>↶</button><button title="重做本地画布编辑（⌘⇧Z）" aria-label="重做" disabled={!canvasUndo.canRedo || isRunning} onClick={canvasUndo.redo}>↷</button></div>
                     )}
                     <button disabled={!activeBatchResult?.afterUrl} onClick={()=>setWorkflowDialog('inspect')}>验收查看</button>
+                    {currentDownloadItem?.afterUrl && (
+                      <button type="button" onClick={() => setWorkflowDialog('share')}>分享审稿</button>
+                    )}
                     <ToolbarMenu label="导出 ⌄" className="export-menu" disabled={!history.length}>
                       {close=><><span className="popover-heading">导出与分享</span><button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected()}}>下载原始结果</button><button disabled={!currentDownloadItem?.afterUrl || zipBusy} onClick={()=>{close();handleZipDownload()}}>打包当前原图+结果</button><button disabled={!currentDownloadItem?.afterUrl} onClick={()=>{close();setWorkflowDialog('share')}}>微信分享 / 对比海报</button><div className="popover-divider"/><button disabled={!history.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>交付导出</button><small>批量选择、统一留白与自定义命名</small></>}
                     </ToolbarMenu>

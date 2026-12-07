@@ -1838,6 +1838,7 @@ async function handleRequest(request, response) {
         allowByok: activeWs ? activeWs.allowPersonalByok : settings.allowByok,
         brandSettings: effectiveBrand,
         otpSelfSignupEnabled: isSaasMode,
+        otpChannels: authRbac.getPublicOtpCapabilities(),
         oauthConfigured: Boolean(process.env.OAUTH_ISSUER_URL),
       })
       return
@@ -3025,6 +3026,31 @@ async function handleRequest(request, response) {
         const body = await parseJsonBody(request)
         const superCtx = webAuth || { user: { id: 'local', role: 'owner', isPlatformSuperadmin: true }, effectiveRole: 'owner' }
         sendJson(response, 200, authRbac.cryptoShredWorkspace(superCtx, body.workspaceId))
+        return
+      }
+
+      if (requestPathname === '/api/admin/otp-settings') {
+        if (request.method === 'GET') {
+          sendJson(response, 200, { ok: true, otpSettings: authRbac.getOtpSettingsSummary() })
+          return
+        }
+        if (request.method === 'POST') {
+          const body = await parseJsonBody(request)
+          const saved = authRbac.saveOtpSettings(body)
+          sendJson(response, 200, { ok: true, otpSettings: saved })
+          return
+        }
+      }
+
+      if (requestPathname === '/api/admin/otp-settings/test' && request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
+        const result = await authRbac.probeOtpChannel({
+          contact: body.contact,
+          brandName,
+          ipHint: clientIpHint,
+        })
+        sendJson(response, 200, { ...result, otpSettings: authRbac.getOtpSettingsSummary() })
         return
       }
 

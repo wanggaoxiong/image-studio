@@ -5,6 +5,7 @@ import { getDefaultBrandLogoUrl } from '../../../shared/brand-logo.mjs'
 export default function WebAuthGate({
   initialized = true,
   studioMode = 'web',
+  otpChannels = null,
   forcePasswordChange = false,
   firstLoginToken = '',
   inviteToken = '',
@@ -13,11 +14,18 @@ export default function WebAuthGate({
   onLogout,
 }) {
   const isSaas = studioMode === 'saas'
+  const emailOtpEnabled = otpChannels?.emailEnabled !== false
+  const smsOtpEnabled = otpChannels?.smsEnabled !== false
+  const otpEnabled = emailOtpEnabled || smsOtpEnabled
+  const otpLabelText = emailOtpEnabled && smsOtpEnabled ? '邮箱或手机号' : (emailOtpEnabled ? '邮箱地址' : '手机号码')
+  const otpPlaceholderText = emailOtpEnabled && smsOtpEnabled
+    ? 'name@example.com 或手机号'
+    : (emailOtpEnabled ? 'name@example.com' : '13800138000')
   const brandTitle = brandLogo?.brandName || 'Image Studio'
   const logoSrc = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor)
 
   // Auth tabs: when uninitialized, default to 'password' so Founder explicitly sets Owner credentials (or switches to OTP in SaaS mode)
-  const [authTab, setAuthTab] = useState(() => (!initialized ? 'password' : (isSaas ? 'otp' : 'password')))
+  const [authTab, setAuthTab] = useState(() => (!initialized ? 'password' : (isSaas && otpEnabled ? 'otp' : 'password')))
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -333,9 +341,11 @@ export default function WebAuthGate({
 
         {initialized ? (
           <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="登录方式">
-            <button type="button" role="tab" aria-selected={authTab === 'otp'} className={`mode-pill ${authTab === 'otp' ? 'active' : ''}`} onClick={() => { setAuthTab('otp'); setError('') }}>
-              验证码
-            </button>
+            {otpEnabled && (
+              <button type="button" role="tab" aria-selected={authTab === 'otp'} className={`mode-pill ${authTab === 'otp' ? 'active' : ''}`} onClick={() => { setAuthTab('otp'); setError('') }}>
+                验证码
+              </button>
+            )}
             <button type="button" role="tab" aria-selected={authTab === 'password'} className={`mode-pill ${authTab === 'password' ? 'active' : ''}`} onClick={() => { setAuthTab('password'); setError('') }}>
               口令
             </button>
@@ -343,7 +353,7 @@ export default function WebAuthGate({
               企业 SSO
             </button>
           </div>
-        ) : isSaas ? (
+        ) : (isSaas && otpEnabled) ? (
           <div className="mode-switch-bar auth-mode-tabs" role="tablist" aria-label="初始化方式">
             <button type="button" role="tab" aria-selected={authTab === 'password'} className={`mode-pill ${authTab === 'password' ? 'active' : ''}`} onClick={() => { setAuthTab('password'); setError('') }}>
               账号口令
@@ -386,17 +396,17 @@ export default function WebAuthGate({
           </form>
         )}
 
-        {(initialized || isSaas) && authTab === 'otp' && (
+        {(initialized || isSaas) && otpEnabled && authTab === 'otp' && (
           <form onSubmit={handleVerifyOtp}>
             <label>
-              邮箱或手机号
+              {otpLabelText}
               <div className="otp-input-row">
                 <input
                   autoFocus
                   autoComplete="off"
                   value={contact}
                   onChange={(e) => setContact(e.target.value)}
-                  placeholder="name@example.com 或手机号"
+                  placeholder={otpPlaceholderText}
                 />
                 <button
                   type="button"

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react'
-import VoiceDraftCapsule, { useVoiceDictation } from './VoiceDraftCapsule.jsx'
+import { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 import ShareDialog from './ShareDialog.jsx'
 import { executeCloudflareSafeImageJob } from '../../api.js'
 import { industrySceneOptions } from '../../../shared/industry-scenes.mjs'
@@ -8,6 +8,13 @@ const MOBILE_ASPECTS = [
   ['1024x1024', '1:1 方图'],
   ['1024x1536', '2:3 竖版'],
   ['1536x1024', '3:2 横版'],
+]
+
+const MOBILE_SHORT_STARTERS = [
+  { label: '纯净白底', prompt: '极简纯净商业柔光白底棚拍，保留自然柔和地面接触阴影，商品边缘干净锐利' },
+  { label: '洞石晨光', prompt: '温润天然洞石展台与午后柔和侧逆窗光，高级美妆专柜静物摄影质感' },
+  { label: '木桌静物', prompt: '清晨原木桌面搭配亚麻织物与绿植散景光斑，自然生活美学商业摄影' },
+  { label: '暗调展台', prompt: '极简哑光黑曜石展台配精准轮廓追光与微弱倒影，轻奢旗舰广告大片质感' },
 ]
 
 function readFileAsDataUrl(file) {
@@ -20,11 +27,9 @@ function readFileAsDataUrl(file) {
 }
 
 /**
- * Dedicated Thumb-First Mobile Lite Shell (`<=767px`, `prod-council` Phase 4C):
- * Replaces heavy desktop dropdown grids with a native iOS/WeChat camera-grade flow:
- * 1) Full-screen clean stage (hold-to-compare original, quick finger-touch mask erase/retouch)
- * 2) Single preset pill (`场景 · 比例 ▾`) opening a lightweight bottom sheet
- * 3) One-hand bottom dock (`📷 选图` + `16px 输入` + `语音` + `⚡ 生成`)
+ * Dedicated Thumb-First Mobile Lite Shell (`<=767px`):
+ * 1) Full-screen clean stage (hold-to-compare original, finger-touch mask retouch, 1-tap share)
+ * 2) Unified rounded bottom composer (`16px` multiline input + linear SVG tools + sole primary CTA)
  */
 export default function MobileLiteStudio({
   projectId = '',
@@ -206,27 +211,10 @@ export default function MobileLiteStudio({
 
   return (
     <div className="mobile-lite-shell" aria-label={`${brandName} 移动极简创作台`}>
-      <header className="mobile-lite-topbar">
-        <strong className="mobile-lite-title">{projectName || brandName}</strong>
-        <div className="mobile-lite-top-actions">
-          {onOpenAccount && (
-            <button type="button" className="mobile-pill-btn" onClick={onOpenAccount}>账户</button>
-          )}
-          <button type="button" className="mobile-pill-btn" onClick={onSwitchToProDesktop}>
-            专业版
-          </button>
-          {displayUrl && (
-            <button type="button" className="mobile-pill-btn accent" onClick={() => setShareOpen(true)}>
-              分享审稿
-            </button>
-          )}
-        </div>
-      </header>
-
       {notice?.text && (
-        <div className={`completion-notice tone-${notice.tone || 'ok'}`} style={{ margin: '6px 12px 0' }} role={notice.tone === 'error' ? 'alert' : 'status'}>
+        <div className={`completion-notice tone-${notice.tone || 'ok'}`} style={{ margin: '8px 12px 0' }} role={notice.tone === 'error' ? 'alert' : 'status'}>
           <span>{notice.text}</span>
-          <button type="button" onClick={() => setNotice(null)}>关闭</button>
+          <button type="button" onClick={() => setNotice(null)}>知道了</button>
         </div>
       )}
 
@@ -234,18 +222,19 @@ export default function MobileLiteStudio({
         {!displayUrl ? (
           <div className="mobile-empty-card">
             <button type="button" className="mobile-shoot-card" onClick={() => fileInputRef.current?.click()} disabled={readOnly}>
-              <span className="mobile-cam-icon" aria-hidden="true">📷</span>
-              <strong>拍商品实拍图 / 从相册选图</strong>
-              <small>自动锁定包装文字不变形，或直接在下方输入文字生图</small>
+              <span className="mobile-cam-svg" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                  <circle cx="12" cy="13" r="3.5" />
+                </svg>
+              </span>
+              <strong>拍摄或选择商品图</strong>
+              <small>自动锁定包装文字，也可直接输入描述生图</small>
             </button>
             <div className="mobile-starter-chips">
-              {[
-                '温润洞石台面与午后柔光，高级美妆专柜感',
-                '极简纯净商业柔光白底，保留自然接触阴影',
-                '清晨亚麻桌布与绿植光影，生活美学静物',
-              ].map((sample) => (
-                <button key={sample} type="button" onClick={() => setPrompt(sample)}>
-                  {sample.slice(0, 14)}…
+              {MOBILE_SHORT_STARTERS.map((item) => (
+                <button key={item.label} type="button" onClick={() => setPrompt(item.prompt)}>
+                  {item.label}
                 </button>
               ))}
             </div>
@@ -289,8 +278,11 @@ export default function MobileLiteStudio({
                 </button>
               )}
               {touchMaskMode && hasTouchStrokes && (
-                <button type="button" onClick={clearMaskCanvas}>清空涂抹</button>
+                <button type="button" onClick={clearMaskCanvas}>清空</button>
               )}
+              <button type="button" className="mobile-share-chip" onClick={() => setShareOpen(true)}>
+                分享审稿
+              </button>
               {history.length > 1 && !touchMaskMode && (
                 <div className="mobile-ver-stepper">
                   <button type="button" aria-label="上一张结果" onClick={() => setActiveIdx((i) => (i - 1 + history.length) % history.length)}>◀</button>
@@ -306,7 +298,7 @@ export default function MobileLiteStudio({
       {presetSheetOpen && (
         <section className="mobile-preset-sheet" aria-label="快捷光影与比例">
           <div className="mobile-sheet-row">
-            <span>画面比例</span>
+            <span>比例</span>
             <div className="mobile-aspect-pills">
               {MOBILE_ASPECTS.map(([val, label]) => (
                 <button key={val} type="button" className={size === val ? 'active' : ''} onClick={() => setSize(val)}>
@@ -316,7 +308,7 @@ export default function MobileLiteStudio({
             </div>
           </div>
           <div className="mobile-sheet-row">
-            <span>商业摄影布光配方</span>
+            <span>场景光影</span>
             <div className="mobile-scene-pills">
               {industrySceneOptions.slice(0, 6).map((sc) => (
                 <button
@@ -335,42 +327,75 @@ export default function MobileLiteStudio({
 
       {!readOnly && (
         <form className="mobile-thumb-dock" onSubmit={handleSubmit}>
-          <div className="mobile-dock-meta">
-            <button type="button" className="mobile-preset-chip" onClick={() => setPresetSheetOpen((v) => !v)}>
-              ✨ {activeScene?.label || '商业布光'} · {activeAspectLabel} ▾
-            </button>
-            {sourcePhoto && (
-              <button type="button" className="mobile-photo-tag" onClick={() => { setSourcePhoto(null); setTouchMaskMode(false) }}>
-                垫图已锁 ×
-              </button>
-            )}
-            {stageHint && <span className="mobile-stage-hint">{stageHint}</span>}
-          </div>
-
-          <div className="mobile-dock-input-row">
-            <button
-              type="button"
-              className="mobile-dock-cam-btn"
-              aria-label="选择或拍摄商品图"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={busy}
-            >
-              📷
-            </button>
-            <input
-              type="text"
+          <div className="mobile-unified-composer">
+            <textarea
+              rows={2}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder={touchMaskMode ? '涂抹要改的位置，输入修改要求…' : (sourcePhoto ? '输入想换的场景光影…' : '输入画面描述或选商品图…')}
+              placeholder={touchMaskMode ? '描述涂抹区域的修改要求…' : (sourcePhoto ? '输入想替换的场景与光影…' : '描述画面构想，或点左下添加实拍图…')}
               disabled={busy}
             />
-            <VoiceDraftCapsule
-              voice={voice}
-              disabled={busy}
-            />
-            <button type="submit" className="primary-btn mobile-go-btn" disabled={busy}>
-              {busy ? '生成中' : '生成'}
-            </button>
+            {voice.recording && (
+              <div className="mobile-voice-live">
+                <span>{voice.liveText || '正在聆听…'}</span>
+                <button type="button" onClick={() => voice.finishAndCommit('append')}>完成</button>
+              </div>
+            )}
+            <div className="mobile-composer-bar">
+              <div className="mobile-composer-left">
+                <button
+                  type="button"
+                  className="mobile-ghost-tool"
+                  aria-label="选择或拍摄商品图"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={busy}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="3" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <path d="m21 15-5-5L5 21" />
+                  </svg>
+                  <span>{sourcePhoto ? '换图' : '加图'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="mobile-ghost-tool"
+                  onClick={() => setPresetSheetOpen((v) => !v)}
+                >
+                  <span>{activeScene?.label?.replace('场景', '') || '商业'} · {activeAspectLabel}</span>
+                  <span aria-hidden="true">▾</span>
+                </button>
+                {sourcePhoto && (
+                  <button
+                    type="button"
+                    className="mobile-ghost-tool active-tag"
+                    onClick={() => { setSourcePhoto(null); setTouchMaskMode(false) }}
+                  >
+                    垫图 ×
+                  </button>
+                )}
+              </div>
+
+              <div className="mobile-composer-right">
+                {stageHint && <span className="mobile-stage-hint">{stageHint}</span>}
+                <button
+                  type="button"
+                  className={`mobile-mic-btn ${voice.recording ? 'recording' : ''}`}
+                  aria-label={voice.recording ? '结束语音' : '语音输入'}
+                  disabled={busy}
+                  onClick={() => (voice.recording ? voice.finishAndCommit('append') : voice.startDictation())}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" x2="12" y1="19" y2="22" />
+                  </svg>
+                </button>
+                <button type="submit" className="primary-btn mobile-go-btn" disabled={busy}>
+                  {busy ? '生成中' : '生成'}
+                </button>
+              </div>
+            </div>
           </div>
 
           <input
