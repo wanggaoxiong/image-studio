@@ -8,7 +8,7 @@ import { URL, fileURLToPath } from 'node:url'
 import { assertSafeEndpointUrl, safeUpstreamFetch } from './lib/ssrf-guard.mjs'
 import { maskSecret, openSecret, sealSecret } from './lib/secret-vault.mjs'
 import { scanOrphanAssets, sweepOrphanAssets } from './lib/asset-gc.mjs'
-import { createStudioDatabases, describeDeploymentTopology, generateSortableId } from './lib/db-core.mjs'
+import { createStudioDatabases, describeDeploymentTopology, generateSortableId, normalizeStudioMode } from './lib/db-core.mjs'
 import { createAuthRbacController, formatSessionCookie, parseCookies, SESSION_COOKIE_NAME } from './lib/auth-rbac.mjs'
 import { renderReadOnlyShareHtml, renderShareNotFoundHtml } from './lib/share-page.mjs'
 import { signGuardianRequest, verifyGuardianSignature } from './lib/guardian-hmac.mjs'
@@ -32,7 +32,9 @@ const { renderDefaultStudioMarkSvg } = await import(new URL('brand-logo.mjs', sh
 
 const port = Number(process.env.PORT || 8798)
 const host = process.env.HOST || '127.0.0.1'
-const studioMode = process.env.STUDIO_MODE === 'web' ? 'web' : 'desktop'
+const studioMode = normalizeStudioMode(process.env.STUDIO_MODE)
+const isAuthMode = studioMode === 'web' || studioMode === 'saas'
+const isSaasMode = studioMode === 'saas'
 const staticDir = process.env.STATIC_DIR || path.resolve(__dirname, '..', 'web', 'dist')
 const configPath = process.env.CONFIG_PATH || path.resolve(__dirname, '..', '.local', 'image-studio.config.json')
 const dataDir = process.env.DATA_DIR || process.env.USER_DATA_DIR || path.dirname(configPath)
@@ -730,25 +732,36 @@ function hasPublicProxyHeaders(headers) {
   )
 }
 
-function formatConfigPayload(runtimeConfig, extra = {}, webUser = null) {
-  const isPlatformKeyManager = studioMode !== 'web' || webUser?.role === 'owner'
-  const userByok = studioMode === 'web' && webUser ? authRbac.getUserByokSummary(webUser.id) : null
+function formatConfigPayload(runtimeConfig, extra = {}, webAuth = null) {
+  const webUser = webAuth?.user || null
+  const activeWs = webAuth?.activeWorkspace || null
+  const isPlatformKeyManager = !isAuthMode || Boolean(webUser?.isPlatformSuperadmin)
+  const isWsAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole)
+  const userByok = isAuthMode && webUser ? authRbac.getUserByokSummary(webUser.id) : null
+  const tenantByok = isAuthMode && activeWs ? authRbac.getTenantByokSummary(activeWs.id, isWsAdmin) : null
+  const allowPersonalByok = activeWs ? activeWs.allowPersonalByok : runtimeConfig.allowSessionByok
 
   return {
     ...extra,
     studioMode,
-    provider: runtimeConfig.provider,
-    model: runtimeConfig.model,
-    capabilityModel: runtimeConfig.capabilityModel,
+    provider: tenantByok?.configured && !isPlatformKeyManager ? tenantByok.provider : runtimeConfig.provider,
+    model: tenantByok?.configured && !isPlatformKeyManager ? tenantByok.model : runtimeConfig.model,
+    capabilityModel: tenantByok?.configured && !isPlatformKeyManager
+      ? (tenantByok.capabilityModel || canonicalModel(tenantByok.model, runtimeConfig.customModels))
+      : runtimeConfig.capabilityModel,
     baseUrl: isPlatformKeyManager ? runtimeConfig.baseUrl : '',
     apiVersion: runtimeConfig.apiVersion || 'v1',
     authHeader: isPlatformKeyManager ? runtimeConfig.authHeader || '' : '',
     extraParams: isPlatformKeyManager ? runtimeConfig.extraParams || {} : {},
-    hasApiKey: runtimeConfig.hasApiKey || Boolean(userByok?.configured),
-    maskedApiKey: isPlatformKeyManager ? runtimeConfig.maskedApiKey : (userByok?.maskedApiKey || ''),
-    source: userByok?.configured && !isPlatformKeyManager ? 'user-byok-vault' : runtimeConfig.source,
+    hasApiKey: runtimeConfig.hasApiKey || Boolean(tenantByok?.configured) || Boolean(userByok?.configured),
+    maskedApiKey: isPlatformKeyManager
+      ? runtimeConfig.maskedApiKey
+      : (userByok?.maskedApiKey || tenantByok?.maskedApiKey || ''),
+    source: userByok?.configured && !isPlatformKeyManager
+      ? 'user-byok-vault'
+      : (tenantByok?.configured && !isPlatformKeyManager ? 'tenant-byok-vault' : runtimeConfig.source),
     canEdit: isPlatformKeyManager ? runtimeConfig.canEdit : false,
-    allowSessionByok: runtimeConfig.allowSessionByok,
+    allowSessionByok: allowPersonalByok,
     activeProfileId: runtimeConfig.activeProfileId,
     activeProfileName: runtimeConfig.activeProfileName,
     profiles: isPlatformKeyManager
@@ -768,13 +781,15 @@ function formatConfigPayload(runtimeConfig, extra = {}, webUser = null) {
         })),
     customModels: runtimeConfig.customModels || [],
     userByok,
-    requiresSetup: !runtimeConfig.hasApiKey && !userByok?.configured,
+    tenantByok,
+    activeWorkspace: activeWs,
+    requiresSetup: !runtimeConfig.hasApiKey && !tenantByok?.configured && !userByok?.configured,
   }
 }
 
 function assertServerConfigEditable(webAuth) {
-  if (studioMode === 'web') {
-    authRbac.assertPermission(webAuth, 'keys:manage')
+  if (isAuthMode) {
+    authRbac.assertPermission(webAuth, 'keys:manage', { requirePlatformSuperadmin: isSaasMode })
   }
   if (lockServerConfig) {
     throw Object.assign(
@@ -785,21 +800,36 @@ function assertServerConfigEditable(webAuth) {
 }
 
 function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
+  const activeWs = webAuth?.activeWorkspace || null
+  const workspaceId = isSaasMode ? (activeWs?.id || '') : ''
+  const sysSettings = studioDb.getSystemSettings()
+  const allowPersonalByok = activeWs ? activeWs.allowPersonalByok : (sysSettings.allowByok && runtimeConfig.allowSessionByok)
+  const memberCap = Number(activeWs?.memberMonthlyLimitMicros || webAuth?.user?.monthlyQuotaMicros || 0)
+
   // Priority 1: Ephemeral per-request Session BYOK
-  const sessionOverride = resolveSessionRuntimeOverride(runtimeConfig, body.sessionConnection)
-  if (sessionOverride) {
-    return {
-      effectiveConfig: sessionOverride,
-      billingSource: 'byok',
-      userId: webAuth?.user?.id || 'local',
-      userQuotaMicros: 0,
+  if (body.sessionConnection && typeof body.sessionConnection === 'object' && body.sessionConnection.apiKey) {
+    if (isAuthMode && !allowPersonalByok) {
+      throw Object.assign(new Error('当前空间套餐尚未解锁个人自定义密钥（BYOK），请升级套餐或使用空间模型池。'), { status: 403 })
+    }
+    const sessionOverride = resolveSessionRuntimeOverride({ ...runtimeConfig, allowSessionByok: true }, body.sessionConnection)
+    if (sessionOverride) {
+      return {
+        effectiveConfig: sessionOverride,
+        billingSource: 'byok',
+        keyTrack: 'session_byok',
+        retailMultiplier: 1.0,
+        deductWorkspaceWallet: false,
+        workspaceId,
+        userId: webAuth?.user?.id || 'local',
+        userQuotaMicros: 0,
+      }
     }
   }
 
-  // Priority 2: Encrypted personal BYOK vault in Web mode (when user opted into useUserByok !== false)
-  if (studioMode === 'web' && webAuth?.user && body.useUserByok !== false) {
+  // Priority 2: Encrypted personal BYOK vault (when user opted into useUserByok !== false)
+  if (isAuthMode && webAuth?.user && body.useUserByok !== false && allowPersonalByok) {
     const personalByok = authRbac.resolveUserByokRuntime(webAuth.user.id)
-    if (personalByok && runtimeConfig.allowSessionByok) {
+    if (personalByok) {
       return {
         effectiveConfig: {
           ...runtimeConfig,
@@ -807,18 +837,47 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth) {
           capabilityModel: personalByok.capabilityModel || canonicalModel(personalByok.model, runtimeConfig.customModels),
         },
         billingSource: 'byok',
+        keyTrack: 'personal_byok',
+        retailMultiplier: 1.0,
+        deductWorkspaceWallet: false,
+        workspaceId,
         userId: webAuth.user.id,
         userQuotaMicros: 0,
       }
     }
   }
 
-  // Priority 3: Platform managed pool / Desktop local profile
+  // Priority 3: Two-Layer Envelope Encrypted Corporate Tenant BYOK Vault (0 plaintext exposure to Creators!)
+  if (isAuthMode && activeWs?.allowTenantByok && body.useTenantByok !== false) {
+    const tenantByok = authRbac.resolveTenantByokRuntime(activeWs.id)
+    if (tenantByok) {
+      return {
+        effectiveConfig: {
+          ...runtimeConfig,
+          ...tenantByok,
+          capabilityModel: tenantByok.capabilityModel || canonicalModel(tenantByok.model, runtimeConfig.customModels),
+        },
+        billingSource: 'byok',
+        keyTrack: 'tenant_byok',
+        retailMultiplier: 1.0,
+        deductWorkspaceWallet: false,
+        workspaceId,
+        userId: webAuth?.user?.id || 'local',
+        userQuotaMicros: memberCap,
+      }
+    }
+  }
+
+  // Priority 4: Platform managed pool / Desktop local profile
   return {
     effectiveConfig: runtimeConfig,
-    billingSource: studioMode === 'web' ? 'platform' : 'local',
+    billingSource: isAuthMode ? 'platform' : 'local',
+    keyTrack: isAuthMode ? 'platform_pool' : 'local',
+    retailMultiplier: isSaasMode ? (sysSettings.platformRetailMultiplier || 1.25) : 1.0,
+    deductWorkspaceWallet: isSaasMode,
+    workspaceId,
     userId: webAuth?.user?.id || 'local',
-    userQuotaMicros: studioMode === 'web' ? (webAuth?.user?.monthlyQuotaMicros || 0) : 0,
+    userQuotaMicros: isAuthMode ? memberCap : 0,
   }
 }
 
@@ -835,9 +894,21 @@ function rememberIdempotentResult(cacheKey, outcome) {
   idempotencyCompleted.set(cacheKey, { at: Date.now(), outcome })
 }
 
-async function executeTrackedGeneration({ mode, effectiveConfig, payload, billingSource, userId, userQuotaMicros, traceId }) {
+async function executeTrackedGeneration({
+  mode,
+  effectiveConfig,
+  payload,
+  billingSource,
+  keyTrack = 'default',
+  retailMultiplier = 1.0,
+  deductWorkspaceWallet = false,
+  workspaceId = '',
+  userId,
+  userQuotaMicros,
+  traceId,
+}) {
   const explicitIdem = typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
-    ? `${userId}::${payload.idempotencyKey.trim()}`
+    ? `${workspaceId || userId}::${payload.idempotencyKey.trim()}`
     : ''
 
   if (explicitIdem) {
@@ -859,8 +930,9 @@ async function executeTrackedGeneration({ mode, effectiveConfig, payload, billin
     const resolvedSize = payload.size || '1024x1024'
     const resolvedQuality = payload.quality || getModelCapabilities(effectiveConfig.capabilityModel, effectiveConfig.customModels).defaultQuality
     const resolvedBg = resolveRequestedBackground(effectiveConfig, payload.background)
+    const safeMult = billingSource === 'platform' ? Math.max(1.0, Number(retailMultiplier) || 1.0) : 1.0
 
-    const reservedMicros = singleImageEstimateMicros({
+    const baseReservedMicros = singleImageEstimateMicros({
       model: effectiveConfig.model,
       capabilityModel: effectiveConfig.capabilityModel,
       size: resolvedSize,
@@ -868,12 +940,17 @@ async function executeTrackedGeneration({ mode, effectiveConfig, payload, billin
       customPricingMicros,
       rateOverrides,
     }) * imageCount
+    const reservedMicros = Math.round(baseReservedMicros * safeMult)
 
     const ledger = studioDb.reserveLedger({
       idempotencyKey: payload.idempotencyKey || generateSortableId('idem'),
       traceId,
       userId,
+      workspaceId,
       billingSource,
+      keyTrack,
+      retailMultiplier: safeMult,
+      deductWorkspaceWallet,
       provider: effectiveConfig.provider,
       model: effectiveConfig.model,
       workflow: payload.workflow || mode,
@@ -908,28 +985,30 @@ async function executeTrackedGeneration({ mode, effectiveConfig, payload, billin
         customPricingMicros,
         rateOverrides,
       })
+      const finalSettledMicros = Math.round(reconciled.settledMicros * safeMult)
 
       studioDb.settleLedger(ledger.id, {
-        settledMicros: reconciled.settledMicros,
+        settledMicros: finalSettledMicros,
         costSource: reconciled.costSource,
-        usageSummary: reconciled.usageSummary,
+        usageSummary: { ...reconciled.usageSummary, retailMultiplier: safeMult },
       })
 
       studioDb.recordBusinessEvent({
         traceId,
         actorId: userId,
         eventName: mode === 'edit' ? 'image_edited' : 'image_generated',
-        meta: { model: effectiveConfig.model, count: result.images?.length || 0, costSource: reconciled.costSource },
+        meta: { model: effectiveConfig.model, count: result.images?.length || 0, costSource: reconciled.costSource, keyTrack },
       })
 
       const outcome = {
         images: result.images,
         usage: result.usage || null,
         cost: {
-          micros: reconciled.settledMicros,
-          formatted: reconciled.formatted,
+          micros: finalSettledMicros,
+          formatted: `$${(finalSettledMicros / 1_000_000).toFixed(4)}`,
           costSource: reconciled.costSource,
           billingSource,
+          keyTrack,
         },
       }
       rememberIdempotentResult(explicitIdem, outcome)
@@ -1022,17 +1101,42 @@ async function handleRequest(request, response) {
         response.end(decoded.buffer)
         return
       }
-      studioDb.recordOpsReach({ channel: 'wechat_share', actionName: 'view_share', savedSecondsEst: 30 })
+      studioDb.recordOpsReach({ channel: 'wechat_share', actionName: record.share_mode === 'live_copy' ? 'view_live_copy' : 'view_share', savedSecondsEst: 45 })
       const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
       const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
-      const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`, brandName)
+      const cspNonce = randomBytes(16).toString('base64')
+      const html = renderReadOnlyShareHtml(record, `${proto}://${requestHost}`, brandName, { cspNonce })
+      const scriptPolicy = record.share_mode === 'live_copy' ? ` script-src 'nonce-${cspNonce}';` : ''
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'private, no-store, max-age=0',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        'Content-Security-Policy': `default-src 'none';${scriptPolicy} style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       })
       response.end(html)
+      return
+    }
+
+    // 3.2 Enterprise OIDC / SSO Redirect Callback (`/api/auth/sso/:slug/callback`)
+    if (request.method === 'GET' && requestPathname.startsWith('/api/auth/sso/') && requestPathname.endsWith('/callback')) {
+      if (!isAuthMode) {
+        response.writeHead(302, { Location: '/' }); response.end(); return
+      }
+      const slug = decodeURIComponent(requestPathname.slice('/api/auth/sso/'.length, -'/callback'.length))
+      const code = parsedUrl.searchParams.get('code') || ''
+      const state = parsedUrl.searchParams.get('state') || ''
+      const isSecureReq = request.headers['x-forwarded-proto'] === 'https'
+      const session = await authRbac.completeOidcCallback(slug, { code, state }, {
+        ipHint: request.socket.remoteAddress || '',
+        userAgent: request.headers['user-agent'] || '',
+      })
+      studioDb.recordBusinessEvent({ traceId, actorId: session.user.id, actorRole: session.user.role, eventName: 'sso_login' })
+      response.writeHead(302, {
+        Location: '/',
+        'Set-Cookie': formatSessionCookie(session.rawSessionToken, { secure: isSecureReq }),
+        'Cache-Control': 'no-store',
+      })
+      response.end()
       return
     }
 
@@ -1162,14 +1266,15 @@ async function handleRequest(request, response) {
         })
         return
       }
-      const webAuth = studioMode === 'web' ? authRbac.authenticateRequest(request) : null
+      const webAuth = isAuthMode ? authRbac.authenticateRequest(request) : null
       sendJson(response, 200, {
         token: sessionToken,
         studioMode,
         accessProtected: Boolean(studioAccessToken),
-        ownerInitialized: studioMode === 'web' ? authRbac.hasOwnerInitialized() : true,
-        authenticated: studioMode === 'web' ? Boolean(webAuth) : true,
+        ownerInitialized: isAuthMode ? (isSaasMode ? true : authRbac.hasOwnerInitialized()) : true,
+        authenticated: isAuthMode ? Boolean(webAuth) : true,
         user: webAuth?.user || null,
+        activeWorkspace: webAuth?.activeWorkspace || null,
       })
       return
     }
@@ -1182,49 +1287,137 @@ async function handleRequest(request, response) {
       sendJson(response, 401, { error: '本地会话无效，请重新打开应用' }); return
     }
 
-    // 6. Web Mode Authentication Endpoints (`/api/auth/*`)
-    const webAuth = studioMode === 'web' ? authRbac.authenticateRequest(request) : null
+    // 6. Web & Multi-Tenant SaaS Authentication Endpoints (`/api/auth/*`)
+    const webAuth = isAuthMode ? authRbac.authenticateRequest(request) : null
     const isSecureReq = request.headers['x-forwarded-proto'] === 'https'
+    const clientIpHint = String(request.headers['x-real-ip'] || request.socket.remoteAddress || '').slice(0, 64)
 
     if (requestPathname === '/api/auth/status' && request.method === 'GET') {
       const settings = studioDb.getSystemSettings()
+      const activeWs = webAuth?.activeWorkspace || null
+      const effectiveBrand = (activeWs?.whiteLabelEnabled && activeWs?.brandSettings) ? activeWs.brandSettings : settings.brandSettings
       sendJson(response, 200, {
         studioMode,
-        initialized: studioMode === 'web' ? authRbac.hasOwnerInitialized() : true,
-        authenticated: studioMode === 'web' ? Boolean(webAuth) : true,
-        user: webAuth?.user || { id: 'local', username: 'local', displayName: '本机工作台', role: 'owner', status: 'active', monthlyQuotaMicros: 0 },
-        allowByok: settings.allowByok,
-        brandSettings: settings.brandSettings,
+        isSaasMode,
+        initialized: isAuthMode ? (isSaasMode ? true : authRbac.hasOwnerInitialized()) : true,
+        hasPlatformOwner: isAuthMode ? authRbac.hasOwnerInitialized() : true,
+        authenticated: isAuthMode ? Boolean(webAuth) : true,
+        requiresPasswordChange: Boolean(webAuth?.user?.mustChangePassword),
+        user: webAuth?.user || (isAuthMode ? null : { id: 'local', username: 'local', displayName: '本机工作台', role: 'owner', isPlatformSuperadmin: true, status: 'active', monthlyQuotaMicros: 0 }),
+        activeWorkspace: activeWs,
+        workspaces: webAuth?.user ? authRbac.listUserWorkspaces(webAuth.user.id) : [],
+        allowByok: activeWs ? activeWs.allowPersonalByok : settings.allowByok,
+        brandSettings: effectiveBrand,
+        otpSelfSignupEnabled: isSaasMode,
         oauthConfigured: Boolean(process.env.OAUTH_ISSUER_URL),
       })
       return
     }
 
+    if (requestPathname.startsWith('/api/auth/invite/') && request.method === 'GET') {
+      const invToken = decodeURIComponent(requestPathname.slice('/api/auth/invite/'.length))
+      const invite = authRbac.inspectWorkspaceInvite(invToken)
+      if (!invite) throw Object.assign(new Error('邀请链接已失效、已撤回或已达使用上限。'), { status: 404 })
+      sendJson(response, 200, { ok: true, invite })
+      return
+    }
+
     if (requestPathname === '/api/auth/bootstrap-owner' && request.method === 'POST') {
-      if (studioMode !== 'web') throw Object.assign(new Error('仅 Web 团队模式需要初始化 Owner 账号。'), { status: 400 })
+      if (!isAuthMode) throw Object.assign(new Error('仅 Web 团队或 SaaS 模式需要初始化超级管理员账号。'), { status: 400 })
       const body = await parseJsonBody(request)
       const session = authRbac.bootstrapOwner(body, {
-        ipHint: request.socket.remoteAddress || '',
+        ipHint: clientIpHint,
         userAgent: request.headers['user-agent'] || '',
       })
       studioDb.recordBusinessEvent({ traceId, actorId: session.user.id, actorRole: 'owner', eventName: 'owner_bootstrapped' })
-      sendJson(response, 200, { ok: true, user: session.user }, {
+      sendJson(response, 200, { ok: true, user: session.user, activeWorkspace: session.activeWorkspace, workspaces: session.workspaces }, {
         'Set-Cookie': formatSessionCookie(session.rawSessionToken, { secure: isSecureReq }),
       })
       return
     }
 
     if (requestPathname === '/api/auth/login' && request.method === 'POST') {
-      if (studioMode !== 'web') throw Object.assign(new Error('当前为桌面单机免登模式。'), { status: 400 })
+      if (!isAuthMode) throw Object.assign(new Error('当前为桌面单机免登模式。'), { status: 400 })
       const body = await parseJsonBody(request)
       const session = authRbac.login(body, {
-        ipHint: request.socket.remoteAddress || '',
+        ipHint: clientIpHint,
         userAgent: request.headers['user-agent'] || '',
       })
       studioDb.recordBusinessEvent({ traceId, actorId: session.user.id, actorRole: session.user.role, eventName: 'user_login' })
-      sendJson(response, 200, { ok: true, user: session.user }, {
+      sendJson(response, 200, {
+        ok: true,
+        user: session.user,
+        requiresPasswordChange: Boolean(session.user.mustChangePassword),
+        activeWorkspace: session.activeWorkspace,
+        workspaces: session.workspaces,
+      }, {
         'Set-Cookie': formatSessionCookie(session.rawSessionToken, { secure: isSecureReq }),
       })
+      return
+    }
+
+    if (requestPathname === '/api/auth/change-password' && request.method === 'POST') {
+      if (!isAuthMode || !webAuth?.user) throw Object.assign(new Error('请先登录后再修改口令。'), { status: 401 })
+      const body = await parseJsonBody(request)
+      const session = authRbac.changeOwnPassword(webAuth.user.id, body, {
+        ipHint: clientIpHint,
+        userAgent: request.headers['user-agent'] || '',
+        activeWorkspaceId: webAuth.activeWorkspace?.id || '',
+      })
+      studioDb.recordBusinessEvent({ traceId, actorId: session.user.id, actorRole: session.user.role, eventName: 'password_changed' })
+      sendJson(response, 200, { ok: true, user: session.user, activeWorkspace: session.activeWorkspace }, {
+        'Set-Cookie': formatSessionCookie(session.rawSessionToken, { secure: isSecureReq }),
+      })
+      return
+    }
+
+    if (requestPathname === '/api/auth/otp/request' && request.method === 'POST') {
+      if (!isAuthMode) throw Object.assign(new Error('桌面单机模式无需验证码登录。'), { status: 400 })
+      const body = await parseJsonBody(request)
+      const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
+      const challenge = await authRbac.requestOtpChallenge({
+        contact: body.contact,
+        purpose: body.purpose || 'login',
+        ipHint: clientIpHint,
+        brandName,
+      })
+      sendJson(response, 200, challenge)
+      return
+    }
+
+    if (requestPathname === '/api/auth/otp/verify' && request.method === 'POST') {
+      if (!isAuthMode) throw Object.assign(new Error('桌面单机模式无需验证码登录。'), { status: 400 })
+      const body = await parseJsonBody(request)
+      const session = authRbac.verifyOtpAndAuthenticate({
+        contact: body.contact,
+        code: body.code,
+        displayName: body.displayName || '',
+        inviteToken: body.inviteToken || '',
+        allowSelfSignup: isSaasMode,
+      }, {
+        ipHint: clientIpHint,
+        userAgent: request.headers['user-agent'] || '',
+      })
+      studioDb.recordBusinessEvent({ traceId, actorId: session.user.id, actorRole: session.user.role, eventName: 'otp_authenticated' })
+      sendJson(response, 200, {
+        ok: true,
+        user: session.user,
+        activeWorkspace: session.activeWorkspace,
+        workspaces: session.workspaces,
+      }, {
+        'Set-Cookie': formatSessionCookie(session.rawSessionToken, { secure: isSecureReq }),
+      })
+      return
+    }
+
+    if (requestPathname === '/api/auth/sso/discover' && request.method === 'POST') {
+      if (!isAuthMode) throw Object.assign(new Error('桌面单机模式无需 SSO。'), { status: 400 })
+      const body = await parseJsonBody(request)
+      const discovered = authRbac.discoverSsoConnection(body.identifier)
+      const proto = isSecureReq ? 'https' : 'http'
+      const callbackUri = `${proto}://${requestHost}/api/auth/sso/${encodeURIComponent(discovered.slug)}/callback`
+      const authStart = authRbac.beginOidcAuthorization(discovered.slug, callbackUri)
+      sendJson(response, 200, { ok: true, ...discovered, authorizationUrl: authStart.authorizationUrl })
       return
     }
 
@@ -1237,13 +1430,127 @@ async function handleRequest(request, response) {
       return
     }
 
-    // 7. Central Default-Deny RBAC Gate for Web Mode
-    if (studioMode === 'web' && isApiRequest) {
+    // 7. Central Default-Deny RBAC & Forced-Password-Rotation Gate for Web / SaaS Mode
+    if (isAuthMode && isApiRequest) {
       if (!webAuth?.user) {
         sendJson(response, 401, { error: '登录已过期或账号已冻结，请重新登录。', requiresLogin: true })
         return
       }
       authRbac.assertPermission(webAuth, 'read')
+    }
+
+    // 7.5 Multi-Tenant Workspaces, Invites, Tenant Shared BYOK & Enterprise OIDC SSO (`/api/workspaces*`)
+    if (requestPathname === '/api/workspaces' && request.method === 'GET') {
+      const uid = webAuth?.user?.id || ''
+      sendJson(response, 200, {
+        activeWorkspace: webAuth?.activeWorkspace || null,
+        workspaces: uid ? authRbac.listUserWorkspaces(uid) : [],
+      })
+      return
+    }
+
+    if (requestPathname === '/api/workspaces' && request.method === 'POST') {
+      if (!isAuthMode) throw Object.assign(new Error('桌面单机模式无需创建多租户空间。'), { status: 400 })
+      const body = await parseJsonBody(request)
+      const created = authRbac.createWorkspace(webAuth, body)
+      studioDb.recordBusinessEvent({ traceId, actorId: webAuth.user.id, eventName: 'workspace_created', entityId: created.id })
+      sendJson(response, 200, { ok: true, workspace: created, workspaces: authRbac.listUserWorkspaces(webAuth.user.id) })
+      return
+    }
+
+    if (requestPathname === '/api/workspaces/switch' && request.method === 'POST') {
+      if (!isAuthMode) throw Object.assign(new Error('桌面单机模式无需切换空间。'), { status: 400 })
+      const body = await parseJsonBody(request)
+      const switched = authRbac.switchActiveWorkspace(webAuth.sessionId, webAuth.user.id, body.workspaceId)
+      sendJson(response, 200, { ok: true, activeWorkspace: switched, workspaces: authRbac.listUserWorkspaces(webAuth.user.id) })
+      return
+    }
+
+    if (requestPathname === '/api/workspaces/current/accept-invite' && request.method === 'POST') {
+      if (!isAuthMode) throw Object.assign(new Error('桌面单机模式无需接受邀请。'), { status: 400 })
+      const body = await parseJsonBody(request)
+      const joined = authRbac.acceptWorkspaceInvite(webAuth.user.id, body.token)
+      const switched = authRbac.switchActiveWorkspace(webAuth.sessionId, webAuth.user.id, joined.workspace.id)
+      sendJson(response, 200, { ok: true, activeWorkspace: switched, workspaces: authRbac.listUserWorkspaces(webAuth.user.id) })
+      return
+    }
+
+    if (requestPathname === '/api/workspaces/current/members' && request.method === 'GET') {
+      const wsId = webAuth?.activeWorkspace?.id || ''
+      if (!wsId) { sendJson(response, 200, { members: [] }); return }
+      sendJson(response, 200, { members: authRbac.listWorkspaceMembers(webAuth, wsId) })
+      return
+    }
+
+    if (requestPathname === '/api/workspaces/current/invites') {
+      const wsId = webAuth?.activeWorkspace?.id || ''
+      if (request.method === 'GET') {
+        if (!wsId) { sendJson(response, 200, { invites: [] }); return }
+        sendJson(response, 200, { invites: authRbac.listWorkspaceInvites(webAuth, wsId) })
+        return
+      }
+      if (request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        const inv = authRbac.createWorkspaceInvite(webAuth, { ...body, workspaceId: wsId })
+        const proto = isSecureReq ? 'https' : 'http'
+        sendJson(response, 200, {
+          ok: true,
+          invite: inv,
+          inviteUrl: `${proto}://${requestHost}/invite/${inv.token}`,
+        })
+        return
+      }
+    }
+
+    if (requestPathname === '/api/workspaces/current/invites/revoke' && request.method === 'POST') {
+      const body = await parseJsonBody(request)
+      sendJson(response, 200, authRbac.revokeWorkspaceInvite(webAuth, body.token))
+      return
+    }
+
+    if (requestPathname === '/api/workspaces/current/byok') {
+      const wsId = webAuth?.activeWorkspace?.id || ''
+      const isWsAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole)
+      if (request.method === 'GET') {
+        sendJson(response, 200, { tenantByok: authRbac.getTenantByokSummary(wsId, isWsAdmin) }); return
+      }
+      if (request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        sendJson(response, 200, { ok: true, tenantByok: authRbac.saveTenantByok(webAuth, wsId, body) }); return
+      }
+      if (request.method === 'DELETE') {
+        sendJson(response, 200, authRbac.clearTenantByok(webAuth, wsId)); return
+      }
+    }
+
+    if (requestPathname === '/api/workspaces/current/sso') {
+      const wsId = webAuth?.activeWorkspace?.id || ''
+      if (request.method === 'GET') {
+        authRbac.assertPermission(webAuth, 'users:manage')
+        sendJson(response, 200, { sso: authRbac.getWorkspaceSsoSummary(wsId) }); return
+      }
+      if (request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        sendJson(response, 200, { ok: true, sso: authRbac.saveWorkspaceSsoConnection(webAuth, wsId, body) }); return
+      }
+    }
+
+    if (requestPathname === '/api/workspaces/current/ledger.csv' && request.method === 'GET') {
+      authRbac.assertPermission(webAuth, 'users:manage')
+      const wsId = webAuth?.activeWorkspace?.id || ''
+      if (!wsId) throw Object.assign(new Error('当前未选中工作空间。'), { status: 400 })
+      const hours = Number(parsedUrl.searchParams.get('hours') || 720)
+      const csvText = studioDb.exportUsageLedgerCsv({ windowHours: hours, workspaceId: wsId })
+      const buf = Buffer.from(csvText, 'utf8')
+      const dateStamp = new Date().toISOString().slice(0, 10)
+      response.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Length': buf.byteLength,
+        'Content-Disposition': `attachment; filename="workspace-ledger-${dateStamp}.csv"`,
+        'Cache-Control': 'no-store',
+      })
+      response.end(buf)
+      return
     }
 
     // 8. System Version, Brand Sync, Providers & Custom Models
@@ -1253,8 +1560,25 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'POST' && requestPathname === '/api/brand') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'admin:console')
       const body = await parseJsonBody(request)
+      // In SaaS mode, Workspace Owners with whiteLabelEnabled save to their own workspace brand without mutating platform brand!
+      if (isSaasMode && webAuth?.activeWorkspace && !webAuth?.user?.isPlatformSuperadmin) {
+        if (webAuth.effectiveRole !== 'owner' && webAuth.effectiveRole !== 'admin') {
+          throw Object.assign(new Error('仅空间管理员可修改品牌白标配置。'), { status: 403 })
+        }
+        if (!webAuth.activeWorkspace.whiteLabelEnabled) {
+          throw Object.assign(new Error('当前空间套餐尚未解锁专属白标品牌权益，请升级 Pro / Team 套餐（或完成 3 次审稿链客户互动解锁）。'), { status: 403 })
+        }
+        studioDb.coreDb.prepare('UPDATE workspaces SET brand_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(body.brandSettings || null), new Date().toISOString(), webAuth.activeWorkspace.id)
+        sendJson(response, 200, {
+          ok: true,
+          brandSettings: body.brandSettings || null,
+          brandHash: computeBrandHash(body.brandSettings),
+        })
+        return
+      }
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       const updated = studioDb.updateSystemSettings({ brandSettings: body.brandSettings || null })
       sendJson(response, 200, {
         ok: true,
@@ -1275,7 +1599,7 @@ async function handleRequest(request, response) {
     }
 
     if (requestPathname === '/api/models/custom' && request.method === 'POST') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'keys:manage')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'keys:manage', { requirePlatformSuperadmin: isSaasMode })
       const body = await parseJsonBody(request)
       const normalized = normalizeCustomModelDefinition(body)
       const customModels = studioDb.saveCustomModel(normalized, webAuth?.user?.id || 'local')
@@ -1284,7 +1608,7 @@ async function handleRequest(request, response) {
     }
 
     if (requestPathname === '/api/models/custom' && request.method === 'DELETE') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'keys:manage')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'keys:manage', { requirePlatformSuperadmin: isSaasMode })
       const body = await parseJsonBody(request)
       const customModels = studioDb.deleteCustomModel(body.id)
       sendJson(response, 200, { ok: true, customModels, models: listModels({ customModels }) })
@@ -1298,6 +1622,9 @@ async function handleRequest(request, response) {
         sendJson(response, 200, { userByok: authRbac.getUserByokSummary(uid) }); return
       }
       if (request.method === 'POST') {
+        if (isSaasMode && webAuth?.activeWorkspace && !webAuth.activeWorkspace.allowPersonalByok) {
+          throw Object.assign(new Error('当前空间已停用个人保存 BYOK 密钥。'), { status: 403 })
+        }
         const body = await parseJsonBody(request)
         const saved = authRbac.saveUserByok(uid, body)
         sendJson(response, 200, { ok: true, userByok: saved }); return
@@ -1310,42 +1637,43 @@ async function handleRequest(request, response) {
     // 10. Tenant-Isolated Web Projects (`/api/web-projects*`)
     if (requestPathname.startsWith('/api/web-projects')) {
       const uid = webAuth?.user?.id || 'local'
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       if (request.method === 'GET' && requestPathname === '/api/web-projects') {
         const includeBytes = parsedUrl.searchParams.get('includeBytes') === '1'
-        sendJson(response, 200, { projects: authRbac.listWebProjects(uid, includeBytes) }); return
+        sendJson(response, 200, { projects: authRbac.listWebProjects(uid, includeBytes, wsId) }); return
       }
       if (request.method === 'GET' && requestPathname.startsWith('/api/web-projects/')) {
         const projectId = decodeURIComponent(requestPathname.slice('/api/web-projects/'.length))
-        sendJson(response, 200, authRbac.loadWebProject(uid, projectId)); return
+        sendJson(response, 200, authRbac.loadWebProject(uid, projectId, wsId)); return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects') {
-        if (studioMode === 'web') authRbac.assertPermission(webAuth, 'project:write')
+        if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
         const body = await parseJsonBody(request)
-        sendJson(response, 200, authRbac.saveWebProject(uid, body, sanitizeWorkspace)); return
+        sendJson(response, 200, authRbac.saveWebProject(uid, body, sanitizeWorkspace, wsId)); return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects/mutate') {
-        if (studioMode === 'web') authRbac.assertPermission(webAuth, 'project:write')
+        if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
         const body = await parseJsonBody(request)
-        sendJson(response, 200, authRbac.mutateWebProject(uid, body)); return
+        sendJson(response, 200, authRbac.mutateWebProject(uid, body, wsId)); return
       }
     }
 
     // 11. Connection Config & Real Anti-Fake-200 Connection Probe
     if (request.method === 'GET' && requestPathname === '/api/config') {
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, formatConfigPayload(runtimeConfig, {}, webAuth?.user))
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, {}, webAuth))
       return
     }
 
     if (request.method === 'POST' && requestPathname === '/api/config/test') {
-      if (studioMode === 'web' && !bodyHasByokProbePermission(webAuth)) {
+      if (isAuthMode && !bodyHasByokProbePermission(webAuth)) {
         authRbac.assertPermission(webAuth, 'image:generate')
       }
       const body = await parseJsonBody(request)
       const runtimeConfig = await getRuntimeConfig()
       const draft = normalizeEditableConfig(body, runtimeConfig.customModels)
       const existingProfile = runtimeConfig.storedProfilesRaw.find((p) => p.id === draft.profileId)
-      const effectiveKey = draft.apiKey || (studioMode !== 'web' || webAuth?.user?.role === 'owner' ? existingProfile?.apiKey || runtimeConfig.apiKey : '')
+      const effectiveKey = draft.apiKey || (!isAuthMode || webAuth?.user?.isPlatformSuperadmin ? existingProfile?.apiKey || runtimeConfig.apiKey : '')
       assertSafeEndpointUrl(draft.baseUrl)
       const probeResult = await probeProviderConnection({
         provider: draft.provider,
@@ -1394,7 +1722,7 @@ async function handleRequest(request, response) {
 
       await saveStoredConfig({ version: 2, activeProfileId: nextProfile.id, profiles })
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth?.user))
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth))
       return
     }
 
@@ -1408,7 +1736,7 @@ async function handleRequest(request, response) {
 
       await saveStoredConfig({ version: 2, activeProfileId: profileId, profiles: stored.profiles })
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth?.user))
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth))
       return
     }
 
@@ -1428,12 +1756,12 @@ async function handleRequest(request, response) {
         profiles,
       })
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth?.user))
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth))
       return
     }
 
     if (request.method === 'GET' && requestPathname === '/api/config/export') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'keys:manage')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'keys:manage', { requirePlatformSuperadmin: isSaasMode })
       const stored = await readStoredConfig()
       const runtimeConfig = await getRuntimeConfig()
       sendJson(response, 200, {
@@ -1455,14 +1783,15 @@ async function handleRequest(request, response) {
       const merged = mergeImportedProfiles(stored, body)
       await saveStoredConfig(merged)
       const runtimeConfig = await getRuntimeConfig()
-      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth?.user))
+      sendJson(response, 200, formatConfigPayload(runtimeConfig, { ok: true }, webAuth))
       return
     }
 
     // 12. FinOps Pre-Flight Estimate, Customizable Model Rate Card & Today Summary
     if (request.method === 'GET' && requestPathname === '/api/finops/today') {
-      const uid = studioMode === 'web' ? webAuth?.user?.id : null
-      const summary = studioDb.getTodaySummary(uid)
+      const uid = isAuthMode ? webAuth?.user?.id : null
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const summary = studioDb.getTodaySummary(uid, wsId)
       const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
       sendJson(response, 200, { ...summary, rateOverrides })
       return
@@ -1479,12 +1808,13 @@ async function handleRequest(request, response) {
           defaultRates,
           rateOverrides,
           effectiveRates: { ...defaultRates, ...rateOverrides },
-          canEdit: studioMode !== 'web' || ['owner', 'admin'].includes(webAuth?.user?.role),
+          retailMultiplier: isSaasMode ? settings.platformRetailMultiplier : 1.0,
+          canEdit: !isAuthMode || (isSaasMode ? Boolean(webAuth?.user?.isPlatformSuperadmin) : ['owner', 'admin'].includes(webAuth?.user?.role)),
         })
         return
       }
       if (request.method === 'POST') {
-        if (studioMode === 'web') authRbac.assertPermission(webAuth, 'users:manage')
+        if (isAuthMode) authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: isSaasMode })
         const body = await parseJsonBody(request)
         const updated = studioDb.updateSystemSettings({ rateOverrides: body.rateOverrides || {} })
         const customModels = getCustomModels()
@@ -1502,8 +1832,9 @@ async function handleRequest(request, response) {
 
     if (request.method === 'POST' && requestPathname === '/api/finops/estimate') {
       const body = await parseJsonBody(request)
-      const uid = studioMode === 'web' ? webAuth?.user?.id : null
-      const today = studioDb.getTodaySummary(uid)
+      const uid = isAuthMode ? webAuth?.user?.id : null
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const today = studioDb.getTodaySummary(uid, wsId)
       const rateOverrides = studioDb.getSystemSettings()?.rateOverrides || {}
       const estimate = estimateTaskCost({
         requests: Array.isArray(body.requests) ? body.requests : [],
@@ -1520,7 +1851,7 @@ async function handleRequest(request, response) {
 
     // 12.5 Hybrid Cloud Voice Transcription (`gpt-4o-transcribe`) + Layered Poster Plan + Async Idempotent Jobs
     if (request.method === 'POST' && requestPathname === '/api/audio/transcribe') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'image:generate')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
       const audioBase64 = String(body.audioBase64 || '').trim()
       if (!audioBase64) throw Object.assign(new Error('缺少音频数据。'), { status: 400 })
@@ -1578,16 +1909,16 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'POST' && requestPathname === '/api/jobs') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'image:generate')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
       const mode = body.kind === 'edit' ? 'edit' : 'generate'
       const runtimeConfig = await getRuntimeConfig()
-      const { effectiveConfig, billingSource, userId, userQuotaMicros } = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
-      const validationError = validateImageOptions(effectiveConfig.capabilityModel || effectiveConfig.model, body, runtimeConfig.customModels)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
       const idem = String(body.idempotencyKey || generateSortableId('idem')).trim()
-      const existingJob = [...asyncGenerationJobs.values()].find((j) => j.userId === userId && j.idempotencyKey === idem)
+      const existingJob = [...asyncGenerationJobs.values()].find((j) => j.userId === genCtx.userId && j.idempotencyKey === idem)
       if (existingJob) {
         sendJson(response, existingJob.status === 'running' ? 202 : 200, { ...existingJob, deduped: true })
         return
@@ -1597,7 +1928,7 @@ async function handleRequest(request, response) {
       const jobRecord = {
         jobId,
         idempotencyKey: idem,
-        userId,
+        userId: genCtx.userId,
         mode,
         status: 'running',
         stage: '生成处理中',
@@ -1615,11 +1946,8 @@ async function handleRequest(request, response) {
         try {
           const outcome = await executeTrackedGeneration({
             mode,
-            effectiveConfig,
+            ...genCtx,
             payload: { ...body, idempotencyKey: idem },
-            billingSource,
-            userId,
-            userQuotaMicros,
             traceId,
           })
           jobRecord.status = 'succeeded'
@@ -1664,20 +1992,17 @@ async function handleRequest(request, response) {
 
     // 13. Image Generation, Edit & Multi-Model Parallel Compare Arena
     if (request.method === 'POST' && requestPathname === '/api/images/generate') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'image:generate')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
       const runtimeConfig = await getRuntimeConfig()
-      const { effectiveConfig, billingSource, userId, userQuotaMicros } = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
-      const validationError = validateImageOptions(effectiveConfig.capabilityModel || effectiveConfig.model, body, runtimeConfig.customModels)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
       const outcome = await executeTrackedGeneration({
         mode: 'generate',
-        effectiveConfig,
+        ...genCtx,
         payload: body,
-        billingSource,
-        userId,
-        userQuotaMicros,
         traceId,
       })
       sendJson(response, 200, outcome)
@@ -1685,20 +2010,17 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'POST' && requestPathname === '/api/images/edit') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'image:generate')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
       const runtimeConfig = await getRuntimeConfig()
-      const { effectiveConfig, billingSource, userId, userQuotaMicros } = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
-      const validationError = validateImageOptions(effectiveConfig.capabilityModel || effectiveConfig.model, body, runtimeConfig.customModels)
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
+      const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
       const outcome = await executeTrackedGeneration({
         mode: 'edit',
-        effectiveConfig,
+        ...genCtx,
         payload: body,
-        billingSource,
-        userId,
-        userQuotaMicros,
         traceId,
       })
       sendJson(response, 200, outcome)
@@ -1706,13 +2028,28 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'POST' && requestPathname === '/api/images/compare') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'image:generate')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
       const runtimeConfig = await getRuntimeConfig()
+      const genCtx = resolveEffectiveGenerationContext(runtimeConfig, body, webAuth)
       const allCandidates = runtimeConfig.storedProfilesRaw.length
         ? runtimeConfig.storedProfilesRaw
         : [getEnvProfile()]
-      const activeGateway = allCandidates.find((p) => p.id === runtimeConfig.activeProfileId) || allCandidates[0]
+      const fallbackGateway = {
+        id: 'effective',
+        name: genCtx.effectiveConfig.activeProfileName || '当前网关',
+        provider: genCtx.effectiveConfig.provider,
+        baseUrl: genCtx.effectiveConfig.baseUrl,
+        apiKey: genCtx.effectiveConfig.apiKey,
+        model: genCtx.effectiveConfig.model,
+        capabilityModel: genCtx.effectiveConfig.capabilityModel,
+        apiVersion: genCtx.effectiveConfig.apiVersion,
+        authHeader: genCtx.effectiveConfig.authHeader,
+        extraParams: genCtx.effectiveConfig.extraParams,
+      }
+      const activeGateway = genCtx.keyTrack !== 'platform_pool' && genCtx.keyTrack !== 'local'
+        ? fallbackGateway
+        : (allCandidates.find((p) => p.id === runtimeConfig.activeProfileId) || allCandidates[0] || fallbackGateway)
 
       let resolvedTargets = []
       if (Array.isArray(body.targets) && body.targets.length > 0) {
@@ -1722,7 +2059,7 @@ async function handleRequest(request, response) {
         resolvedTargets = body.targets.map((t, idx) => {
           const baseProf = t.profileId ? (allCandidates.find((p) => p.id === t.profileId) || activeGateway) : activeGateway
           if (!baseProf || !baseProf.baseUrl || !baseProf.apiKey) {
-            throw Object.assign(new Error('请先在连接设置中配置有效的模型网关 Endpoint 与 API Key。'), { status: 400 })
+            throw Object.assign(new Error('请先配置有效的模型网关或空间 BYOK 密钥。'), { status: 400 })
           }
           const targetModel = String(t.model || baseProf.model || '').trim()
           const capModel = t.capabilityModel || canonicalModel(targetModel, runtimeConfig.customModels) || baseProf.capabilityModel || targetModel
@@ -1753,11 +2090,7 @@ async function handleRequest(request, response) {
       }
 
       const isEditMode = Boolean(body.image?.dataUrl || (Array.isArray(body.images) && body.images.length))
-      const userId = webAuth?.user?.id || 'local'
-      const userQuotaMicros = studioMode === 'web' ? (webAuth?.user?.monthlyQuotaMicros || 0) : 0
-      const billingSource = studioMode === 'web' ? 'platform' : 'local'
-
-      studioDb.recordBusinessEvent({ traceId, actorId: userId, eventName: 'compare_arena_run', meta: { count: resolvedTargets.length } })
+      studioDb.recordBusinessEvent({ traceId, actorId: genCtx.userId, eventName: 'compare_arena_run', meta: { count: resolvedTargets.length } })
 
       const settled = await Promise.all(resolvedTargets.map(async (prof) => {
         const startMs = Date.now()
@@ -1772,6 +2105,7 @@ async function handleRequest(request, response) {
         try {
           const outcome = await executeTrackedGeneration({
             mode: isEditMode ? 'edit' : 'generate',
+            ...genCtx,
             effectiveConfig: {
               ...runtimeConfig,
               provider: prof.provider || 'azure-openai',
@@ -1791,9 +2125,6 @@ async function handleRequest(request, response) {
               background: chosenBg,
               idempotencyKey: `${traceId}_${prof.slotId}`,
             },
-            billingSource,
-            userId,
-            userQuotaMicros,
             traceId,
           })
           return {
@@ -1829,21 +2160,28 @@ async function handleRequest(request, response) {
       return
     }
 
-    // 14. Read-Only Share Links (`/api/shares*`) & UX Telemetry
+    // 14. Read-Only & Live-Copy Viral Share Links (`/api/shares*`) & UX Telemetry
     if (requestPathname === '/api/shares' && request.method === 'GET') {
       const uid = webAuth?.user?.id || 'local'
-      const isAdmin = ['owner', 'admin'].includes(webAuth?.user?.role)
-      sendJson(response, 200, { shares: studioDb.listShareLinks(uid, studioMode !== 'web' || isAdmin) })
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const isAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole || webAuth?.user?.role)
+      sendJson(response, 200, { shares: studioDb.listShareLinks(uid, !isAuthMode || isAdmin, wsId) })
       return
     }
 
     if (requestPathname === '/api/shares' && request.method === 'POST') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'share:write')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'share:write')
       const body = await parseJsonBody(request)
       const uid = webAuth?.user?.id || 'local'
+      const activeWs = webAuth?.activeWorkspace || null
+      const wsId = isSaasMode ? (activeWs?.id || '') : ''
+      const wsBrandName = activeWs?.whiteLabelEnabled && activeWs?.brandSettings?.brandName
+        ? activeWs.brandSettings.brandName
+        : ''
       const created = studioDb.createShareLink({
         projectId: body.projectId,
         ownerUserId: uid,
+        workspaceId: wsId,
         title: body.title,
         workflowLabel: body.workflowLabel,
         promptExcerpt: body.promptExcerpt,
@@ -1852,24 +2190,45 @@ async function handleRequest(request, response) {
         width: body.width,
         height: body.height,
         ttlHours: Number.isFinite(Number(body.ttlHours)) ? Number(body.ttlHours) : 168,
+        shareMode: body.shareMode === 'live_copy' ? 'live_copy' : 'proof',
+        overlayLayers: body.overlayLayers,
+        brandNameOverride: wsBrandName || body.brandNameOverride || '',
       })
-      studioDb.recordBusinessEvent({ traceId, actorId: uid, eventName: 'share_created', entityId: created.token })
+      studioDb.recordBusinessEvent({ traceId, actorId: uid, eventName: 'share_created', entityId: created.token, meta: { shareMode: created.shareMode } })
       const proto = request.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
       sendJson(response, 200, {
         ok: true,
         token: created.token,
+        shareMode: created.shareMode,
         expiresAt: created.expiresAt,
         shareUrl: `${proto}://${requestHost}/s/${created.token}`,
       })
       return
     }
 
-    if (requestPathname === '/api/shares/revoke' && request.method === 'POST') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'share:write')
+    if (requestPathname === '/api/shares/lock' && request.method === 'POST') {
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'share:write')
       const body = await parseJsonBody(request)
       const uid = webAuth?.user?.id || 'local'
-      const isAdmin = studioMode !== 'web' || ['owner', 'admin'].includes(webAuth?.user?.role)
-      sendJson(response, 200, studioDb.revokeShareLink(body.token, uid, isAdmin))
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const isAdmin = !isAuthMode || ['owner', 'admin'].includes(webAuth?.effectiveRole || webAuth?.user?.role)
+      sendJson(response, 200, studioDb.markShareClientLocked(body.token, {
+        locked: body.locked !== false,
+        note: body.note || '微信私聊已确认定稿',
+        ownerUserId: uid,
+        workspaceId: wsId,
+        isAdminOrOwner: isAdmin,
+      }))
+      return
+    }
+
+    if (requestPathname === '/api/shares/revoke' && request.method === 'POST') {
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'share:write')
+      const body = await parseJsonBody(request)
+      const uid = webAuth?.user?.id || 'local'
+      const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      const isAdmin = !isAuthMode || ['owner', 'admin'].includes(webAuth?.effectiveRole || webAuth?.user?.role)
+      sendJson(response, 200, studioDb.revokeShareLink(body.token, uid, isAdmin, wsId))
       return
     }
 
@@ -1897,48 +2256,69 @@ async function handleRequest(request, response) {
 
     // 15. Orphan Asset Garbage Collection (`/api/assets/gc-*`)
     if (requestPathname === '/api/assets/gc-scan' && request.method === 'GET') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'admin:console')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       const minAgeMs = parsedUrl.searchParams.has('minAgeMs') ? Number(parsedUrl.searchParams.get('minAgeMs')) : 3600_000
       sendJson(response, 200, await scanOrphanAssets(dataDir, { minAgeMs }))
       return
     }
 
     if (requestPathname === '/api/assets/gc-sweep' && request.method === 'POST') {
-      if (studioMode === 'web') authRbac.assertPermission(webAuth, 'admin:console')
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       const body = await parseJsonBody(request)
       const minAgeMs = body.minAgeMs !== undefined ? Number(body.minAgeMs) : 3600_000
       sendJson(response, 200, await sweepOrphanAssets(dataDir, { minAgeMs }))
       return
     }
 
-    // 16. Admin & Owner Console Routes (`/api/admin/*`)
+    // 16. Admin & Platform SuperAdmin Console Routes (`/api/admin/*`)
     if (requestPathname.startsWith('/api/admin/')) {
-      // User & Quota endpoints allow Owner + Admin; all other Admin Console routes are strictly Owner-only!
+      // User & Quota endpoints allow Owner + Admin in private `web` mode; in `saas` mode, global user directory requires Platform SuperAdmin!
       if (requestPathname === '/api/admin/users' || requestPathname.startsWith('/api/admin/users/')) {
-        if (studioMode === 'web') authRbac.assertPermission(webAuth, 'users:manage')
+        if (isAuthMode) authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: isSaasMode })
         if (request.method === 'GET' && requestPathname === '/api/admin/users') {
           sendJson(response, 200, { users: authRbac.listUsers() }); return
         }
         if (request.method === 'POST' && requestPathname === '/api/admin/users') {
           const body = await parseJsonBody(request)
-          const actor = webAuth?.user || { id: 'local', role: 'owner' }
-          sendJson(response, 200, { ok: true, user: authRbac.createUser(actor, body) }); return
+          const actor = webAuth?.user || { id: 'local', role: 'owner', isPlatformSuperadmin: true }
+          const created = authRbac.createUser(actor, { ...body, workspaceId: body.workspaceId || webAuth?.activeWorkspace?.id || '' })
+          sendJson(response, 200, { ok: true, user: created, oneTimePasscode: created.oneTimePasscode || undefined }); return
         }
         if (request.method === 'POST' && requestPathname === '/api/admin/users/update') {
           const body = await parseJsonBody(request)
-          const actor = webAuth?.user || { id: 'local', role: 'owner' }
+          const actor = webAuth?.user || { id: 'local', role: 'owner', isPlatformSuperadmin: true }
           sendJson(response, 200, { ok: true, user: authRbac.updateUser(actor, body.userId, body) }); return
         }
         if (request.method === 'POST' && requestPathname === '/api/admin/users/delete') {
           const body = await parseJsonBody(request)
-          const actor = webAuth?.user || { id: 'local', role: 'owner' }
+          const actor = webAuth?.user || { id: 'local', role: 'owner', isPlatformSuperadmin: true }
           sendJson(response, 200, authRbac.deleteUser(actor, body.userId)); return
         }
       }
 
-      // Strictly Owner-only beyond this line!
-      if (studioMode === 'web') {
-        authRbac.assertPermission(webAuth, 'admin:console')
+      // Strictly Platform Owner / SuperAdmin beyond this line!
+      if (isAuthMode) {
+        authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
+      }
+
+      if (requestPathname === '/api/admin/tenants' && request.method === 'GET') {
+        const superCtx = webAuth || { user: { id: 'local', role: 'owner', isPlatformSuperadmin: true }, effectiveRole: 'owner' }
+        sendJson(response, 200, { tenants: authRbac.listAllWorkspaces(superCtx) })
+        return
+      }
+
+      if (requestPathname === '/api/admin/tenants/update' && request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        const superCtx = webAuth || { user: { id: 'local', role: 'owner', isPlatformSuperadmin: true }, effectiveRole: 'owner' }
+        sendJson(response, 200, { ok: true, workspace: authRbac.updateWorkspaceGovernance(superCtx, body.workspaceId, body) })
+        return
+      }
+
+      if (requestPathname === '/api/admin/tenants/shred' && request.method === 'POST') {
+        const body = await parseJsonBody(request)
+        const superCtx = webAuth || { user: { id: 'local', role: 'owner', isPlatformSuperadmin: true }, effectiveRole: 'owner' }
+        sendJson(response, 200, authRbac.cryptoShredWorkspace(superCtx, body.workspaceId))
+        return
       }
 
       if (request.method === 'GET' && requestPathname === '/api/admin/overview') {
@@ -2104,7 +2484,9 @@ async function handleRequest(request, response) {
     }
     sendJson(response, status, {
       error: error.message || '服务异常',
-    })
+      ...(error.requiresPasswordChange ? { requiresPasswordChange: true } : {}),
+      ...(error.retryAfterSec ? { retryAfterSec: error.retryAfterSec } : {}),
+    }, error.retryAfterSec ? { 'Retry-After': String(error.retryAfterSec) } : {})
     return
   }
 
@@ -2120,7 +2502,8 @@ async function handleRequest(request, response) {
 }
 
 function bodyHasByokProbePermission(webAuth) {
-  return Boolean(webAuth?.user && ['owner', 'admin', 'creator'].includes(webAuth.user.role))
+  const role = webAuth?.effectiveRole || webAuth?.user?.role
+  return Boolean(webAuth?.user && ['owner', 'admin', 'creator'].includes(role))
 }
 
 let configQueue = Promise.resolve()
@@ -2143,7 +2526,7 @@ process.on('SIGINT', shutdownCleanly)
 server.listen(port, host, () => {
   const actualPort = server.address().port
   console.log(`Image Studio desktop server ready on http://${host}:${actualPort}`)
-  if ((host === '0.0.0.0' || host === '::') && studioMode !== 'web' && !studioAccessToken) {
-    console.warn('[security] Server is listening on all interfaces without STUDIO_MODE=web or STUDIO_ACCESS_TOKEN. Keep Docker port bound to 127.0.0.1 or enable STUDIO_MODE=web / STUDIO_ACCESS_TOKEN.')
+  if ((host === '0.0.0.0' || host === '::') && !isAuthMode && !studioAccessToken) {
+    console.warn('[security] Server is listening on all interfaces without STUDIO_MODE=web/saas or STUDIO_ACCESS_TOKEN. Keep Docker port bound to 127.0.0.1 or enable STUDIO_MODE=web/saas / STUDIO_ACCESS_TOKEN.')
   }
 })

@@ -25,9 +25,20 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
   const pollTimer = useRef(null)
 
   const [targetImageDraft, setTargetImageDraft] = useState('')
-  const [newUser, setNewUser] = useState({ username: '', displayName: '', password: '', role: 'creator', quotaUsd: '10' })
+  const [newUser, setNewUser] = useState({ username: '', displayName: '', password: '', autoTempPass: true, role: 'creator', quotaUsd: '10' })
   const [newModel, setNewModel] = useState({ id: '', label: '', provider: 'custom-openai', customSize: true, transparent: false, priceUsd: '0.03', authHeader: 'bearer' })
-  const [budgetDraft, setBudgetDraft] = useState({ peakUsd: '0.30', dailyUsd: '0', monthlyUsd: '0', allowByok: true })
+  const [budgetDraft, setBudgetDraft] = useState({
+    peakUsd: '0.30',
+    dailyUsd: '0',
+    monthlyUsd: '0',
+    allowByok: true,
+    retailMultiplier: '1.25',
+    seedCreditsUsd: '0.30',
+  })
+  const [tenants, setTenants] = useState([])
+  const [latestInviteUrl, setLatestInviteUrl] = useState('')
+  const [hasBlindTempPassFor, setHasBlindTempPassFor] = useState('')
+  const blindTempPassRef = useRef('')
 
   const loadOverview = useCallback(async () => {
     setError('')
@@ -45,6 +56,8 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
           dailyUsd: ((ov.settings.dailyBudgetMicros || 0) / 1_000_000).toFixed(2),
           monthlyUsd: ((ov.settings.monthlyBudgetMicros || 0) / 1_000_000).toFixed(2),
           allowByok: ov.settings.allowByok !== false,
+          retailMultiplier: Number(ov.settings.platformRetailMultiplier || 1.25).toFixed(2),
+          seedCreditsUsd: ((ov.settings.seedTrialCreditsMicros ?? 300000) / 1_000_000).toFixed(2),
         })
       }
       if (ov.guardian?.activeJob) setActiveJob(ov.guardian.activeJob)
@@ -68,6 +81,9 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
     }
     if (tab === 'team') {
       apiFetch('/api/admin/users').then((r) => r.json()).then((d) => setUsers(d.users || [])).catch(() => {})
+    }
+    if (tab === 'tenants') {
+      apiFetch('/api/admin/tenants').then((r) => r.json()).then((d) => setTenants(d.tenants || [])).catch(() => {})
     }
     if (tab === 'telemetry') {
       apiFetch('/api/admin/telemetry?hours=24').then((r) => r.json()).then(setTelemetry).catch(() => {})
@@ -156,6 +172,8 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
           singlePeakWarnMicros: usdToMicros(budgetDraft.peakUsd),
           dailyBudgetMicros: usdToMicros(budgetDraft.dailyUsd),
           monthlyBudgetMicros: usdToMicros(budgetDraft.monthlyUsd),
+          platformRetailMultiplier: Number(budgetDraft.retailMultiplier) || 1.25,
+          seedTrialCreditsMicros: usdToMicros(budgetDraft.seedCreditsUsd),
         }),
       })
       const data = await res.json()
@@ -245,8 +263,9 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
 
   async function createMember(e) {
     e.preventDefault()
-    if (!newUser.username.trim() || newUser.password.length < 8) return
-    setBusy(true); setError('')
+    if (!newUser.username.trim()) return
+    if (!newUser.autoTempPass && newUser.password.length < 8) return
+    setBusy(true); setError(''); setNotice('')
     try {
       const res = await apiFetch('/api/admin/users', {
         method: 'POST',
@@ -254,17 +273,72 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
         body: JSON.stringify({
           username: newUser.username.trim(),
           displayName: newUser.displayName.trim(),
-          password: newUser.password,
+          generateTempPassword: Boolean(newUser.autoTempPass),
+          password: newUser.autoTempPass ? '' : newUser.password,
           role: newUser.role,
           monthlyQuotaMicros: usdToMicros(newUser.quotaUsd),
         }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '创建成员失败')
-      setNewUser({ username: '', displayName: '', password: '', role: 'creator', quotaUsd: '10' })
+      setNewUser((prev) => ({ ...prev, username: '', displayName: '', password: '' }))
       const list = await (await apiFetch('/api/admin/users')).json()
       setUsers(list.users || [])
-      setNotice(`✓ 已创建成员 ${data.user.username}`)
+      if (data.oneTimePasscode) {
+        blindTempPassRef.current = data.oneTimePasscode
+        setHasBlindTempPassFor(data.user.username)
+        const copied = await copyTextSafely(data.oneTimePasscode)
+        setNotice(copied.ok
+          ? `✓ 已创建成员 ${data.user.username}，一次性临时口令已自动盲复制到剪贴板（首次登录将强制改密）`
+          : `✓ 已创建成员 ${data.user.username}，请点击下方「盲复制临时口令」发送给成员（屏幕零明文）`)
+      } else {
+        setNotice(`✓ 已创建成员 ${data.user.username}`)
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function generateQuickInviteLink() {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await apiFetch('/api/workspaces/current/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: newUser.role,
+          memberMonthlyLimitMicros: usdToMicros(newUser.quotaUsd),
+          ttlHours: 24,
+          maxUses: 1,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '生成邀请链接失败')
+      setLatestInviteUrl(data.inviteUrl)
+      const copied = await copyTextSafely(data.inviteUrl)
+      setNotice(copied.ok ? '✓ 已生成 24h 单次邀请短链并复制到剪贴板，发微信即可免密入驻！' : '✓ 已生成邀请短链，请复制发送。')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function mutateTenant(workspaceId, patch) {
+    setBusy(true); setError('')
+    try {
+      const res = await apiFetch('/api/admin/tenants/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId, ...patch }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '更新租户策略失败')
+      const list = await (await apiFetch('/api/admin/tenants')).json()
+      setTenants(list.tenants || [])
+      setNotice('✓ 已更新租户套餐与正交算力开关')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -352,8 +426,9 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
             {[
               ['releases', '运维 · 自愈发布', '版本 / 回滚 / 净库锁'],
               ['source', '编译 · 部署中心', '最小源码包 / 各端脚本'],
-              ['governance', '安全 · 模型与预算', 'SSRF / BYOK / 资产GC'],
-              ['team', '权限 · 成员与配额', 'RBAC 四角色 / 秒冻结'],
+              ['governance', '安全 · 模型与预算', 'SSRF / 零售倍率 / GC'],
+              ['team', '权限 · 邀请与配额', '邀请短链 / 临时口令'],
+              ['tenants', 'SaaS · 租户与算力', '多空间套餐 / 充值 / 白标'],
               ['telemetry', '财务 · 对账与遥测', '实测账单 / CSV 导出'],
             ].map(([key, title, sub]) => (
               <button
@@ -510,6 +585,14 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                       <span>月预算硬上限 (USD，0 不限)</span>
                       <input type="number" step="5" min="0" value={budgetDraft.monthlyUsd} onChange={(e) => setBudgetDraft((d) => ({ ...d, monthlyUsd: e.target.value }))} />
                     </label>
+                    <label className="td-field">
+                      <span>SaaS 平台模型池零售倍率 (≥1.0)</span>
+                      <input type="number" step="0.05" min="1" max="5" value={budgetDraft.retailMultiplier} onChange={(e) => setBudgetDraft((d) => ({ ...d, retailMultiplier: e.target.value }))} />
+                    </label>
+                    <label className="td-field">
+                      <span>新户创世种子体验礼金 (USD，30天有效)</span>
+                      <input type="number" step="0.1" min="0" value={budgetDraft.seedCreditsUsd} onChange={(e) => setBudgetDraft((d) => ({ ...d, seedCreditsUsd: e.target.value }))} />
+                    </label>
                   </div>
                   <div className="td-card-foot">
                     <label className="td-checkbox-inline">
@@ -589,22 +672,62 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
 
             {tab === 'team' && (
               <div className="td-section-stack">
-                {vInfo?.studioMode !== 'web' && (
+                {vInfo?.studioMode === 'desktop' && (
                   <div className="td-subtle-note">
-                    当前运行于 <strong>桌面单机免登录模式</strong>；当在服务器通过 <code>STUDIO_MODE=web</code> 启动团队模式时，下方创建的成员账号与四级权限配额将自动接管访问控制。
+                    当前运行于 <strong>桌面单机免登录模式</strong>；当在服务器通过 <code>STUDIO_MODE=web</code>（团队私有版）或 <code>STUDIO_MODE=saas</code>（多租户商业版）启动时，下方创建的邀请链接与权限配额将自动接管访问控制。
                   </div>
                 )}
 
                 <form className="td-card" onSubmit={createMember}>
-                  <strong>创建团队成员账号（四级 RBAC 权限隔离）</strong>
+                  <div className="td-card-head">
+                    <div>
+                      <strong>成员免密邀请与一次性口令入驻（四级 RBAC 隔离）</strong>
+                      <p>推荐使用「单次邀请链接」让成员自助设密/验证码入驻；内网环境可勾选自动生成一次性临时口令（首次登录强制改密）。</p>
+                    </div>
+                    {vInfo?.studioMode !== 'desktop' && (
+                      <button type="button" className="secondary-btn" disabled={busy} onClick={generateQuickInviteLink}>
+                        生成 24h 单次邀请短链
+                      </button>
+                    )}
+                  </div>
+
+                  {latestInviteUrl && (
+                    <div className="share-active-box">
+                      <code>{latestInviteUrl}</code>
+                      <div className="workflow-toolbar">
+                        <button type="button" onClick={() => copyCmd('inv', latestInviteUrl)}>
+                          {copyId === 'inv' ? '✓ 已复制邀请链接' : '复制邀请链接'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="td-form-grid-2">
                     <label className="td-field">
                       <span>登录用户名（3~40位）</span>
-                      <input placeholder="例如：designer_chen" value={newUser.username} onChange={(e) => setNewUser((u) => ({ ...u, username: e.target.value }))} />
+                      <input placeholder="例如：jay 或 designer_chen" value={newUser.username} onChange={(e) => setNewUser((u) => ({ ...u, username: e.target.value }))} />
                     </label>
                     <label className="td-field">
-                      <span>初始登录口令（至少 8 位）</span>
-                      <input type="text" autoComplete="off" className="masked-secret-input" placeholder="输入初始安全口令" value={newUser.password} onChange={(e) => setNewUser((u) => ({ ...u, password: e.target.value }))} />
+                      <span>
+                        口令交付方式
+                        {!newUser.autoTempPass && newUser.password.length > 0 && newUser.password.length < 8
+                          ? ` · 还差 ${8 - newUser.password.length} 位满 8 位`
+                          : ''}
+                      </span>
+                      {newUser.autoTempPass ? (
+                        <div className="td-subtle-note" style={{ padding: '7px 10px' }}>
+                          系统自动生成 12 位高强度一次性口令并盲复制（成员首次登录强制改密）
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          className="masked-secret-input"
+                          placeholder="输入至少 8 位初始口令"
+                          value={newUser.password}
+                          onChange={(e) => setNewUser((u) => ({ ...u, password: e.target.value }))}
+                        />
+                      )}
                     </label>
                     <label className="td-field">
                       <span>岗位权限角色</span>
@@ -619,10 +742,39 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                       <input type="number" step="1" min="0" value={newUser.quotaUsd} onChange={(e) => setNewUser((u) => ({ ...u, quotaUsd: e.target.value }))} />
                     </label>
                   </div>
+
                   <div className="td-card-foot">
-                    <small className="workflow-muted">支持一键冻结离职或异常成员（0 秒穿透失效在线 Cookie）；含未结在途任务时自动阻止误删。</small>
-                    <button type="submit" className="primary-btn" disabled={busy || !newUser.username.trim() || newUser.password.length < 8}>创建成员</button>
+                    <label className="td-checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={newUser.autoTempPass}
+                        onChange={(e) => setNewUser((u) => ({ ...u, autoTempPass: e.target.checked }))}
+                      />
+                      自动生成一次性临时口令（免手敲密码 · 首次登录强制改密）
+                    </label>
+                    <button
+                      type="submit"
+                      className="primary-btn"
+                      disabled={busy || !newUser.username.trim() || (!newUser.autoTempPass && newUser.password.length < 8)}
+                    >
+                      {newUser.autoTempPass ? '创建成员并盲复制临时口令' : '创建成员'}
+                    </button>
                   </div>
+
+                  {hasBlindTempPassFor && (
+                    <div className="td-card-foot" style={{ paddingTop: 8 }}>
+                      <small className="workflow-muted">
+                        成员 <strong>{hasBlindTempPassFor}</strong> 的一次性口令 <code>Tmp-••••-••••</code> 已在内存就绪（防截屏零明文展示）
+                      </small>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => copyCmd('tmppass', blindTempPassRef.current)}
+                      >
+                        {copyId === 'tmppass' ? '✓ 已盲复制临时口令' : '再次盲复制一次性口令'}
+                      </button>
+                    </div>
+                  )}
                 </form>
 
                 <div className="td-card">
@@ -634,7 +786,12 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                       {users.map((u) => (
                         <div key={u.id} className="td-list-row">
                           <span>
-                            <strong>{u.username}</strong> · <span className="td-role-tag">{u.role}</span> · {u.status === 'frozen' ? '已冻结' : '正常'} · 本月已用 {formatUsdFromMicros(u.monthlyUsedMicros)} / {u.monthlyQuotaMicros > 0 ? formatUsdFromMicros(u.monthlyQuotaMicros) : '不限'}
+                            <strong>{u.username}</strong>
+                            {u.email ? <small className="workflow-muted"> ({u.email})</small> : null}
+                            {' · '}<span className="td-role-tag">{u.role}</span>
+                            {u.mustChangePassword ? ' · 待首登改密' : ''}
+                            {' · '}{u.status === 'frozen' ? '已冻结' : '正常'}
+                            {' · '}本月已用 {formatUsdFromMicros(u.monthlyUsedMicros)} / {u.monthlyQuotaMicros > 0 ? formatUsdFromMicros(u.monthlyQuotaMicros) : '不限'}
                           </span>
                           {u.role !== 'owner' && (
                             <div className="workflow-toolbar">
@@ -644,6 +801,51 @@ export default function OwnerAdminConsole({ onClose, onSettingsChanged }) {
                               <button type="button" className="danger" onClick={() => mutateMember('delete', u)}>删除</button>
                             </div>
                           )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'tenants' && (
+              <div className="td-section-stack">
+                <div className="td-subtle-note">
+                  <strong>SaaS 多租户正交变现总控：</strong>在此管理所有客户空间（<code>Workspace</code>）的套餐档位、充值平台算力点（单向消费不可提现）、独立切换「平台模型池 / 企业加密 BYOK / 个人 BYOK / 白标审稿门面」四大正交开关。
+                </div>
+                <div className="td-card">
+                  <strong>全站租户空间台账（{tenants.length} 个空间）</strong>
+                  {tenants.length === 0 ? (
+                    <p className="workflow-muted">暂无租户空间，首次初始化或新用户验证码登录时将自动创建。</p>
+                  ) : (
+                    <div className="td-list">
+                      {tenants.map((t) => (
+                        <div key={t.id} className="td-list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                          <span>
+                            <strong>{t.name}</strong> · <span className="td-role-tag">{t.planTier}</span>
+                            {' · '}成员 {t.memberCount} 人
+                            {' · '}算力余额 <strong>{formatUsdFromMicros(t.creditBalanceMicros)}</strong>
+                            {' · '}{t.allowTenantByok ? '企业BYOK✓' : '企业BYOK关'} / {t.whiteLabelEnabled ? '白标✓' : '白标关'}
+                          </span>
+                          <div className="workflow-toolbar">
+                            <select
+                              aria-label={`${t.name} 套餐档位`}
+                              value={t.planTier}
+                              onChange={(e) => mutateTenant(t.id, { planTier: e.target.value })}
+                            >
+                              <option value="seed">Seed 体验版</option>
+                              <option value="pro">Pro 专业版</option>
+                              <option value="team">Team 团队版</option>
+                              <option value="enterprise">Enterprise 旗舰</option>
+                            </select>
+                            <button type="button" onClick={() => mutateTenant(t.id, { topupCreditsMicros: 5_000_000 })}>
+                              充值 +$5.00
+                            </button>
+                            <button type="button" onClick={() => mutateTenant(t.id, { allowTenantByok: !t.allowTenantByok })}>
+                              {t.allowTenantByok ? '关企业BYOK' : '开企业BYOK'}
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>

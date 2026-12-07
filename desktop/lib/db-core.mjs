@@ -169,6 +169,171 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
         }
       },
     },
+    {
+      version: 3,
+      name: 'v3_saas_multitenant_iam_and_flywheel',
+      up: (db) => {
+        // 1. Additive columns on existing V1/V2 tables (100% Rollback-Safe Expand pattern)
+        if (!hasColumn(db, 'users', 'email')) db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        if (!hasColumn(db, 'users', 'phone')) db.exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+        if (!hasColumn(db, 'users', 'is_platform_superadmin')) db.exec('ALTER TABLE users ADD COLUMN is_platform_superadmin INTEGER NOT NULL DEFAULT 0')
+        if (!hasColumn(db, 'users', 'must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
+        if (!hasColumn(db, 'users', 'default_workspace_id')) db.exec("ALTER TABLE users ADD COLUMN default_workspace_id TEXT NOT NULL DEFAULT ''")
+
+        if (!hasColumn(db, 'user_sessions', 'active_workspace_id')) {
+          db.exec("ALTER TABLE user_sessions ADD COLUMN active_workspace_id TEXT NOT NULL DEFAULT ''")
+        }
+
+        if (!hasColumn(db, 'web_projects', 'workspace_id')) {
+          db.exec("ALTER TABLE web_projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''")
+        }
+        db.exec('CREATE INDEX IF NOT EXISTS idx_web_projects_workspace ON web_projects(workspace_id, updated_at DESC)')
+
+        if (!hasColumn(db, 'share_links', 'workspace_id')) db.exec("ALTER TABLE share_links ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''")
+        if (!hasColumn(db, 'share_links', 'share_mode')) db.exec("ALTER TABLE share_links ADD COLUMN share_mode TEXT NOT NULL DEFAULT 'proof'")
+        if (!hasColumn(db, 'share_links', 'overlay_layers_json')) db.exec("ALTER TABLE share_links ADD COLUMN overlay_layers_json TEXT NOT NULL DEFAULT '[]'")
+        if (!hasColumn(db, 'share_links', 'brand_name_override')) db.exec("ALTER TABLE share_links ADD COLUMN brand_name_override TEXT NOT NULL DEFAULT ''")
+        if (!hasColumn(db, 'share_links', 'client_locked_at')) db.exec('ALTER TABLE share_links ADD COLUMN client_locked_at TEXT')
+        if (!hasColumn(db, 'share_links', 'client_locked_note')) db.exec("ALTER TABLE share_links ADD COLUMN client_locked_note TEXT NOT NULL DEFAULT ''")
+
+        if (!hasColumn(db, 'usage_ledger', 'workspace_id')) db.exec("ALTER TABLE usage_ledger ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''")
+        if (!hasColumn(db, 'usage_ledger', 'key_track')) db.exec("ALTER TABLE usage_ledger ADD COLUMN key_track TEXT NOT NULL DEFAULT 'default'")
+        if (!hasColumn(db, 'usage_ledger', 'retail_multiplier')) db.exec('ALTER TABLE usage_ledger ADD COLUMN retail_multiplier REAL NOT NULL DEFAULT 1.0')
+        if (!hasColumn(db, 'usage_ledger', 'wallet_deducted_micros')) db.exec('ALTER TABLE usage_ledger ADD COLUMN wallet_deducted_micros INTEGER NOT NULL DEFAULT 0')
+        db.exec('CREATE INDEX IF NOT EXISTS idx_usage_ledger_workspace_time ON usage_ledger(workspace_id, created_at DESC)')
+
+        // 2. Multi-Tenant SaaS Workspaces, Memberships, Invites, Multi-Source Identities, OTP & OIDC SSO
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY,
+            slug TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'personal' CHECK(kind IN ('personal','team')),
+            plan_tier TEXT NOT NULL DEFAULT 'seed' CHECK(plan_tier IN ('seed','pro','team','enterprise')),
+            credit_balance_micros INTEGER NOT NULL DEFAULT 0,
+            seed_expires_at TEXT,
+            monthly_limit_micros INTEGER NOT NULL DEFAULT 0,
+            allow_platform_pool INTEGER NOT NULL DEFAULT 1,
+            allow_tenant_byok INTEGER NOT NULL DEFAULT 0,
+            allow_personal_byok INTEGER NOT NULL DEFAULT 1,
+            white_label_enabled INTEGER NOT NULL DEFAULT 0,
+            sso_enforced INTEGER NOT NULL DEFAULT 0,
+            encrypted_tenant_dek TEXT NOT NULL DEFAULT '',
+            brand_json TEXT NOT NULL DEFAULT 'null',
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended','shredded')),
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_members (
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('owner','admin','creator','viewer')),
+            member_monthly_limit_micros INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','frozen')),
+            joined_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (workspace_id, user_id),
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_workspace_members_user ON workspace_members(user_id);
+
+          CREATE TABLE IF NOT EXISTS workspace_invites (
+            token TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('admin','creator','viewer')),
+            member_monthly_limit_micros INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            max_uses INTEGER NOT NULL DEFAULT 1,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            expires_at TEXT NOT NULL,
+            revoked_at TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_workspace_invites_ws ON workspace_invites(workspace_id, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS user_identities (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            provider_type TEXT NOT NULL CHECK(provider_type IN ('password','email_otp','sms_otp','oidc_sso')),
+            provider_id TEXT NOT NULL DEFAULT 'default',
+            subject_identifier TEXT NOT NULL,
+            verified_at TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            UNIQUE(provider_type, provider_id, subject_identifier),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id);
+
+          CREATE TABLE IF NOT EXISTS auth_challenges (
+            id TEXT PRIMARY KEY,
+            channel TEXT NOT NULL CHECK(channel IN ('email_otp','sms_otp')),
+            target TEXT NOT NULL,
+            purpose TEXT NOT NULL DEFAULT 'login',
+            salt TEXT NOT NULL,
+            code_hash TEXT NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 5,
+            expires_at TEXT NOT NULL,
+            consumed_at TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_auth_challenges_target ON auth_challenges(target, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS tenant_byok_vault (
+            workspace_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL DEFAULT 'azure-openai',
+            base_url TEXT NOT NULL,
+            model TEXT NOT NULL,
+            capability_model TEXT NOT NULL DEFAULT '',
+            api_version TEXT NOT NULL DEFAULT '',
+            auth_header TEXT NOT NULL DEFAULT '',
+            encrypted_api_key TEXT NOT NULL,
+            extra_params_json TEXT NOT NULL DEFAULT '{}',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id)
+          );
+
+          CREATE TABLE IF NOT EXISTS sso_connections (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL UNIQUE,
+            slug TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            email_domain TEXT NOT NULL DEFAULT '',
+            issuer_url TEXT NOT NULL,
+            authorization_endpoint TEXT NOT NULL,
+            token_endpoint TEXT NOT NULL,
+            userinfo_endpoint TEXT NOT NULL DEFAULT '',
+            client_id TEXT NOT NULL,
+            encrypted_client_secret TEXT NOT NULL DEFAULT '',
+            default_role TEXT NOT NULL DEFAULT 'creator' CHECK(default_role IN ('creator','viewer','admin')),
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_sso_email_domain ON sso_connections(email_domain);
+
+          CREATE TABLE IF NOT EXISTS sso_auth_states (
+            state TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            code_verifier TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            consumed_at TEXT,
+            created_at TEXT NOT NULL
+          );
+        `)
+
+        // Promote any existing V1/V2 owner to platform superadmin seamlessly
+        db.exec("UPDATE users SET is_platform_superadmin = 1 WHERE role = 'owner' AND is_platform_superadmin = 0")
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
@@ -246,12 +411,19 @@ export async function fetchAzureManagedIdentityToken(resource = 'https://storage
   return (await res.json()).access_token
 }
 
+export function normalizeStudioMode(rawMode = process.env.STUDIO_MODE) {
+  const m = String(rawMode || '').trim().toLowerCase()
+  if (m === 'saas') return 'saas'
+  if (m === 'web') return 'web'
+  return 'desktop'
+}
+
 export function describeDeploymentTopology(env = process.env) {
   const dbDriver = env.DATABASE_URL ? 'postgres' : 'sqlite-wal'
   const assetDriver = env.ASSET_STORAGE || (env.AZURE_STORAGE_ACCOUNT ? 'azure-blob' : env.S3_BUCKET ? 's3' : 'local-disk')
   const managedIdentity = env.AZURE_USE_MANAGED_IDENTITY === '1' || Boolean(env.IDENTITY_ENDPOINT)
   return {
-    studioMode: env.STUDIO_MODE === 'web' ? 'web' : 'desktop',
+    studioMode: normalizeStudioMode(env.STUDIO_MODE),
     dbDriver,
     assetDriver,
     managedIdentity,
@@ -300,6 +472,9 @@ export function createStudioDatabases(dataDir, options = {}) {
       dailyBudgetMicros: Number(getMeta('daily_budget_micros', '0')),
       monthlyBudgetMicros: Number(getMeta('monthly_budget_micros', '0')),
       defaultUserQuotaMicros: Number(getMeta('default_user_quota_micros', '10000000')),
+      platformRetailMultiplier: Math.max(1.0, Math.min(5.0, Number(getMeta('platform_retail_multiplier', '1.25')) || 1.25)),
+      seedTrialCreditsMicros: Math.max(0, Number(getMeta('seed_trial_credits_micros', '300000')) || 300000),
+      seedTrialValidDays: Math.max(1, Math.min(365, Number(getMeta('seed_trial_valid_days', '30')) || 30)),
       brandSettings: (() => {
         try { return JSON.parse(getMeta('brand_settings', 'null')) } catch { return null }
       })(),
@@ -315,6 +490,16 @@ export function createStudioDatabases(dataDir, options = {}) {
     if (patch.dailyBudgetMicros !== undefined) setMeta('daily_budget_micros', Math.max(0, Math.round(Number(patch.dailyBudgetMicros) || 0)))
     if (patch.monthlyBudgetMicros !== undefined) setMeta('monthly_budget_micros', Math.max(0, Math.round(Number(patch.monthlyBudgetMicros) || 0)))
     if (patch.defaultUserQuotaMicros !== undefined) setMeta('default_user_quota_micros', Math.max(0, Math.round(Number(patch.defaultUserQuotaMicros) || 0)))
+    if (patch.platformRetailMultiplier !== undefined) {
+      const mult = Math.max(1.0, Math.min(5.0, Number(patch.platformRetailMultiplier) || 1.0))
+      setMeta('platform_retail_multiplier', mult.toFixed(2))
+    }
+    if (patch.seedTrialCreditsMicros !== undefined) {
+      setMeta('seed_trial_credits_micros', Math.max(0, Math.round(Number(patch.seedTrialCreditsMicros) || 0)))
+    }
+    if (patch.seedTrialValidDays !== undefined) {
+      setMeta('seed_trial_valid_days', Math.max(1, Math.min(365, Math.round(Number(patch.seedTrialValidDays) || 30))))
+    }
     if (patch.brandSettings !== undefined) setMeta('brand_settings', JSON.stringify(patch.brandSettings))
     if (patch.rateOverrides !== undefined && patch.rateOverrides && typeof patch.rateOverrides === 'object') {
       const cleanRates = {}
@@ -407,7 +592,11 @@ export function createStudioDatabases(dataDir, options = {}) {
     idempotencyKey,
     traceId = generateSortableId('tr'),
     userId = 'local',
+    workspaceId = '',
     billingSource = 'local',
+    keyTrack = 'default',
+    retailMultiplier = 1.0,
+    deductWorkspaceWallet = false,
     provider = 'azure-openai',
     model = 'gpt-image-2.5-flare',
     workflow = 'generate',
@@ -425,23 +614,61 @@ export function createStudioDatabases(dataDir, options = {}) {
     const now = new Date()
     const nowIso = now.toISOString()
     const safeMicros = Math.max(0, Math.round(Number(reservedMicros) || 0))
+    const safeMult = Math.max(1.0, Number(retailMultiplier) || 1.0)
+    let walletDeducted = 0
 
     coreDb.exec('BEGIN IMMEDIATE')
     try {
+      // SaaS Workspace Credit Wallet + Member Monthly Cap enforcement
+      if (workspaceId && deductWorkspaceWallet && billingSource === 'platform') {
+        const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(workspaceId)
+        if (!ws || ws.status !== 'active') {
+          throw Object.assign(new Error('当前工作空间不可用或已被冻结。'), { status: 403 })
+        }
+        if (ws.allow_platform_pool === 0) {
+          throw Object.assign(new Error('当前空间未启用平台算力池，请切换为空间 BYOK 或联系管理员开启。'), { status: 403 })
+        }
+        if (ws.plan_tier === 'seed' && ws.seed_expires_at && Date.parse(ws.seed_expires_at) <= now.getTime()) {
+          throw Object.assign(new Error('创世种子体验算力礼金已到期，请升级空间套餐或充值算力包后继续使用。'), { status: 402 })
+        }
+        if (Number(ws.credit_balance_micros || 0) < safeMicros) {
+          throw Object.assign(new Error('当前空间平台算力余额不足，请充值算力包或切换空间授权的 BYOK 密钥。'), { status: 402 })
+        }
+        if (Number(ws.monthly_limit_micros || 0) > 0) {
+          const mStart = monthStartIso(now)
+          const wsSpentRow = coreDb.prepare(`
+            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+            FROM usage_ledger
+            WHERE workspace_id = ? AND billing_source = 'platform' AND created_at >= ?
+          `).get(workspaceId, mStart)
+          if (Number(wsSpentRow?.used || 0) + safeMicros > Number(ws.monthly_limit_micros)) {
+            throw Object.assign(new Error('已达当前空间月度算力预算上限，请联系空间管理员调整。'), { status: 402 })
+          }
+        }
+        coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros - ?, updated_at = ? WHERE id = ?')
+          .run(safeMicros, nowIso, workspaceId)
+        walletDeducted = safeMicros
+      }
+
+      // Enforce per-member monthly cap (applies to platform pool AND corporate tenant_byok when configured!)
+      if (userQuotaMicros > 0 && (billingSource === 'platform' || keyTrack === 'tenant_byok')) {
+        const mStart = monthStartIso(now)
+        const wsClause = workspaceId ? 'AND workspace_id = ?' : ''
+        const params = workspaceId ? [userId, workspaceId, mStart] : [userId, mStart]
+        const trackClause = keyTrack === 'tenant_byok' ? "AND key_track = 'tenant_byok'" : "AND billing_source = 'platform'"
+        const userSpentRow = coreDb.prepare(`
+          SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
+          FROM usage_ledger
+          WHERE user_id = ? ${wsClause} ${trackClause} AND created_at >= ?
+        `).get(...params)
+        if (Number(userSpentRow?.used || 0) + safeMicros > userQuotaMicros) {
+          throw Object.assign(new Error('当前账号本月配额已达上限，请联系空间管理员调整额度或使用个人会话密钥。'), { status: 402 })
+        }
+      }
+
       if (billingSource === 'platform') {
         const mStart = monthStartIso(now)
         const dStart = dayStartIso(now)
-
-        if (userQuotaMicros > 0) {
-          const userSpentRow = coreDb.prepare(`
-            SELECT COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS used
-            FROM usage_ledger
-            WHERE user_id = ? AND billing_source = 'platform' AND created_at >= ?
-          `).get(userId, mStart)
-          if (Number(userSpentRow?.used || 0) + safeMicros > userQuotaMicros) {
-            throw Object.assign(new Error('当前账号本月平台配额不足，请联系管理员调整或使用个人 BYOK 密钥。'), { status: 402 })
-          }
-        }
 
         if (settings.dailyBudgetMicros > 0) {
           const dailyRow = coreDb.prepare(`
@@ -490,12 +717,12 @@ export function createStudioDatabases(dataDir, options = {}) {
       const id = generateSortableId('ldg')
       coreDb.prepare(`
         INSERT INTO usage_ledger (
-          id, idempotency_key, trace_id, user_id, billing_source, status,
-          provider, model, workflow, image_count, size, quality,
+          id, idempotency_key, trace_id, user_id, workspace_id, billing_source, key_track, retail_multiplier, wallet_deducted_micros,
+          status, provider, model, workflow, image_count, size, quality,
           reserved_usd_micros, settled_usd_micros, cost_source, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, 0, 'declared_estimate', ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, 0, 'declared_estimate', ?)
       `).run(
-        id, idem, traceId, userId, billingSource,
+        id, idem, traceId, userId, String(workspaceId || ''), billingSource, String(keyTrack || billingSource), safeMult, walletDeducted,
         provider, model, workflow, Math.max(1, Number(imageCount) || 1),
         size || '1024x1024', quality || 'auto', safeMicros, nowIso,
       )
@@ -511,28 +738,74 @@ export function createStudioDatabases(dataDir, options = {}) {
     const safeCostSource = costSource === 'verified_usage' ? 'verified_usage' : 'declared_estimate'
     const safeMicros = Math.max(0, Math.round(Number(settledMicros) || 0))
     const nowIso = new Date().toISOString()
-    coreDb.prepare(`
-      UPDATE usage_ledger
-      SET status = 'settled',
-          settled_usd_micros = ?,
-          cost_source = ?,
-          usage_json = ?,
-          settled_at = ?
-      WHERE id = ? AND status = 'reserved'
-    `).run(safeMicros, safeCostSource, JSON.stringify(usageSummary || {}), nowIso, ledgerId)
+
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = coreDb.prepare("SELECT * FROM usage_ledger WHERE id = ? AND status = 'reserved'").get(ledgerId)
+      if (existing) {
+        let finalWalletDeducted = Number(existing.wallet_deducted_micros || 0)
+        if (existing.workspace_id && finalWalletDeducted > 0) {
+          const delta = safeMicros - finalWalletDeducted
+          if (delta < 0) {
+            // Refund unused reservation difference back to workspace wallet!
+            coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros + ?, updated_at = ? WHERE id = ?')
+              .run(Math.abs(delta), nowIso, existing.workspace_id)
+            finalWalletDeducted = safeMicros
+          } else if (delta > 0) {
+            const ws = coreDb.prepare('SELECT credit_balance_micros FROM workspaces WHERE id = ?').get(existing.workspace_id)
+            const extraDeduct = Math.min(Math.max(0, Number(ws?.credit_balance_micros || 0)), delta)
+            if (extraDeduct > 0) {
+              coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros - ?, updated_at = ? WHERE id = ?')
+                .run(extraDeduct, nowIso, existing.workspace_id)
+              finalWalletDeducted += extraDeduct
+            }
+          }
+        }
+        coreDb.prepare(`
+          UPDATE usage_ledger
+          SET status = 'settled',
+              settled_usd_micros = ?,
+              wallet_deducted_micros = ?,
+              cost_source = ?,
+              usage_json = ?,
+              settled_at = ?
+          WHERE id = ? AND status = 'reserved'
+        `).run(safeMicros, finalWalletDeducted, safeCostSource, JSON.stringify(usageSummary || {}), nowIso, ledgerId)
+      }
+      coreDb.exec('COMMIT')
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
     return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
   }
 
   function releaseLedger(ledgerId, reason = 'upstream_failed') {
     const nowIso = new Date().toISOString()
-    coreDb.prepare(`
-      UPDATE usage_ledger
-      SET status = 'released',
-          settled_usd_micros = 0,
-          release_reason = ?,
-          settled_at = ?
-      WHERE id = ? AND status = 'reserved'
-    `).run(String(reason || '').slice(0, 200), nowIso, ledgerId)
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = coreDb.prepare("SELECT * FROM usage_ledger WHERE id = ? AND status = 'reserved'").get(ledgerId)
+      if (existing) {
+        const refund = Number(existing.wallet_deducted_micros || 0)
+        if (existing.workspace_id && refund > 0) {
+          coreDb.prepare('UPDATE workspaces SET credit_balance_micros = credit_balance_micros + ?, updated_at = ? WHERE id = ?')
+            .run(refund, nowIso, existing.workspace_id)
+        }
+        coreDb.prepare(`
+          UPDATE usage_ledger
+          SET status = 'released',
+              settled_usd_micros = 0,
+              wallet_deducted_micros = 0,
+              release_reason = ?,
+              settled_at = ?
+          WHERE id = ? AND status = 'reserved'
+        `).run(String(reason || '').slice(0, 200), nowIso, ledgerId)
+      }
+      coreDb.exec('COMMIT')
+    } catch (err) {
+      coreDb.exec('ROLLBACK')
+      throw err
+    }
     return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
   }
 
@@ -556,23 +829,55 @@ export function createStudioDatabases(dataDir, options = {}) {
     return listCustomModels()
   }
 
-  // --- Read-Only Share Links ---
-  function createShareLink({ projectId = '', ownerUserId = 'local', title = 'Image Studio 作品对比', workflowLabel = '', promptExcerpt = '', beforeDataUrl = '', afterDataUrl, width = 1024, height = 1024, ttlHours = 168, isDemo = false }) {
+  // --- Read-Only & Live-Copy Viral Share Links ---
+  function createShareLink({
+    projectId = '',
+    ownerUserId = 'local',
+    workspaceId = '',
+    title = 'Image Studio 作品对比',
+    workflowLabel = '',
+    promptExcerpt = '',
+    beforeDataUrl = '',
+    afterDataUrl,
+    width = 1024,
+    height = 1024,
+    ttlHours = 168,
+    shareMode = 'proof',
+    overlayLayers = [],
+    brandNameOverride = '',
+    isDemo = false,
+  }) {
     if (!afterDataUrl || !String(afterDataUrl).startsWith('data:image/')) {
       throw Object.assign(new Error('分享需要有效的结果图片数据。'), { status: 400 })
     }
     const token = generateHighEntropyToken(16)
     const now = Date.now()
     const expiresAt = ttlHours > 0 ? new Date(now + ttlHours * 3600_000).toISOString() : null
+    const safeMode = shareMode === 'live_copy' ? 'live_copy' : 'proof'
+    const safeLayers = Array.isArray(overlayLayers)
+      ? overlayLayers.slice(0, 12).map((l) => ({
+          id: String(l?.id || generateHighEntropyToken(6)).slice(0, 24),
+          text: String(l?.text || '').slice(0, 120),
+          xPct: Math.max(2, Math.min(96, Number(l?.xPct) || 50)),
+          yPct: Math.max(4, Math.min(96, Number(l?.yPct) || 18)),
+          fontSize: Math.max(12, Math.min(120, Number(l?.fontSize) || 32)),
+          color: /^#[0-9a-fA-F]{3,8}$/.test(String(l?.color || '')) ? String(l.color) : '#FFFFFF',
+          stroke: Boolean(l?.stroke),
+          pill: Boolean(l?.pill),
+        }))
+      : []
+
     coreDb.prepare(`
       INSERT INTO share_links (
-        token, project_id, owner_user_id, title, workflow_label, prompt_excerpt,
-        before_data_url, after_data_url, width, height, expires_at, created_at, is_demo
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        token, project_id, owner_user_id, workspace_id, title, workflow_label, prompt_excerpt,
+        before_data_url, after_data_url, width, height, expires_at,
+        share_mode, overlay_layers_json, brand_name_override, created_at, is_demo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       token,
       String(projectId || ''),
       String(ownerUserId || 'local'),
+      String(workspaceId || ''),
       String(title || 'Image Studio 作品对比').slice(0, 100),
       String(workflowLabel || '').slice(0, 40),
       String(promptExcerpt || '').slice(0, 280),
@@ -581,10 +886,13 @@ export function createStudioDatabases(dataDir, options = {}) {
       Number(width) || 1024,
       Number(height) || 1024,
       expiresAt,
+      safeMode,
+      JSON.stringify(safeLayers),
+      String(brandNameOverride || '').trim().slice(0, 60),
       new Date(now).toISOString(),
       isDemo ? 1 : 0,
     )
-    return { token, expiresAt }
+    return { token, expiresAt, shareMode: safeMode }
   }
 
   function getActiveShareLink(token, incrementView = false) {
@@ -600,20 +908,40 @@ export function createStudioDatabases(dataDir, options = {}) {
     return row
   }
 
-  function revokeShareLink(token, ownerUserId = null, isAdminOrOwner = false) {
-    const row = coreDb.prepare('SELECT owner_user_id FROM share_links WHERE token = ?').get(String(token || '').trim())
+  function markShareClientLocked(token, { locked = true, note = '', ownerUserId = null, workspaceId = '', isAdminOrOwner = false } = {}) {
+    const row = coreDb.prepare('SELECT owner_user_id, workspace_id FROM share_links WHERE token = ?').get(String(token || '').trim())
     if (!row) throw Object.assign(new Error('分享链接不存在。'), { status: 404 })
-    if (!isAdminOrOwner && ownerUserId && row.owner_user_id !== ownerUserId) {
+    const sameWorkspaceAdmin = Boolean(isAdminOrOwner && (!workspaceId || !row.workspace_id || row.workspace_id === workspaceId))
+    if (!sameWorkspaceAdmin && ownerUserId && row.owner_user_id !== ownerUserId) {
+      throw Object.assign(new Error('无权更新他人的分享定稿状态。'), { status: 403 })
+    }
+    const lockedAt = locked ? new Date().toISOString() : null
+    const cleanNote = locked ? String(note || '微信私聊已确认定稿').trim().slice(0, 100) : ''
+    coreDb.prepare('UPDATE share_links SET client_locked_at = ?, client_locked_note = ? WHERE token = ?')
+      .run(lockedAt, cleanNote, String(token).trim())
+    return { ok: true, clientLockedAt: lockedAt, clientLockedNote: cleanNote }
+  }
+
+  function revokeShareLink(token, ownerUserId = null, isAdminOrOwner = false, workspaceId = '') {
+    const row = coreDb.prepare('SELECT owner_user_id, workspace_id FROM share_links WHERE token = ?').get(String(token || '').trim())
+    if (!row) throw Object.assign(new Error('分享链接不存在。'), { status: 404 })
+    const sameWorkspaceAdmin = Boolean(isAdminOrOwner && (!workspaceId || !row.workspace_id || row.workspace_id === workspaceId))
+    if (!sameWorkspaceAdmin && ownerUserId && row.owner_user_id !== ownerUserId) {
       throw Object.assign(new Error('无权撤回他人的分享链接。'), { status: 403 })
     }
     coreDb.prepare('UPDATE share_links SET revoked_at = ? WHERE token = ?').run(new Date().toISOString(), String(token).trim())
     return { ok: true }
   }
 
-  function listShareLinks(ownerUserId = null, includeAll = false) {
+  function listShareLinks(ownerUserId = null, includeAll = false, workspaceId = '') {
+    if (workspaceId) {
+      return includeAll
+        ? coreDb.prepare('SELECT token, title, workflow_label, share_mode, client_locked_at, client_locked_note, expires_at, revoked_at, view_count, created_at, owner_user_id, workspace_id FROM share_links WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50').all(workspaceId)
+        : coreDb.prepare('SELECT token, title, workflow_label, share_mode, client_locked_at, client_locked_note, expires_at, revoked_at, view_count, created_at, owner_user_id, workspace_id FROM share_links WHERE workspace_id = ? AND owner_user_id = ? ORDER BY created_at DESC LIMIT 50').all(workspaceId, ownerUserId || '')
+    }
     const rows = includeAll || !ownerUserId
-      ? coreDb.prepare('SELECT token, title, workflow_label, expires_at, revoked_at, view_count, created_at, owner_user_id FROM share_links ORDER BY created_at DESC LIMIT 50').all()
-      : coreDb.prepare('SELECT token, title, workflow_label, expires_at, revoked_at, view_count, created_at, owner_user_id FROM share_links WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 50').all(ownerUserId)
+      ? coreDb.prepare('SELECT token, title, workflow_label, share_mode, client_locked_at, client_locked_note, expires_at, revoked_at, view_count, created_at, owner_user_id, workspace_id FROM share_links ORDER BY created_at DESC LIMIT 50').all()
+      : coreDb.prepare('SELECT token, title, workflow_label, share_mode, client_locked_at, client_locked_note, expires_at, revoked_at, view_count, created_at, owner_user_id, workspace_id FROM share_links WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 50').all(ownerUserId)
     return rows
   }
 
@@ -645,15 +973,24 @@ export function createStudioDatabases(dataDir, options = {}) {
     } catch { /* Non-blocking telemetry */ }
   }
 
-  function getTodaySummary(userId = null) {
+  function getTodaySummary(userId = null, workspaceId = '') {
     const now = new Date()
     const dStart = dayStartIso(now)
     const mStart = monthStartIso(now)
     const settings = getSystemSettings()
 
-    const whereUser = userId ? 'AND user_id = ?' : ''
-    const paramsDay = userId ? [dStart, userId] : [dStart]
-    const paramsMonth = userId ? [mStart, userId] : [mStart]
+    const clauses = []
+    const filterArgs = []
+    if (workspaceId) {
+      clauses.push('AND workspace_id = ?')
+      filterArgs.push(workspaceId)
+    } else if (userId) {
+      clauses.push('AND user_id = ?')
+      filterArgs.push(userId)
+    }
+    const extraWhere = clauses.join(' ')
+    const paramsDay = [dStart, ...filterArgs]
+    const paramsMonth = [mStart, ...filterArgs]
 
     const dayRow = coreDb.prepare(`
       SELECT
@@ -662,14 +999,18 @@ export function createStudioDatabases(dataDir, options = {}) {
         COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS todayMicros,
         COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE reserved_usd_micros END), 0) AS maxSinglePeakMicros
       FROM usage_ledger
-      WHERE created_at >= ? ${whereUser}
+      WHERE created_at >= ? ${extraWhere}
     `).get(...paramsDay)
 
     const monthRow = coreDb.prepare(`
       SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS monthMicros
       FROM usage_ledger
-      WHERE created_at >= ? ${whereUser}
+      WHERE created_at >= ? ${extraWhere}
     `).get(...paramsMonth)
+
+    const wsRow = workspaceId
+      ? coreDb.prepare('SELECT credit_balance_micros, plan_tier, seed_expires_at FROM workspaces WHERE id = ?').get(workspaceId)
+      : null
 
     return {
       completedCount: Number(dayRow?.completedCount || 0),
@@ -680,6 +1021,11 @@ export function createStudioDatabases(dataDir, options = {}) {
       dailyBudgetMicros: settings.dailyBudgetMicros,
       monthlyBudgetMicros: settings.monthlyBudgetMicros,
       singlePeakWarnMicros: settings.singlePeakWarnMicros,
+      ...(wsRow ? {
+        workspaceBalanceMicros: Number(wsRow.credit_balance_micros || 0),
+        workspacePlanTier: wsRow.plan_tier,
+        seedExpiresAt: wsRow.seed_expires_at || null,
+      } : {}),
     }
   }
 
@@ -792,18 +1138,28 @@ export function createStudioDatabases(dataDir, options = {}) {
     return safeFormula
   }
 
-  function exportUsageLedgerCsv({ windowHours = 720 } = {}) {
+  function exportUsageLedgerCsv({ windowHours = 720, workspaceId = '' } = {}) {
     const hours = Math.max(1, Math.min(8760, Number(windowHours) || 720))
     const sinceIso = new Date(Date.now() - hours * 3600_000).toISOString()
-    const rows = coreDb.prepare(`
-      SELECT id, trace_id, user_id, billing_source, status, provider, model, workflow,
-             image_count, size, quality, reserved_usd_micros, settled_usd_micros,
-             cost_source, created_at, settled_at
-      FROM usage_ledger
-      WHERE created_at >= ?
-      ORDER BY created_at DESC
-      LIMIT 5000
-    `).all(sinceIso)
+    const rows = workspaceId
+      ? coreDb.prepare(`
+          SELECT id, trace_id, user_id, workspace_id, billing_source, key_track, status, provider, model, workflow,
+                 image_count, size, quality, reserved_usd_micros, settled_usd_micros,
+                 cost_source, created_at, settled_at
+          FROM usage_ledger
+          WHERE created_at >= ? AND workspace_id = ?
+          ORDER BY created_at DESC
+          LIMIT 5000
+        `).all(sinceIso, workspaceId)
+      : coreDb.prepare(`
+          SELECT id, trace_id, user_id, workspace_id, billing_source, key_track, status, provider, model, workflow,
+                 image_count, size, quality, reserved_usd_micros, settled_usd_micros,
+                 cost_source, created_at, settled_at
+          FROM usage_ledger
+          WHERE created_at >= ?
+          ORDER BY created_at DESC
+          LIMIT 5000
+        `).all(sinceIso)
 
     const headers = [
       '时间(UTC)',
@@ -821,15 +1177,22 @@ export function createStudioDatabases(dataDir, options = {}) {
       '成本核验类型',
       '预扣金额(USD)',
       '实结金额(USD)',
+      '空间ID',
+      '密钥轨道',
     ]
     const lines = [headers.join(',')]
     for (const r of rows) {
+      const billingLabel = r.billing_source === 'byok'
+        ? (r.key_track === 'tenant_byok' ? '企业托管BYOK(不扣公池)' : '成员自备BYOK(不扣公池)')
+        : r.billing_source === 'platform'
+          ? '平台统付池'
+          : '本机直连'
       lines.push([
         r.created_at,
         r.id,
         r.trace_id,
         r.user_id,
-        r.billing_source === 'byok' ? '成员自备BYOK(不扣公池)' : r.billing_source === 'platform' ? '平台统付池' : '本机直连',
+        billingLabel,
         r.status,
         r.provider,
         r.model,
@@ -840,6 +1203,8 @@ export function createStudioDatabases(dataDir, options = {}) {
         r.cost_source === 'verified_usage' ? '上游官方实测' : '目录标准估价',
         ((Number(r.reserved_usd_micros) || 0) / 1_000_000).toFixed(4),
         ((Number(r.settled_usd_micros) || 0) / 1_000_000).toFixed(4),
+        r.workspace_id || '',
+        r.key_track || 'default',
       ].map(escapeCsvCell).join(','))
     }
     return `\uFEFF${lines.join('\r\n')}\r\n`
@@ -869,6 +1234,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     deleteCustomModel,
     createShareLink,
     getActiveShareLink,
+    markShareClientLocked,
     revokeShareLink,
     listShareLinks,
     recordBusinessEvent,

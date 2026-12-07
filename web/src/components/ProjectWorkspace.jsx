@@ -8,6 +8,7 @@ import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
 import BrandLogoModal from './workflow/BrandLogoModal.jsx'
 import AppDownloadModal, { writePwaInstallMeta } from './workflow/AppDownloadModal.jsx'
 import OwnerAdminConsole from './workflow/OwnerAdminConsole.jsx'
+import WorkspaceSettingsModal from './workflow/WorkspaceSettingsModal.jsx'
 import WebAuthGate from './workflow/WebAuthGate.jsx'
 import { RateCardModal, TodayStatusBadge } from './workflow/TodayStatusStrip.jsx'
 import { apiFetch, unlockStudioAccess } from '../api.js'
@@ -15,6 +16,13 @@ import { projectStore, libraryStore, embedProjectImages } from '../projectStore.
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
 import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl } from '../../shared/brand-logo.mjs'
+import { formatUsdFromMicros } from '../../shared/finops-estimator.mjs'
+
+function detectUrlInviteToken() {
+  if (typeof window === 'undefined') return ''
+  const m = /^\/invite\/([1-9A-HJ-NP-Za-km-z]{14,36})\/?$/.exec(window.location.pathname)
+  return m ? m[1] : ''
+}
 
 function readInitialTheme() {
   try { return localStorage.getItem('image-studio-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
@@ -31,6 +39,8 @@ export default function ProjectWorkspace() {
   const [downloadHubOpen,setDownloadHubOpen]=useState(false)
   const [rateModalOpen,setRateModalOpen]=useState(false)
   const [adminOpen,setAdminOpen]=useState(false)
+  const [workspaceSettingsOpen,setWorkspaceSettingsOpen]=useState(false)
+  const [pendingInviteToken,setPendingInviteToken]=useState(detectUrlInviteToken)
   const [authInfo,setAuthInfo]=useState(null)
   const [todaySummary,setTodaySummary]=useState(null)
   const [pwaPrompt,setPwaPrompt]=useState(null)
@@ -64,9 +74,13 @@ export default function ProjectWorkspace() {
   const timer = useRef(null)
   const imageCache = useRef(new Map())
   const busyRef = useRef(false)
-  const isWebTeamMode = authInfo?.studioMode === 'web'
-  const isViewerOnly = isWebTeamMode && authInfo?.user?.role === 'viewer'
-  const isOwnerRole = !isWebTeamMode || authInfo?.user?.role === 'owner'
+  const isWebTeamMode = authInfo?.studioMode === 'web' || authInfo?.studioMode === 'saas'
+  const isSaasMode = authInfo?.studioMode === 'saas'
+  const activeWs = authInfo?.activeWorkspace || null
+  const effectiveMemberRole = activeWs?.memberRole || authInfo?.user?.role || 'owner'
+  const isViewerOnly = isWebTeamMode && effectiveMemberRole === 'viewer'
+  const isPlatformSuperadmin = !isWebTeamMode || Boolean(authInfo?.user?.isPlatformSuperadmin) || (authInfo?.studioMode === 'web' && authInfo?.user?.role === 'owner')
+  const canCustomBrand = isPlatformSuperadmin || (Boolean(activeWs?.whiteLabelEnabled) && ['owner', 'admin'].includes(effectiveMemberRole))
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -201,7 +215,8 @@ export default function ProjectWorkspace() {
   }, [])
 
   const bootWorkspace = useCallback(async (currentAuth) => {
-    const store = currentAuth?.studioMode === 'web'
+    const isRemoteAuth = currentAuth?.studioMode === 'web' || currentAuth?.studioMode === 'saas'
+    const store = isRemoteAuth
       ? {
           catalog: async () => {
             const res = await apiFetch('/api/web-projects')
@@ -231,13 +246,18 @@ export default function ProjectWorkspace() {
       } catch (cause) {
         setError(`上次项目未能恢复：${cause.message} 可从列表打开其他项目；原文件未覆盖。`)
       }
-    } else if (currentAuth?.studioMode !== 'web' && !state.initialized && !catalog.projects.length) {
-      const history = await loadHistoryEntries()
-      if (history.length) {
-        const record = { id: crypto.randomUUID(), name: '原有历史', revision: 0, workspace: { schemaVersion: 1, history } }
-        const saved = await store.save(record)
-        apply({ ...record, revision: saved.revision }, true)
-        setProjects([saved])
+    } else {
+      latest.current = null
+      setProject(null)
+      setName('')
+      if (!isRemoteAuth && !state.initialized && !catalog.projects.length) {
+        const history = await loadHistoryEntries()
+        if (history.length) {
+          const record = { id: crypto.randomUUID(), name: '原有历史', revision: 0, workspace: { schemaVersion: 1, history } }
+          const saved = await store.save(record)
+          apply({ ...record, revision: saved.revision }, true)
+          setProjects([saved])
+        }
       }
     }
     if (!state.initialized) state = await libraryStore.update({ type: 'initialize' })
@@ -252,12 +272,29 @@ export default function ProjectWorkspace() {
     async function init() {
       try {
         const authRes = await apiFetch('/api/auth/status').catch(() => null)
-        const authData = authRes && authRes.ok ? await authRes.json() : { studioMode: 'desktop', initialized: true, authenticated: true }
+        let authData = authRes && authRes.ok ? await authRes.json() : { studioMode: 'desktop', initialized: true, authenticated: true }
         if (ignore) return
+
+        const isRemoteAuth = authData.studioMode === 'web' || authData.studioMode === 'saas'
+        const invToken = detectUrlInviteToken()
+        if (isRemoteAuth && authData.authenticated && !authData.requiresPasswordChange && invToken) {
+          const joinRes = await apiFetch('/api/workspaces/current/accept-invite', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: invToken }),
+          }).catch(() => null)
+          if (joinRes?.ok) {
+            const joined = await joinRes.json()
+            authData = { ...authData, activeWorkspace: joined.activeWorkspace, workspaces: joined.workspaces }
+          }
+          setPendingInviteToken('')
+          try { window.history.replaceState(null, '', '/') } catch {}
+        }
+
         setAuthInfo(authData)
         if (authData.brandSettings?.svgDataUrl) setBrandLogo(authData.brandSettings)
-        if (authData.studioMode === 'web' && !authData.authenticated) {
-          setStatus('请登录工作台')
+        if (isRemoteAuth && (!authData.authenticated || authData.requiresPasswordChange)) {
+          setStatus(authData.requiresPasswordChange ? '请设置新口令' : '请登录工作台')
           return
         }
         await bootWorkspace(authData)
@@ -406,7 +443,7 @@ export default function ProjectWorkspace() {
   const applyCustomLogo = (logoSpec) => {
     setBrandLogo(logoSpec)
     try { localStorage.setItem('image-studio-brand-logo', JSON.stringify(logoSpec)) } catch {}
-    if (isOwnerRole) {
+    if (canCustomBrand) {
       apiFetch('/api/brand', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -420,6 +457,44 @@ export default function ProjectWorkspace() {
       }).catch(() => {})
     }
   }
+
+  const handleSwitchTenantWorkspace = async (targetWorkspaceId) => {
+    if (!targetWorkspaceId || busyRef.current || operationLock.current) return
+    setSwitching(true)
+    try {
+      await save()
+      const res = await apiFetch('/api/workspaces/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: targetWorkspaceId }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '切换空间失败')
+      const nextAuth = {
+        ...authInfo,
+        activeWorkspace: data.activeWorkspace,
+        workspaces: data.workspaces || authInfo?.workspaces || [],
+      }
+      setAuthInfo(nextAuth)
+      if (data.activeWorkspace?.whiteLabelEnabled && data.activeWorkspace?.brandSettings?.svgDataUrl) {
+        setBrandLogo(data.activeWorkspace.brandSettings)
+      }
+      await bootWorkspace(nextAuth)
+    } catch (err) {
+      setError(`切换空间未成功：${err.message}`)
+    } finally {
+      setSwitching(false)
+    }
+  }
+
+  const refreshAuthAndWorkspaces = useCallback(async () => {
+    const res = await apiFetch('/api/auth/status').catch(() => null)
+    if (res?.ok) {
+      const next = await res.json()
+      setAuthInfo(next)
+      await bootWorkspace(next)
+    }
+  }, [bootWorkspace])
 
   const triggerPwaInstallWithMeta = async (installMeta) => {
     if (!pwaPrompt) return false
@@ -501,16 +576,37 @@ export default function ProjectWorkspace() {
     || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme)
   const isRevisionConflict = /已被更新/.test(error)
 
-  if (authInfo?.studioMode === 'web' && !authInfo.authenticated && !accessPrompt) {
+  if (isWebTeamMode && (!authInfo.authenticated || authInfo.requiresPasswordChange) && !accessPrompt) {
     return (
       <div className="project-workspace">
         <WebAuthGate
           initialized={authInfo.initialized}
+          studioMode={authInfo.studioMode}
+          forcePasswordChange={Boolean(authInfo.authenticated && authInfo.requiresPasswordChange)}
+          inviteToken={pendingInviteToken}
           brandLogo={brandLogo}
-          onAuthenticated={async (user) => {
-            const nextAuth = { ...authInfo, initialized: true, authenticated: true, user }
-            setAuthInfo(nextAuth)
-            await bootWorkspace(nextAuth)
+          onLogout={authInfo.authenticated ? handleWebLogout : null}
+          onAuthenticated={async (payload) => {
+            if (pendingInviteToken) {
+              setPendingInviteToken('')
+              try { window.history.replaceState(null, '', '/') } catch {}
+            }
+            const statusRes = await apiFetch('/api/auth/status').catch(() => null)
+            const freshAuth = statusRes?.ok
+              ? await statusRes.json()
+              : {
+                  ...authInfo,
+                  initialized: true,
+                  authenticated: true,
+                  requiresPasswordChange: Boolean(payload?.requiresPasswordChange || payload?.user?.mustChangePassword),
+                  user: payload?.user || payload,
+                  activeWorkspace: payload?.activeWorkspace || authInfo?.activeWorkspace,
+                  workspaces: payload?.workspaces || authInfo?.workspaces || [],
+                }
+            setAuthInfo(freshAuth)
+            if (!freshAuth.requiresPasswordChange) {
+              await bootWorkspace(freshAuth)
+            }
           }}
         />
       </div>
@@ -524,12 +620,49 @@ export default function ProjectWorkspace() {
           type="button"
           className="compact-brand"
           aria-label={effectiveBrandName}
-          title={isOwnerRole ? '点击定制品牌 Logo 与全站换肤' : effectiveBrandName}
-          onClick={() => { if (isOwnerRole) setLogoModalOpen(true) }}
+          title={canCustomBrand ? '点击定制品牌 Logo 与全站换肤' : effectiveBrandName}
+          onClick={() => { if (canCustomBrand) setLogoModalOpen(true) }}
         >
           <img src={effectiveLogoUrl} alt="" className="compact-brand-img" aria-hidden="true" />
           <span>{effectiveBrandName}</span>
         </button>
+
+        {isWebTeamMode && activeWs && (isSaasMode || (authInfo?.workspaces?.length || 0) > 1) && (
+          <ToolbarMenu
+            ariaLabel="切换工作空间"
+            align="left"
+            className="workspace-switcher-trigger"
+            label={
+              <>
+                <span className="workspace-current-name">{activeWs.name}</span>
+                <kbd>{activeWs.planTier}</kbd>
+                <span aria-hidden="true">⌄</span>
+              </>
+            }
+          >
+            {(close) => (
+              <>
+                <span className="popover-heading">
+                  切换空间（当前算力 {formatUsdFromMicros(activeWs.creditBalanceMicros)}）
+                </span>
+                {(authInfo?.workspaces || []).map((ws) => (
+                  <button
+                    key={ws.id}
+                    disabled={switching || ws.id === activeWs.id}
+                    onClick={() => { close(); handleSwitchTenantWorkspace(ws.id) }}
+                  >
+                    <span>{ws.name}</span>
+                    <kbd>{ws.id === activeWs.id ? '当前' : ws.planTier}</kbd>
+                  </button>
+                ))}
+                <div className="popover-divider" />
+                <button onClick={() => { close(); setWorkspaceSettingsOpen(true) }}>
+                  空间成员、密钥与新建空间…
+                </button>
+              </>
+            )}
+          </ToolbarMenu>
+        )}
 
         <ToolbarMenu ariaLabel="项目菜单" align="left" className="project-switcher" disabled={!ready || switching} label={<><span className="project-current-name" title={name || '选择项目'}>{project?name || '未命名项目':'选择项目'}</span><span aria-hidden="true">⌄</span></>}>
           {close=><><span className="popover-heading">当前工作项目</span>
@@ -568,16 +701,22 @@ export default function ProjectWorkspace() {
 
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
             {close=><>
-              <span className="popover-heading">多端应用、品牌与治理</span>
+              <span className="popover-heading">多端应用、空间与治理</span>
               <button onClick={()=>{close();setDownloadHubOpen(true)}}>
                 <span>应用下载与多端安装</span>
                 <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
               </button>
-              {isOwnerRole && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
+              {isWebTeamMode && activeWs && (
+                <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
+                  <span>空间成员、密钥与 SSO</span>
+                  <kbd>{activeWs.planTier}</kbd>
+                </button>
+              )}
+              {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
               <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
               <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
-              {isOwnerRole && <button onClick={()=>{close();setAdminOpen(true)}}>系统治理与对账台</button>}
-              {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.username} · {authInfo?.user?.role}）</button></>}
+              {isPlatformSuperadmin && <button onClick={()=>{close();setAdminOpen(true)}}>系统治理与对账台</button>}
+              {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.displayName || authInfo?.user?.username} · {effectiveMemberRole}）</button></>}
             </>}
           </ToolbarMenu>
         </div>
@@ -622,12 +761,20 @@ export default function ProjectWorkspace() {
           pwaPrompt={pwaPrompt}
           isStandalonePwa={isStandalonePwa}
           onTriggerPwaInstall={triggerPwaInstallWithMeta}
-          onOpenBrandStudio={isOwnerRole ? () => setLogoModalOpen(true) : null}
+          onOpenBrandStudio={canCustomBrand ? () => setLogoModalOpen(true) : null}
           onClose={() => setDownloadHubOpen(false)}
         />
       )}
       {rateModalOpen && <RateCardModal onClose={()=>setRateModalOpen(false)} onSaved={()=>refreshTodaySummary()}/>}
-      {adminOpen && isOwnerRole && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
+      {workspaceSettingsOpen && activeWs && (
+        <WorkspaceSettingsModal
+          workspace={activeWs}
+          user={authInfo?.user}
+          onWorkspaceChanged={refreshAuthAndWorkspaces}
+          onClose={() => setWorkspaceSettingsOpen(false)}
+        />
+      )}
+      {adminOpen && isPlatformSuperadmin && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 
     </div>

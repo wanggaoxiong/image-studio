@@ -25,11 +25,13 @@ export default function ShareDialog({
   beforeUrl = '',
   afterUrl = '',
   promptExcerpt = '',
+  overlayLayers = [],
   width = 1024,
   height = 1024,
   onClose,
 }) {
   const [activeTarget, setActiveTarget] = useState('after') // 'after' | 'before'
+  const [shareMode, setShareMode] = useState('proof') // 'proof' | 'live_copy'
   const [ttlHours, setTtlHours] = useState(168)
   const [busy, setBusy] = useState(false)
   const [copyImgState, setCopyImgState] = useState('')
@@ -121,6 +123,8 @@ export default function ShareDialog({
           width,
           height,
           ttlHours: Number(ttlHours),
+          shareMode,
+          overlayLayers,
         }),
       })
       const data = await res.json()
@@ -138,6 +142,24 @@ export default function ShareDialog({
     const result = await copyTextSafely(url)
     setCopyLinkMsg(result.ok ? '✓ 已复制链接' : (result.error || '请手动复制'))
     if (result.ok) setTimeout(() => setCopyLinkMsg(''), 2400)
+  }
+
+  async function handleToggleClientLock(item) {
+    setBusy(true)
+    try {
+      await apiFetch('/api/shares/lock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: item.token,
+          locked: !item.client_locked_at,
+          note: '微信私聊已确认定稿',
+        }),
+      })
+      await loadShares()
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function handleRevoke(token) {
@@ -221,8 +243,25 @@ export default function ShareDialog({
           </div>
 
           <div className="share-clean-link-card">
-            <strong>只读审阅短链（发客户/群聊免传原文件）</strong>
-            <p className="workflow-muted">对方在微信点开即可查看高清大图（含前后切换）并长按保存，支持随时一键撤回。</p>
+            <strong>商业交付与微信审稿短链（保面子零 AI 水印）</strong>
+            <p className="workflow-muted">支持「高清防伪审稿页」或「锁死底图 · 开放客户自助改促销字活卡（零算力消耗）」，随时可撤回。</p>
+
+            <div className="mode-switch-bar" style={{ marginBottom: 4 }}>
+              <button
+                type="button"
+                className={`mode-pill ${shareMode === 'proof' ? 'active' : ''}`}
+                onClick={() => setShareMode('proof')}
+              >
+                🛡️ 白标审稿页
+              </button>
+              <button
+                type="button"
+                className={`mode-pill ${shareMode === 'live_copy' ? 'active' : ''}`}
+                onClick={() => setShareMode('live_copy')}
+              >
+                ✨ 免PS客户改字活卡
+              </button>
+            </div>
 
             <div className="share-create-row">
               <label className="td-field">
@@ -234,7 +273,7 @@ export default function ShareDialog({
                 </select>
               </label>
               <button type="button" className="secondary-btn" disabled={busy || !afterUrl} onClick={handleCreateLink}>
-                {busy ? '生成中…' : '生成只读短链'}
+                {busy ? '生成中…' : (shareMode === 'live_copy' ? '生成改字活卡链接' : '生成审稿短链')}
               </button>
             </div>
 
@@ -254,11 +293,21 @@ export default function ShareDialog({
 
             {shares.filter((s) => !s.revoked_at).length > 0 && (
               <div className="td-list" style={{ marginTop: 8 }}>
-                <small className="workflow-muted">生效中的分享链接</small>
+                <small className="workflow-muted">生效中的交付链接（支持微信私聊确认后一键代锁版）</small>
                 {shares.filter((s) => !s.revoked_at).slice(0, 5).map((item) => (
-                  <div key={item.token} className="td-list-row">
-                    <span>{item.title} · 已读 {item.view_count || 0} 次</span>
-                    <button type="button" className="danger" onClick={() => handleRevoke(item.token)}>撤回</button>
+                  <div key={item.token} className="td-list-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    <span>
+                      {item.title}
+                      {item.share_mode === 'live_copy' ? ' · 改字活卡' : ''}
+                      {' · '}已读 {item.view_count || 0} 次
+                      {item.client_locked_at ? ' · ✓已定稿' : ''}
+                    </span>
+                    <div className="workflow-toolbar">
+                      <button type="button" onClick={() => handleToggleClientLock(item)}>
+                        {item.client_locked_at ? '取消定稿标' : '微信已拍板'}
+                      </button>
+                      <button type="button" className="danger" onClick={() => handleRevoke(item.token)}>撤回</button>
+                    </div>
                   </div>
                 ))}
               </div>

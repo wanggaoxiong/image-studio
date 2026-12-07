@@ -370,13 +370,20 @@
 .admin-table th,.admin-table td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
 
 .web-auth-gate{min-height:100dvh;display:grid;place-items:center;padding:20px;background:var(--bg)}
-.web-auth-card{width:min(420px,100%);padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--panel);box-shadow:var(--shadow);display:grid;gap:14px}
+.web-auth-card{width:min(440px,100%);min-width:0;padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--panel);box-shadow:var(--shadow);display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.auth-mode-tabs{grid-template-columns:repeat(3,minmax(0,1fr))!important;margin-bottom:2px}
+.otp-input-row{display:flex;gap:8px;align-items:center;min-width:0}
+.otp-input-row input{flex:1;min-width:0}
+.otp-input-row button{white-space:nowrap;flex-shrink:0}
+.workspace-switcher-trigger{max-width:200px;min-width:0}
+.workspace-current-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px}
+.workspace-switcher-trigger kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;padding:1px 5px;border-radius:5px;background:var(--panel);color:var(--muted)}
 .web-auth-header{display:flex;align-items:center;gap:12px}
 .web-auth-logo{width:40px;height:40px;border-radius:10px;flex-shrink:0}
 .web-auth-card h2{margin:0 0 4px;font-size:19px}
 .web-auth-card p{margin:0;text-wrap:pretty;font-size:12px;color:var(--muted)}
-.web-auth-card form{display:grid;gap:12px}
-.web-auth-card label{display:grid;gap:5px;font-size:12px}
+.web-auth-card form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.web-auth-card label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-size:12px;min-width:0}
 .project-home-brand{display:flex;align-items:center;gap:12px;margin-bottom:8px}
 .project-home-logo{width:36px;height:36px;border-radius:9px}
 
@@ -395,6 +402,10 @@
   .logo-candidate-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
+  .web-auth-gate { padding: 12px; }
+  .web-auth-card { padding: 16px; }
+  .otp-input-row { flex-wrap: wrap; }
+  .otp-input-row button { width: 100%; justify-content: center; }
   .admin-table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; white-space: nowrap; }
   .edge-popover-card { position: fixed; left: 16px; right: 16px; top: auto; width: auto; }
   .td-modal-header, .share-clean-head, .arena-run-cluster { flex-wrap: wrap; }
