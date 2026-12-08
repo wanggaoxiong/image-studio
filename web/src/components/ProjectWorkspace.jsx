@@ -69,6 +69,11 @@ export default function ProjectWorkspace() {
   const [todaySummary,setTodaySummary]=useState(null)
   const [pwaPrompt,setPwaPrompt]=useState(null)
   const [isStandalonePwa,setIsStandalonePwa]=useState(()=>typeof window!=='undefined' && Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true))
+  const [otaUpdateReady,setOtaUpdateReady]=useState(null)
+  const [nativeReleaseUpdate,setNativeReleaseUpdate]=useState(null)
+  const initialBuildIdRef=useRef('')
+  const ratesRevisionRef=useRef(0)
+  const configRevisionRef=useRef(0)
   const syncChannelRef=useRef(null)
   const tabIdRef=useRef(()=>crypto.randomUUID())
   const [renaming,setRenaming]=useState(false)
@@ -176,7 +181,12 @@ export default function ProjectWorkspace() {
   }, [])
 
   const refreshTodaySummary = useCallback(() => {
-    apiFetch('/api/finops/today').then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setTodaySummary(d) }).catch(() => {})
+    apiFetch('/api/finops/today').then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (d) {
+        setTodaySummary(d)
+        if (d.ratesRevision) ratesRevisionRef.current = d.ratesRevision
+      }
+    }).catch(() => {})
   }, [])
 
   const activeStore = useCallback(() => {
@@ -593,6 +603,113 @@ export default function ProjectWorkspace() {
     }
   }, [bootWorkspace])
 
+  const purgeServiceWorkerAndReload = useCallback(async () => {
+    try { await save() } catch {}
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        await new Promise((resolve) => {
+          const ch = new MessageChannel()
+          const timerId = setTimeout(resolve, 600)
+          ch.port1.onmessage = () => { clearTimeout(timerId); resolve() }
+          navigator.serviceWorker.controller.postMessage({ type: 'PURGE_AND_ACTIVATE' }, [ch.port2])
+        })
+      }
+    } catch {}
+    window.location.reload()
+  }, [save])
+
+  // Three-Layer Lossless OTA Engine:
+  // Layer 1: `<1s` zero-reload price & config sync on foreground wake (`visibilitychange` / `focus`) + 3min heartbeat
+  // Layer 2: Lossless Web/PWA code hot-reload when completely idle, or gentle top-bar update pill when busy/editing
+  // Layer 3: Native Electron desktop GitHub Release update check
+  useEffect(() => {
+    let disposed = false
+    const checkSystemPulse = async () => {
+      const res = await apiFetch('/api/system/pulse').catch(() => null)
+      if (!res?.ok || disposed) return
+      const pulse = await res.json().catch(() => null)
+      if (!pulse || disposed) return
+
+      if (!initialBuildIdRef.current && pulse.appBuildId) {
+        initialBuildIdRef.current = pulse.appBuildId
+      }
+      if (!ratesRevisionRef.current && pulse.ratesRevision) {
+        ratesRevisionRef.current = pulse.ratesRevision
+      }
+      if (!configRevisionRef.current && pulse.configRevision) {
+        configRevisionRef.current = pulse.configRevision
+      }
+
+      // Layer 1: Zero-reload Credit Pricing & Config hot sync
+      const ratesChanged = pulse.ratesRevision && pulse.ratesRevision !== ratesRevisionRef.current
+      const configChanged = pulse.configRevision && pulse.configRevision !== configRevisionRef.current
+      if (ratesChanged || configChanged) {
+        ratesRevisionRef.current = pulse.ratesRevision || ratesRevisionRef.current
+        configRevisionRef.current = pulse.configRevision || configRevisionRef.current
+        refreshTodaySummary()
+        window.dispatchEvent(new CustomEvent('studio:rates-updated', { detail: pulse }))
+        if (configChanged) {
+          apiFetch('/api/auth/status').then((r) => (r.ok ? r.json() : null)).then((next) => {
+            if (next && !disposed) {
+              setAuthInfo(next)
+              if (next.brandSettings) setBrandLogo(next.brandSettings)
+            }
+          }).catch(() => {})
+        }
+      }
+
+      // Layer 2: Installed PWA / Web App UI bundle OTA
+      if (
+        !window.desktopBridge &&
+        initialBuildIdRef.current &&
+        pulse.appBuildId &&
+        pulse.appBuildId !== initialBuildIdRef.current
+      ) {
+        const activeTag = typeof document !== 'undefined' ? document.activeElement?.tagName : ''
+        const isTyping = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)
+        const hasOpenModal = typeof document !== 'undefined' && Boolean(document.querySelector('.workflow-modal'))
+        const isCompletelyIdle = !busyRef.current && !operationLock.current && !isTyping && !hasOpenModal
+        if (isCompletelyIdle) {
+          purgeServiceWorkerAndReload()
+        } else {
+          setOtaUpdateReady(pulse)
+        }
+      }
+    }
+
+    checkSystemPulse()
+    const onWake = () => {
+      if (document.visibilityState === 'visible') checkSystemPulse()
+    }
+    document.addEventListener('visibilitychange', onWake)
+    window.addEventListener('focus', checkSystemPulse)
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') checkSystemPulse()
+    }, 180_000)
+
+    // Layer 3: Native Electron Desktop Release Check (0 code-signing cert required)
+    if (typeof window !== 'undefined' && window.desktopBridge) {
+      apiFetch('/api/admin/releases').then((r) => (r.ok ? r.json() : null)).then(async (relData) => {
+        if (disposed || !relData?.releases?.length) return
+        const vRes = await apiFetch('/api/system/version').catch(() => null)
+        const vJson = vRes?.ok ? await vRes.json() : null
+        const currVer = String(vJson?.version || '').replace(/^v/, '')
+        const latestRel = relData.releases.find((r) => !r.prerelease) || relData.releases[0]
+        const latestVer = String(latestRel?.tag || '').replace(/^v/, '')
+        if (currVer && latestVer && latestVer !== currVer && latestVer.localeCompare(currVer, undefined, { numeric: true }) > 0) {
+          setNativeReleaseUpdate({ version: latestVer, url: latestRel.htmlUrl })
+        }
+      }).catch(() => {})
+    }
+
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', onWake)
+      window.removeEventListener('focus', checkSystemPulse)
+      clearInterval(intervalId)
+    }
+  }, [purgeServiceWorkerAndReload, refreshTodaySummary])
+
   const triggerPwaInstallWithMeta = async (installMeta) => {
     if (!pwaPrompt) return false
     pwaPrompt.prompt()
@@ -824,6 +941,26 @@ export default function ProjectWorkspace() {
         {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
 
         <div className="appbar-right">
+          {otaUpdateReady && (
+            <button
+              type="button"
+              className="ota-update-pill"
+              onClick={purgeServiceWorkerAndReload}
+              title={`检测到新版本 ${otaUpdateReady.version || ''}，点击自动保存当前进度并无损热更新`}
+            >
+              ✦ 新版就绪 · 更新
+            </button>
+          )}
+          {nativeReleaseUpdate && !otaUpdateReady && (
+            <button
+              type="button"
+              className="ota-update-pill"
+              onClick={() => setDownloadHubOpen(true)}
+              title={`桌面客户端 v${nativeReleaseUpdate.version} 已发布，点击下载更新`}
+            >
+              ✦ 客户端 v{nativeReleaseUpdate.version}
+            </button>
+          )}
           <TodayStatusBadge
             summary={todaySummary}
             canEditRateCard={!isWebTeamMode || isPlatformSuperadmin}

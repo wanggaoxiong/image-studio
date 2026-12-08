@@ -36,17 +36,22 @@ export default function CompareArenaModal({
   const [customModels, setCustomModels] = useState([])
 
   useEffect(() => {
-    apiFetch('/api/finops/rates').then((r) => (r.ok ? r.json() : null)).then((d) => {
-      if (!d) return
-      // Strict Fail-Closed: ONLY Platform Founder / Local Desktop (`canViewUsd === true`) sees USD or rate edit button; all other roles strictly see Credits (`retailRates`)!
-      const isFounderOrLocal = Boolean(d.canViewUsd)
-      setCanEditRates(Boolean(isFounderOrLocal && d.canEdit))
-      setShowUsdPricing(isFounderOrLocal)
-      setRateOverrides(isFounderOrLocal ? (d.effectiveRates || d.rateOverrides || {}) : (d.retailRates || d.effectiveRates || {}))
-    }).catch(() => {})
+    const fetchLatestRates = () => {
+      apiFetch('/api/finops/rates').then((r) => (r.ok ? r.json() : null)).then((d) => {
+        if (!d) return
+        // Strict Fail-Closed: ONLY Platform Founder / Local Desktop (`canViewUsd === true`) sees USD or rate edit button; all other roles strictly see Credits (`retailRates`)!
+        const isFounderOrLocal = Boolean(d.canViewUsd)
+        setCanEditRates(Boolean(isFounderOrLocal && d.canEdit))
+        setShowUsdPricing(isFounderOrLocal)
+        setRateOverrides(isFounderOrLocal ? (d.effectiveRates || d.rateOverrides || {}) : (d.retailRates || d.effectiveRates || {}))
+      }).catch(() => {})
+    }
+    fetchLatestRates()
     apiFetch('/api/providers').then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (d?.customModels) setCustomModels(d.customModels)
     }).catch(() => {})
+    window.addEventListener('studio:rates-updated', fetchLatestRates)
+    return () => window.removeEventListener('studio:rates-updated', fetchLatestRates)
   }, [])
 
   // Build unified schedulable drawing model matrix from saved environments + current gateway's available models!

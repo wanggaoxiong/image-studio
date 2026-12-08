@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react'
 import { useVoiceDictation } from './VoiceDraftCapsule.jsx'
+import LayeredPosterOverlay from './LayeredPosterOverlay.jsx'
 import ShareDialog from './ShareDialog.jsx'
 import { executeCloudflareSafeImageJob } from '../../api.js'
 import { industrySceneOptions } from '../../../shared/industry-scenes.mjs'
+import { buildInSceneTextPrompt, IN_SCENE_TEXT_MATERIALS } from '../../../shared/layered-canvas.mjs'
 
 const MOBILE_ASPECTS = [
   ['1024x1024', '1:1 方图'],
@@ -55,6 +57,9 @@ export default function MobileLiteStudio({
   const [presetSheetOpen, setPresetSheetOpen] = useState(false)
   const [holdingOriginal, setHoldingOriginal] = useState(false)
   const [touchMaskMode, setTouchMaskMode] = useState(false)
+  const [textOverlayOpen, setTextOverlayOpen] = useState(false)
+  const [inSceneText, setInSceneText] = useState('')
+  const [inSceneMaterialId, setInSceneMaterialId] = useState('silkscreen')
   const [hasTouchStrokes, setHasTouchStrokes] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -135,24 +140,47 @@ export default function MobileLiteStudio({
     return out.toDataURL('image/png')
   }
 
+  function handleUpdateActiveLayers(nextLayers) {
+    if (!activeEntry) return
+    const nextHistory = history.map((item, idx) => (idx === activeIdx ? { ...item, overlayLayers: nextLayers } : item))
+    setHistory(nextHistory)
+    onWorkspaceChange?.({
+      ...initialWorkspace,
+      schemaVersion: 1,
+      prompt,
+      history: nextHistory,
+    })
+  }
+
   async function handleSubmit(e) {
     e?.preventDefault()
     if (busy || readOnly) return
     const effectiveBaseUrl = touchMaskMode ? (activeEntry?.afterUrl || sourcePhoto?.dataUrl) : sourcePhoto?.dataUrl
     const isEdit = Boolean(effectiveBaseUrl)
     const fallbackGuidance = isEdit ? activeScene?.guidance?.redesign : activeScene?.guidance?.generate
-    const composedPrompt = prompt.trim() || fallbackGuidance || '高级商业静物摄影，柔和自然侧逆光，主体细节真实锐利'
+    const baseComposed = prompt.trim() || fallbackGuidance || '高级商业静物摄影，柔和自然侧逆光，主体细节真实锐利'
+    const maskDataUrl = touchMaskMode && hasTouchStrokes ? exportTouchMaskDataUrl() : ''
+    const composedPrompt = inSceneText.trim()
+      ? buildInSceneTextPrompt({
+          basePrompt: baseComposed,
+          targetText: inSceneText.trim(),
+          materialId: inSceneMaterialId,
+          mode: isEdit && maskDataUrl ? 'imprint' : 'generate',
+          placementHint: isEdit && maskDataUrl ? prompt.trim() : '',
+        })
+      : baseComposed
 
     setBusy(true)
     setNotice(null)
     setStageHint(isEdit ? '正在锁真品精修…' : '正在生成…')
     try {
-      const maskDataUrl = touchMaskMode && hasTouchStrokes ? exportTouchMaskDataUrl() : ''
       const payload = isEdit
         ? {
             idempotencyKey: crypto.randomUUID(),
             workflow: touchMaskMode ? 'retouch' : 'redesign',
-            prompt: `${composedPrompt}。严禁改变商品主体原始包装文字、Logo与几何比例。`,
+            prompt: inSceneText.trim() && maskDataUrl
+              ? composedPrompt
+              : `${composedPrompt}。严禁改变商品主体原始包装文字、Logo与几何比例。`,
             size,
             quality: 'auto',
             n: 1,
@@ -243,6 +271,19 @@ export default function MobileLiteStudio({
           <div className="mobile-canvas-frame">
             <div className="mobile-img-container">
               <img src={displayUrl} alt={projectName} className="mobile-stage-img" />
+              {!touchMaskMode && !holdingOriginal && activeEntry && (textOverlayOpen || (activeEntry.overlayLayers?.length > 0)) && (
+                <LayeredPosterOverlay
+                  imageUrl={displayUrl}
+                  width={activeEntry.width || 1024}
+                  height={activeEntry.height || 1024}
+                  layers={activeEntry.overlayLayers || []}
+                  promptHint={activeEntry.prompt || prompt}
+                  brandName={brandName}
+                  compactMobile
+                  busy={busy}
+                  onChange={handleUpdateActiveLayers}
+                />
+              )}
               {touchMaskMode && (
                 <canvas
                   ref={maskCanvasRef}
@@ -269,11 +310,24 @@ export default function MobileLiteStudio({
                   按住看原图
                 </button>
               )}
+              {!readOnly && activeEntry && !touchMaskMode && (
+                <button
+                  type="button"
+                  aria-pressed={textOverlayOpen}
+                  onClick={() => setTextOverlayOpen((v) => !v)}
+                >
+                  {textOverlayOpen ? '收起文字栏' : '加字排版'}
+                </button>
+              )}
               {!readOnly && (
                 <button
                   type="button"
                   aria-pressed={touchMaskMode}
-                  onClick={() => { setTouchMaskMode((v) => !v); clearMaskCanvas() }}
+                  onClick={() => {
+                    setTouchMaskMode((v) => !v)
+                    setTextOverlayOpen(false)
+                    clearMaskCanvas()
+                  }}
                 >
                   {touchMaskMode ? '退出涂抹' : '涂抹改图'}
                 </button>
@@ -338,6 +392,26 @@ export default function MobileLiteStudio({
                     {sc.label}
                   </button>
                 ))}
+              </div>
+            </div>
+            <div className="mobile-sheet-row">
+              <span>AI 材质融合印字（选填，留空则不印字）</span>
+              <div className="mobile-inscene-row">
+                <select
+                  aria-label="手机端入画文字材质"
+                  value={inSceneMaterialId}
+                  onChange={(e) => setInSceneMaterialId(e.target.value)}
+                >
+                  {IN_SCENE_TEXT_MATERIALS.map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={inSceneText}
+                  onChange={(e) => setInSceneText(e.target.value)}
+                  placeholder="如 SLOW LIVING / 新品名"
+                />
               </div>
             </div>
           </section>
@@ -434,6 +508,7 @@ export default function MobileLiteStudio({
           brandName={brandName}
           beforeUrl={activeEntry?.beforeUrl || sourcePhoto?.dataUrl || ''}
           afterUrl={displayUrl}
+          overlayLayers={activeEntry?.overlayLayers || []}
           width={activeEntry?.width || 1024}
           height={activeEntry?.height || 1024}
           onClose={() => setShareOpen(false)}

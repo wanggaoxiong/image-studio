@@ -2,7 +2,7 @@
 // SECURITY REDLINE: Caches ONLY L0 public static shell assets.
 // NEVER intercepts or caches /api/*, /s/*, or any user/project media payloads.
 
-const CACHE_NAME = 'image-studio-shell-v2'
+const CACHE_NAME = 'image-studio-shell-v3'
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/apple-touch-icon.png']
 
 self.addEventListener('install', (event) => {
@@ -19,6 +19,24 @@ self.addEventListener('activate', (event) => {
     ),
   )
   self.clients.claim()
+})
+
+self.addEventListener('message', (event) => {
+  const msg = event.data
+  if (!msg || typeof msg !== 'object') return
+  if (msg.type === 'PURGE_AND_ACTIVATE') {
+    event.waitUntil(
+      caches.keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .then(() => self.skipWaiting())
+        .then(() => {
+          event.ports?.[0]?.postMessage({ ok: true })
+        })
+        .catch(() => {
+          event.ports?.[0]?.postMessage({ ok: false })
+        }),
+    )
+  }
 })
 
 self.addEventListener('fetch', (event) => {

@@ -1,5 +1,6 @@
-// Hybrid Layered Studio: LLM/Deterministic Layout Director + Clean-Plate Prompt Compiler + Vector SVG Overlay Renderer.
-// Solves AI image model typography corruption and non-editable text layers across all providers (Sunburst, 2.6, MAI, FLUX).
+// Hybrid Dual-Mode Typography Studio:
+// Mode A: Designer Vector Typography Overlay ($0, 100% crisp & editable, multiline, align, tracking, leading, vertical CJK, rotation, opacity, $0 negative-space auto-layout & WCAG contrast)
+// Mode B: AI In-Scene Material Text Rendering (curved bottle silkscreen, gold foil emboss, neon tube, embroidery, wood/stone engraving, 3D acrylic + local mask imprint/erase)
 
 function escapeXml(value) {
   return String(value || '')
@@ -8,6 +9,216 @@ function escapeXml(value) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;')
+}
+
+export const IN_SCENE_TEXT_MATERIALS = Object.freeze([
+  {
+    id: 'silkscreen',
+    label: '丝印磨砂',
+    shortDesc: '瓶身/管体丝印，贴合曲面透视与漫反射',
+    promptRule: '采用高端丝网印刷工艺直接印制在物体主表面，文字边缘微磨砂油墨质感，严格贴合器皿/包装的三维曲面弧度、镜头景深与自然受光漫反射，绝不平浮。',
+  },
+  {
+    id: 'gold_foil',
+    label: '烫金压凹',
+    shortDesc: '礼盒/书封/皮具金属烫金与压痕高光',
+    promptRule: '采用奢品烫金压凹（Gold Foil Stamping & Debossing）工艺印在表面材质上，呈现真实暖金金属镜面微高光与纸张/皮革边缘微下陷阴影。',
+  },
+  {
+    id: 'neon',
+    label: '霓虹发光',
+    shortDesc: '橱窗/吧台玻璃灯管与环境光晕',
+    promptRule: '由真实弯曲玻璃霓虹灯管构成的发光字，具有物理灯管支架细节，并向周围墙面与空气投射柔和真实的环境辉光反射。',
+  },
+  {
+    id: 'embroidery',
+    label: '织物刺绣',
+    shortDesc: '服饰/帆布/亚麻立体丝线针脚',
+    promptRule: '采用精细立体棉麻丝线刺绣工艺缝制在织物表面，可见细腻真实的丝线纹理走向、布料微褶皱跟随与针脚微投影。',
+  },
+  {
+    id: 'engraved',
+    label: '木石雕刻',
+    shortDesc: '原木/洞石/金属内凹蚀刻投影',
+    promptRule: '直接内凹雕刻/激光蚀刻于木质、石材或拉丝金属表面内部，凹槽内侧带有真实材质肌理与侧向自然光投射的内阴影。',
+  },
+  {
+    id: 'acrylic_3d',
+    label: '立体亚克力',
+    shortDesc: '展台/门头半透明磨砂立体字块',
+    promptRule: '采用实体厚度磨砂半透明亚克力/金属立体字块，稳固立于台面或墙面，具备真实物理厚度、边缘折射高光与柔和接触阴影。',
+  },
+])
+
+export function evaluateInSceneTextGuardrail(rawText = '') {
+  const clean = String(rawText || '').trim()
+  if (!clean) {
+    return { level: 'empty', cjkCount: 0, totalLength: 0, suggestOverlay: false, message: '' }
+  }
+  const cjkMatches = clean.match(/[\u3400-\u9FFF\uF900-\uFAFF]/g) || []
+  const cjkCount = cjkMatches.length
+  const totalLength = [...clean].length
+  if (cjkCount > 10 || totalLength > 28) {
+    return {
+      level: 'warn',
+      cjkCount,
+      totalLength,
+      suggestOverlay: true,
+      message: `当前含 ${cjkCount} 个汉字（共 ${totalLength} 字），AI 原生入画长句易出现笔画粘连；短词/品牌英文入画最佳，长句促销文案建议用画布「悬浮排版字（0算力·零错字）」。`,
+    }
+  }
+  return { level: 'ok', cjkCount, totalLength, suggestOverlay: false, message: '' }
+}
+
+export function buildInSceneTextPrompt({
+  basePrompt = '',
+  targetText = '',
+  materialId = 'silkscreen',
+  mode = 'generate', // 'generate' | 'imprint'
+  placementHint = '',
+} = {}) {
+  const exactText = String(targetText || '').trim()
+  if (!exactText) return String(basePrompt || '').trim()
+  const mat = IN_SCENE_TEXT_MATERIALS.find((m) => m.id === materialId) || IN_SCENE_TEXT_MATERIALS[0]
+  const posClause = String(placementHint || '').trim()
+
+  if (mode === 'imprint') {
+    return [
+      `请在涂抹/框选的目标物体表面精准融合印制文字："${exactText}"。`,
+      `材质与光影工艺：${mat.promptRule}`,
+      posClause ? `细节要求：${posClause}` : '',
+      `拼写与纯净红线：严格逐字还原引号内的 "${exactText}"（区分大小写与标点），严禁多字、漏字、错别字或在画面其他位置额外生成任何无关乱码文字；选区外的主体、光影与背景像素保持 100% 原样不动。`,
+    ].filter(Boolean).join('\n')
+  }
+
+  return [
+    String(basePrompt || '').trim() || '高端商业静物摄影画面，自然光影质感真实细腻',
+    `画面原生材质融合文字要求：在主体核心位置${posClause ? `（${posClause}）` : ''}自然呈现文字 "${exactText}"。`,
+    `材质与透视细节：${mat.promptRule}`,
+    `拼写锁定红线：文字内容必须严格精确为 "${exactText}"，笔画清晰锐利；除该指定文字外，背景与周边严禁出现任何多余伪文字、乱码或水印。`,
+  ].filter(Boolean).join('\n')
+}
+
+/**
+ * $0 Deterministic Negative-Space & WCAG Contrast Analyzer (`<2ms`).
+ * Accepts RGBA pixel buffer (e.g. from a 48x48 downsampled canvas) and finds the calmest, lowest-clutter region
+ * plus optimal WCAG high-contrast text/stroke/badge colors.
+ */
+export function analyzeNegativeSpaceZones(rgbaPixels, gridW = 48, gridH = 48) {
+  const w = Math.max(4, Math.floor(Number(gridW) || 48))
+  const h = Math.max(4, Math.floor(Number(gridH) || 48))
+  const expectedLen = w * h * 4
+  if (!rgbaPixels || rgbaPixels.length < expectedLen) {
+    return {
+      placement: 'left',
+      meanLuminance: 0.25,
+      isDarkBg: true,
+      palette: {
+        headingColor: '#F8FAFC',
+        subColor: '#E2E8F0',
+        strokeColor: '#0F172A',
+        badgeText: '#FFFFFF',
+        badgeBg: 'rgba(15, 23, 42, 0.78)',
+        bulletBg: 'rgba(15, 23, 42, 0.62)',
+      },
+    }
+  }
+
+  const lumAt = (x, y) => {
+    const idx = (y * w + x) * 4
+    const r = rgbaPixels[idx] / 255
+    const g = rgbaPixels[idx + 1] / 255
+    const b = rgbaPixels[idx + 2] / 255
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+
+  const zones = [
+    { id: 'left', x0: 0.04, x1: 0.42, y0: 0.10, y1: 0.84, bias: 0.0 },
+    { id: 'top', x0: 0.08, x1: 0.92, y0: 0.05, y1: 0.36, bias: -0.01 },
+    { id: 'right', x0: 0.58, x1: 0.96, y0: 0.10, y1: 0.84, bias: 0.005 },
+    { id: 'bottom', x0: 0.08, x1: 0.92, y0: 0.64, y1: 0.95, bias: 0.015 },
+  ]
+
+  let best = null
+  for (const z of zones) {
+    const sx0 = Math.max(0, Math.floor(z.x0 * w))
+    const sx1 = Math.min(w - 1, Math.ceil(z.x1 * w))
+    const sy0 = Math.max(0, Math.floor(z.y0 * h))
+    const sy1 = Math.min(h - 1, Math.ceil(z.y1 * h))
+    let sumLum = 0
+    let sumEdge = 0
+    let count = 0
+    for (let y = sy0; y <= sy1; y++) {
+      for (let x = sx0; x <= sx1; x++) {
+        const l = lumAt(x, y)
+        const lx = x + 1 < w ? Math.abs(l - lumAt(x + 1, y)) : 0
+        const ly = y + 1 < h ? Math.abs(l - lumAt(x, y + 1)) : 0
+        sumLum += l
+        sumEdge += (lx + ly)
+        count++
+      }
+    }
+    const meanLum = count > 0 ? sumLum / count : 0.5
+    const edgeScore = (count > 0 ? sumEdge / count : 0.5) + z.bias
+    if (!best || edgeScore < best.edgeScore) {
+      best = { placement: z.id, meanLuminance: Number(meanLum.toFixed(3)), edgeScore }
+    }
+  }
+
+  const isDarkBg = best.meanLuminance < 0.52
+  const palette = isDarkBg
+    ? {
+        headingColor: '#F8FAFC',
+        subColor: '#E2E8F0',
+        strokeColor: '#0F172A',
+        badgeText: '#F8FAFC',
+        badgeBg: 'rgba(15, 23, 42, 0.76)',
+        bulletBg: 'rgba(15, 23, 42, 0.60)',
+      }
+    : {
+        headingColor: '#18181B',
+        subColor: '#3F3F46',
+        strokeColor: '#FFFFFF',
+        badgeText: '#FFF8F2',
+        badgeBg: '#18181B',
+        bulletBg: 'rgba(255, 252, 247, 0.84)',
+      }
+
+  return {
+    placement: best.placement,
+    meanLuminance: best.meanLuminance,
+    isDarkBg,
+    palette,
+  }
+}
+
+function extractSmartCopyFromPrompt(raw = '', industryScene = 'general') {
+  const quoted = [...raw.matchAll(/[“"「『《]([^”"」』》]{2,28})[”"」』》]/g)].map((m) => m[1].trim())
+  if (quoted.length > 0) {
+    return {
+      headline: quoted[0],
+      subheading: quoted[1] || '东方美学 · 质感视觉甄选',
+      bullets: quoted.slice(2, 5),
+    }
+  }
+  // Extract crisp semantic clauses from natural unquoted prompt when available
+  const clauses = raw
+    .replace(/(?:85mm|50mm|4k|8k|浅景深|自然光|商业摄影|静物摄影|写实|高清)/gi, '')
+    .split(/[，,。；;！!？?\n·|]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 3 && s.length <= 18)
+
+  const defaultHeadline = industryScene === 'education'
+    ? '系统进阶 · 实战课程'
+    : industryScene === 'ecommerce'
+      ? '年度质感新品首发'
+      : '灵感视觉 · 品质呈现'
+
+  return {
+    headline: clauses[0] ? clauses[0].slice(0, 12) : defaultHeadline,
+    subheading: clauses[1] ? clauses[1].slice(0, 22) : '双击文字即可自由换行、调字距与旋转排版',
+    bullets: clauses.slice(2, 4),
+  }
 }
 
 /**
@@ -19,23 +230,24 @@ export function compileLayeredSceneSpec({
   size = '1024x1024',
   industryScene = 'general',
   brandName = 'Image Studio',
-  placement = 'left', // 'left' | 'top' | 'right'
+  placement = 'left', // 'left' | 'top' | 'right' | 'bottom'
+  contrastPalette = null,
 } = {}) {
   const raw = String(prompt || '').trim()
-  // Extract quoted copywriting if user wrote e.g. 标题“AI 视觉实战” or «...» or 「...」
-  const quoted = [...raw.matchAll(/[“"「『《]([^”"」』》]{2,28})[”"」』》]/g)].map((m) => m[1].trim())
-  const headline = quoted[0] || (industryScene === 'education' ? '系统进阶 · 实战课程' : industryScene === 'ecommerce' ? '年度质感新品首发' : '灵感视觉 · 品质呈现')
-  const subheading = quoted[1] || '双击画布文字即可零成本无损改字、调色与拖拽排版'
-  const bullets = quoted.slice(2, 5)
-  const finalBullets = bullets.length
-    ? bullets
-    : ['高清留白底图 · 零乱码文字', '独立矢量图层 · 毫秒级改字', '支持导出 PNG 与分层 SVG']
+  const extracted = extractSmartCopyFromPrompt(raw, industryScene)
+  const headline = extracted.headline
+  const subheading = extracted.subheading
+  const finalBullets = extracted.bullets.length
+    ? extracted.bullets
+    : ['自然留白构图 · 零乱码', '独立矢量图层 · 随时改字']
 
   const spaceInstruction = placement === 'top'
     ? '画面上方约 30% 区域保持干净柔和的低对比度留白背景（Negative Space），主体稳重置于中下方'
-    : placement === 'right'
-      ? '画面左侧三分之二呈现核心主体，右侧约 35% 保持干净通透的浅景深纯色/柔光留白区'
-      : '画面右侧三分之二完整呈现核心主体与环境光影，左侧约 36% 保持干净柔和的低杂讯留白区以供后期排版'
+    : placement === 'bottom'
+      ? '画面中上方完整呈现主体细节，下方约 28% 保持柔和低对比度干净台面/前景留白区'
+      : placement === 'right'
+        ? '画面左侧三分之二呈现核心主体，右侧约 35% 保持干净通透的浅景深纯色/柔光留白区'
+        : '画面右侧三分之二完整呈现核心主体与环境光影，左侧约 36% 保持干净柔和的低杂讯留白区以供后期排版'
 
   // Strip quoted text instructions from the visual prompt so image model never attempts to draw text!
   const cleanedSubject = raw
@@ -48,56 +260,104 @@ export function compileLayeredSceneSpec({
     '硬性禁令：画面中严禁生成任何文字、汉字、英文字母、数字、标语、海报字、水印、Logo 或图标线框；所有牌匾、墙面或背景区域保持纯净自然材质纹理。',
   ].join('\n')
 
-  const baseX = placement === 'right' ? 0.62 : placement === 'top' ? 0.08 : 0.07
-  const baseY = placement === 'top' ? 0.09 : 0.16
+  const pal = contrastPalette || {
+    headingColor: '#18181B',
+    subColor: '#3F3F46',
+    strokeColor: '',
+    badgeText: '#FFF8F2',
+    badgeBg: '#B35D2F',
+    bulletBg: 'rgba(255,252,247,0.82)',
+  }
+
+  const isCentered = placement === 'top' || placement === 'bottom'
+  const baseX = placement === 'right' ? 0.58 : isCentered ? 0.50 : 0.07
+  const baseY = placement === 'top' ? 0.08 : placement === 'bottom' ? 0.66 : 0.15
+  const align = isCentered ? 'center' : 'left'
+  const stamp = Date.now().toString(36)
 
   const layers = [
     {
-      id: `lyr_badge_${Date.now().toString(36)}_1`,
+      id: `lyr_badge_${stamp}_1`,
       type: 'badge',
+      fontId: 'sans',
       text: brandName || 'STUDIO',
       x: baseX,
       y: baseY,
       fontSize: 20,
       fontWeight: 700,
-      color: '#FFF8F2',
-      bgColor: '#B35D2F',
+      textAlign: align,
+      letterSpacing: 1.5,
+      lineHeight: 1.25,
+      writingMode: 'horizontal',
+      rotation: 0,
+      opacity: 1,
+      color: pal.badgeText || '#FFF8F2',
+      strokeColor: '',
+      bgColor: pal.badgeBg || '#B35D2F',
+      shadow: true,
       visible: true,
     },
     {
-      id: `lyr_head_${Date.now().toString(36)}_2`,
+      id: `lyr_head_${stamp}_2`,
       type: 'heading',
+      fontId: 'heavy',
       text: headline,
       x: baseX,
-      y: baseY + 0.08,
-      fontSize: 54,
+      y: baseY + 0.075,
+      fontSize: 52,
       fontWeight: 800,
-      color: '#18181B',
+      textAlign: align,
+      letterSpacing: 1,
+      lineHeight: 1.22,
+      writingMode: 'horizontal',
+      rotation: 0,
+      opacity: 1,
+      color: pal.headingColor || '#18181B',
+      strokeColor: pal.strokeColor || '',
       bgColor: '',
+      shadow: Boolean(pal.strokeColor),
       visible: true,
     },
     {
-      id: `lyr_sub_${Date.now().toString(36)}_3`,
+      id: `lyr_sub_${stamp}_3`,
       type: 'subheading',
+      fontId: 'sans',
       text: subheading,
       x: baseX,
-      y: baseY + 0.18,
+      y: baseY + 0.175,
       fontSize: 24,
       fontWeight: 500,
-      color: '#3F3F46',
+      textAlign: align,
+      letterSpacing: 0.5,
+      lineHeight: 1.35,
+      writingMode: 'horizontal',
+      rotation: 0,
+      opacity: 0.94,
+      color: pal.subColor || '#3F3F46',
+      strokeColor: '',
       bgColor: '',
+      shadow: Boolean(pal.strokeColor),
       visible: true,
     },
     ...finalBullets.map((item, idx) => ({
-      id: `lyr_bul_${Date.now().toString(36)}_${idx + 4}`,
+      id: `lyr_bul_${stamp}_${idx + 4}`,
       type: 'bullet',
+      fontId: 'sans',
       text: `✦ ${item}`,
       x: baseX,
-      y: baseY + 0.29 + idx * 0.075,
-      fontSize: 22,
+      y: baseY + 0.255 + idx * 0.068,
+      fontSize: 21,
       fontWeight: 600,
-      color: '#27272A',
-      bgColor: 'rgba(255,252,247,0.82)',
+      textAlign: align,
+      letterSpacing: 0.3,
+      lineHeight: 1.3,
+      writingMode: 'horizontal',
+      rotation: 0,
+      opacity: 0.96,
+      color: pal.headingColor === '#F8FAFC' ? '#F8FAFC' : '#27272A',
+      strokeColor: '',
+      bgColor: pal.bulletBg || 'rgba(255,252,247,0.82)',
+      shadow: true,
       visible: true,
     })),
   ]
@@ -120,13 +380,127 @@ export function buildCleanPlateErasePrompt(customHint = '') {
 
 export const LAYER_FONT_PRESETS = Object.freeze([
   { id: 'sans', label: '现代黑体', family: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" },
+  { id: 'heavy', label: '海报重黑', family: "'PingFang SC', 'Hiragino Sans GB', 'Source Han Sans SC', 'Arial Black', sans-serif" },
   { id: 'serif', label: '人文宋体', family: "'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif" },
+  { id: 'editorial', label: '经典衬线', family: "'Didot', 'Bodoni 72', 'Times New Roman', 'Songti SC', serif" },
   { id: 'round', label: '亲和圆体', family: "'Yuanti SC', 'YouYuan', 'Hiragino Maru Gothic ProN', 'PingFang SC', sans-serif" },
   { id: 'display', label: '几何英文/数字', family: "'SF Pro Display', 'Avenir Next', 'Helvetica Neue', 'PingFang SC', sans-serif" },
 ])
 
 export function resolveLayerFontFamily(fontId = 'sans') {
   return LAYER_FONT_PRESETS.find((f) => f.id === fontId)?.family || LAYER_FONT_PRESETS[0].family
+}
+
+/**
+ * Direct 1:1 Canvas 2D renderer so exported PNGs match live DOM typography (multiline, align, letterSpacing, lineHeight, vertical writingMode, rotation, opacity) without SVG rasterization drift.
+ */
+export function drawLayersOnCanvas2d(ctx, layers = [], width = 1024, height = 1024) {
+  const w = Math.max(64, Math.round(Number(width) || 1024))
+  const h = Math.max(64, Math.round(Number(height) || 1024))
+  const scale = Math.min(w, h) / 1024
+
+  for (const layer of Array.isArray(layers) ? layers : []) {
+    if (!layer || layer.visible === false || !String(layer.text || '').trim()) continue
+    const px = Math.max(0, Math.min(0.98, Number(layer.x) ?? 0.08)) * w
+    const py = Math.max(0.01, Math.min(0.98, Number(layer.y) ?? 0.18)) * h
+    const fontSize = Math.max(12, Math.round((Number(layer.fontSize) || 36) * scale))
+    const weight = Number(layer.fontWeight) || 700
+    const align = ['left', 'center', 'right'].includes(layer.textAlign) ? layer.textAlign : 'left'
+    const letterSpacing = Number(layer.letterSpacing || 0) * scale
+    const lineHeightMult = Math.max(0.9, Math.min(2.5, Number(layer.lineHeight) || 1.28))
+    const lineStep = Math.round(fontSize * lineHeightMult)
+    const rotationRad = ((Number(layer.rotation) || 0) * Math.PI) / 180
+    const opacity = Math.max(0.1, Math.min(1, Number(layer.opacity ?? 1)))
+    const isVertical = layer.writingMode === 'vertical'
+    const fontFamily = resolveLayerFontFamily(layer.fontId)
+    const lines = String(layer.text || '').split('\n')
+
+    ctx.save()
+    ctx.globalAlpha = opacity
+    ctx.translate(px, py)
+    if (rotationRad !== 0) ctx.rotate(rotationRad)
+    ctx.font = `${weight} ${fontSize}px ${fontFamily}`
+    if ('letterSpacing' in ctx) {
+      try { ctx.letterSpacing = `${letterSpacing}px` } catch {}
+    }
+
+    if (isVertical) {
+      // Vertical CJK column rendering (right-to-left columns, top-to-bottom glyphs)
+      const colStep = Math.round(fontSize * lineHeightMult)
+      if (layer.shadow !== false) {
+        ctx.shadowColor = 'rgba(0,0,0,0.38)'
+        ctx.shadowBlur = Math.max(4, Math.round(8 * scale))
+        ctx.shadowOffsetY = Math.max(1, Math.round(2 * scale))
+      }
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'top'
+      lines.forEach((colText, colIdx) => {
+        const chars = [...colText]
+        const colX = -colIdx * colStep + fontSize * 0.5
+        chars.forEach((ch, rowIdx) => {
+          const charY = rowIdx * Math.round(fontSize + letterSpacing)
+          if (layer.strokeColor) {
+            ctx.strokeStyle = layer.strokeColor
+            ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.11))
+            ctx.lineJoin = 'round'
+            ctx.strokeText(ch, colX, charY)
+          }
+          ctx.fillStyle = layer.color || '#FFFFFF'
+          ctx.fillText(ch, colX, charY)
+        })
+      })
+      ctx.restore()
+      continue
+    }
+
+    const measuredWidths = lines.map((line) => {
+      const base = ctx.measureText(line).width
+      return base + Math.max(0, [...line].length - 1) * Math.max(0, letterSpacing * 0.25)
+    })
+    const maxLineW = Math.max(...measuredWidths, fontSize)
+    const padX = layer.bgColor ? Math.round(fontSize * 0.65) : 0
+    const padY = layer.bgColor ? Math.round(fontSize * 0.34) : 0
+    const boxW = Math.round(maxLineW + padX * 2)
+    const boxH = Math.round(lines.length * lineStep + padY * 2 - (lineStep - fontSize) * 0.35)
+    const offsetX = align === 'center' ? -boxW / 2 : align === 'right' ? -boxW : 0
+
+    if (layer.shadow !== false) {
+      ctx.shadowColor = 'rgba(0,0,0,0.38)'
+      ctx.shadowBlur = Math.max(4, Math.round(8 * scale))
+      ctx.shadowOffsetY = Math.max(1, Math.round(2 * scale))
+    }
+
+    if (layer.type === 'badge' || layer.bgColor) {
+      const rx = layer.type === 'badge' && lines.length === 1 ? Math.round(boxH / 2) : Math.round(12 * scale)
+      ctx.fillStyle = layer.bgColor || 'rgba(20,22,27,0.78)'
+      ctx.beginPath()
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(offsetX, 0, boxW, boxH, rx)
+      } else {
+        ctx.rect(offsetX, 0, boxW, boxH)
+      }
+      ctx.fill()
+      ctx.shadowColor = 'transparent'
+    }
+
+    ctx.textAlign = align
+    ctx.textBaseline = 'alphabetic'
+    const textAnchorX = align === 'center' ? 0 : align === 'right' ? -padX : padX
+
+    lines.forEach((line, idx) => {
+      const baselineY = padY + fontSize * 0.88 + idx * lineStep
+      if (layer.strokeColor && !layer.bgColor) {
+        ctx.strokeStyle = layer.strokeColor
+        ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.12))
+        ctx.lineJoin = 'round'
+        ctx.strokeText(line, textAnchorX, baselineY)
+      }
+      ctx.fillStyle = layer.color || '#FFFFFF'
+      ctx.fillText(line, textAnchorX, baselineY)
+    })
+
+    ctx.restore()
+  }
 }
 
 export function renderLayersToSvg(layers = [], width = 1024, height = 1024, baseImageHref = '') {
@@ -137,34 +511,55 @@ export function renderLayersToSvg(layers = [], width = 1024, height = 1024, base
   const nodes = (Array.isArray(layers) ? layers : [])
     .filter((layer) => layer && layer.visible !== false && String(layer.text || '').trim())
     .map((layer) => {
-      const px = Math.round(Math.max(0, Math.min(0.96, Number(layer.x) || 0.08)) * w)
-      const py = Math.round(Math.max(0.02, Math.min(0.96, Number(layer.y) || 0.2)) * h)
+      const px = Math.round(Math.max(0, Math.min(0.98, Number(layer.x) ?? 0.08)) * w)
+      const py = Math.round(Math.max(0.01, Math.min(0.98, Number(layer.y) ?? 0.2)) * h)
       const fontSize = Math.max(12, Math.round((Number(layer.fontSize) || 36) * scale))
       const weight = Number(layer.fontWeight) || 700
+      const align = ['left', 'center', 'right'].includes(layer.textAlign) ? layer.textAlign : 'left'
+      const svgAnchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start'
+      const letterSpacing = Number((Number(layer.letterSpacing || 0) * scale).toFixed(2))
+      const lineHeightMult = Math.max(0.9, Math.min(2.5, Number(layer.lineHeight) || 1.28))
+      const lineStep = Math.round(fontSize * lineHeightMult)
+      const rotation = Number(layer.rotation) || 0
+      const opacity = Math.max(0.1, Math.min(1, Number(layer.opacity ?? 1)))
+      const isVertical = layer.writingMode === 'vertical'
       const color = escapeXml(layer.color || '#FFFFFF')
       const strokeAttr = layer.strokeColor
         ? ` stroke="${escapeXml(layer.strokeColor)}" stroke-width="${Math.max(2, Math.round(fontSize * 0.12))}" paint-order="stroke fill" stroke-linejoin="round"`
         : ''
+      const spacingAttr = letterSpacing !== 0 ? ` letter-spacing="${letterSpacing}"` : ''
+      const writingAttr = isVertical ? ' writing-mode="tb" glyph-orientation-vertical="0"' : ''
+      const opacityAttr = opacity < 0.999 ? ` opacity="${opacity.toFixed(2)}"` : ''
+      const transformAttr = rotation !== 0
+        ? `translate(${px}, ${py}) rotate(${rotation.toFixed(1)})`
+        : `translate(${px}, ${py})`
       const shadowFilter = layer.shadow !== false ? ' filter="url(#lyr-shadow)"' : ''
       const fontFamily = escapeXml(resolveLayerFontFamily(layer.fontId))
       const lines = String(layer.text || '').split('\n')
 
       if (layer.type === 'badge' || layer.bgColor) {
-        const longest = Math.max(...lines.map((l) => l.length), 2)
-        const boxW = Math.round(longest * fontSize * 0.94 + fontSize * 1.45)
-        const boxH = Math.round(lines.length * fontSize * 1.35 + fontSize * 0.65)
-        const rx = layer.type === 'badge' ? Math.round(boxH / 2) : Math.round(12 * scale)
-        return `<g transform="translate(${px}, ${py})"${shadowFilter}>
-          <rect x="0" y="0" width="${boxW}" height="${boxH}" rx="${rx}" fill="${escapeXml(layer.bgColor || 'rgba(20,22,27,0.78)')}"/>
-          <text x="${Math.round(fontSize * 0.72)}" y="${Math.round(fontSize * 1.18)}" fill="${color}" font-family="${fontFamily}" font-size="${fontSize}" font-weight="${weight}">${escapeXml(lines[0])}</text>
+        const longest = Math.max(...lines.map((l) => [...l].length), 2)
+        const boxW = Math.round(longest * (fontSize * 0.88 + Math.max(0, letterSpacing)) + fontSize * 1.45)
+        const boxH = Math.round(lines.length * lineStep + fontSize * 0.65)
+        const rx = layer.type === 'badge' && lines.length === 1 ? Math.round(boxH / 2) : Math.round(12 * scale)
+        const rectX = align === 'center' ? -Math.round(boxW / 2) : align === 'right' ? -boxW : 0
+        const textX = align === 'center' ? 0 : align === 'right' ? -Math.round(fontSize * 0.72) : Math.round(fontSize * 0.72)
+        const tspans = lines
+          .map((line, idx) => `<tspan x="${textX}" dy="${idx === 0 ? Math.round(fontSize * 1.15) : lineStep}">${escapeXml(line)}</tspan>`)
+          .join('')
+        return `<g transform="${transformAttr}"${opacityAttr}${shadowFilter}>
+          <rect x="${rectX}" y="0" width="${boxW}" height="${boxH}" rx="${rx}" fill="${escapeXml(layer.bgColor || 'rgba(20,22,27,0.78)')}"/>
+          <text x="${textX}" y="0" text-anchor="${svgAnchor}" fill="${color}" font-family="${fontFamily}" font-size="${fontSize}" font-weight="${weight}"${spacingAttr}>${tspans}</text>
         </g>`
       }
 
       const tspans = lines
-        .map((line, idx) => `<tspan x="${px}" dy="${idx === 0 ? fontSize : Math.round(fontSize * 1.28)}">${escapeXml(line)}</tspan>`)
+        .map((line, idx) => `<tspan x="0" dy="${idx === 0 ? fontSize : lineStep}">${escapeXml(line)}</tspan>`)
         .join('')
 
-      return `<text x="${px}" y="${py}" fill="${color}" font-family="${fontFamily}" font-size="${fontSize}" font-weight="${weight}"${strokeAttr}${shadowFilter}>${tspans}</text>`
+      return `<g transform="${transformAttr}"${opacityAttr}${shadowFilter}>
+        <text x="0" y="0" text-anchor="${svgAnchor}" fill="${color}" font-family="${fontFamily}" font-size="${fontSize}" font-weight="${weight}"${spacingAttr}${writingAttr}${strokeAttr}>${tspans}</text>
+      </g>`
     })
     .join('\n  ')
 

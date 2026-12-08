@@ -556,6 +556,21 @@ function listLocalLanUrls(listenPort) {
   return urls
 }
 
+let cachedBundleSig = { mtimeMs: -1, hash: 'dev' }
+async function readStaticBundleSignature() {
+  try {
+    const idxPath = path.join(staticDir, 'index.html')
+    const st = await stat(idxPath)
+    if (st.mtimeMs === cachedBundleSig.mtimeMs) return cachedBundleSig.hash
+    const raw = await readFile(idxPath)
+    const hash = createHash('sha256').update(raw).digest('hex').slice(0, 8)
+    cachedBundleSig = { mtimeMs: st.mtimeMs, hash }
+    return hash
+  } catch {
+    return 'dev'
+  }
+}
+
 async function readSystemVersionPayload({ includeSourceBuild = true } = {}) {
   let buildInfo = null
   try { buildInfo = JSON.parse(await readFile(buildInfoPath, 'utf-8')) } catch { buildInfo = null }
@@ -577,7 +592,10 @@ async function readSystemVersionPayload({ includeSourceBuild = true } = {}) {
   const tagReleaseUrl = gitTag ? `${releasesUrl}/tag/${encodeURIComponent(gitTag)}` : latestReleaseUrl
   const bundleLabel = gitTag ? gitTag.replace(/^v/, '') : version
   const activePort = server.address()?.port || port
-  const brandSettings = studioDb.getSystemSettings()?.brandSettings || null
+  const sysSettings = studioDb.getSystemSettings()
+  const brandSettings = sysSettings?.brandSettings || null
+  const distSig = await readStaticBundleSignature()
+  const appBuildId = `${version}-${gitShortSha || 'local'}-${distSig}`
 
   // Role-based IP & Source Isolation: external SaaS/Web users only get client version & app installer links — NEVER source bundles, build scripts, or internal LAN/topology details!
   if (!includeSourceBuild) {
@@ -585,6 +603,9 @@ async function readSystemVersionPayload({ includeSourceBuild = true } = {}) {
       name: String(buildInfo?.name || pkg?.name || 'image-studio'),
       productName: String(brandSettings?.brandName || buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
       brandHash: computeBrandHash(brandSettings),
+      appBuildId,
+      ratesRevision: sysSettings.ratesRevision || 1,
+      configRevision: sysSettings.configRevision || 1,
       version,
       channel,
       studioMode,
@@ -600,6 +621,9 @@ async function readSystemVersionPayload({ includeSourceBuild = true } = {}) {
     name: String(buildInfo?.name || pkg?.name || 'image-studio'),
     productName: String(brandSettings?.brandName || buildInfo?.productName || pkg?.build?.productName || 'Image Studio'),
     brandHash: computeBrandHash(brandSettings),
+    appBuildId,
+    ratesRevision: sysSettings.ratesRevision || 1,
+    configRevision: sysSettings.configRevision || 1,
     version,
     gitTag,
     gitCommitSha,
@@ -1317,7 +1341,7 @@ async function executeTrackedGeneration({
 
   const runPromise = (async () => {
     const callStartedMs = Date.now()
-    const { rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
+    const { settings, rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
     const customDef = (effectiveConfig.customModels || []).find((m) => m.id === effectiveConfig.model)
     const customPricingMicros = customDef?.basePriceMicros ?? null
     const imageCount = normalizeImageCount(payload.n)
@@ -1348,6 +1372,25 @@ async function executeTrackedGeneration({
           rateOverrides: retailRates,
         }) * imageCount
       : Math.round(baseReservedMicros * safeMult)
+
+    // Anti-"saw old price, charged higher price" OTA safety guard:
+    if (
+      billingSource === 'platform' &&
+      payload.expectedRatesRevision !== undefined &&
+      Number(payload.expectedRatesRevision) !== Number(settings.ratesRevision) &&
+      payload.expectedMaxTotalMicros !== undefined &&
+      reservedMicros > Number(payload.expectedMaxTotalMicros)
+    ) {
+      throw Object.assign(
+        new Error('模型算力单价刚刚已更新，已为您同步最新价格，请确认后再次点击生成。'),
+        {
+          status: 409,
+          code: 'RATES_UPDATED',
+          ratesRevision: settings.ratesRevision,
+          latestReservedMicros: reservedMicros,
+        },
+      )
+    }
 
     const ledger = studioDb.reserveLedger({
       idempotencyKey: payload.idempotencyKey || generateSortableId('idem'),
@@ -2166,7 +2209,22 @@ async function handleRequest(request, response) {
       return
     }
 
-    // 8. System Version, Brand Sync, Providers & Custom Models
+    // 8. System Version, OTA Pulse, Brand Sync, Providers & Custom Models
+    if (request.method === 'GET' && requestPathname === '/api/system/pulse') {
+      const vPayload = await readSystemVersionPayload({ includeSourceBuild: false })
+      sendJson(response, 200, {
+        ok: true,
+        appBuildId: vPayload.appBuildId,
+        version: vPayload.version,
+        channel: vPayload.channel,
+        brandHash: vPayload.brandHash,
+        ratesRevision: vPayload.ratesRevision,
+        configRevision: vPayload.configRevision,
+        canViewUsd: !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin),
+      })
+      return
+    }
+
     if (request.method === 'GET' && requestPathname === '/api/system/version') {
       const canSeeSourceBuild = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
       sendJson(response, 200, await readSystemVersionPayload({ includeSourceBuild: canSeeSourceBuild }))
@@ -2489,11 +2547,13 @@ async function handleRequest(request, response) {
       const uid = isAuthMode ? webAuth?.user?.id : null
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       const summary = studioDb.getTodaySummary(uid, wsId)
-      const { rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
+      const { settings, rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
       const canViewUsd = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
       sendJson(response, 200, {
         ...summary,
         canViewUsd,
+        ratesRevision: settings.ratesRevision || 1,
+        configRevision: settings.configRevision || 1,
         rateOverrides: canViewUsd ? rateOverrides : retailRates,
         creditRateOverrides: canViewUsd ? creditRateOverrides : {},
         retailRates,
@@ -2504,6 +2564,7 @@ async function handleRequest(request, response) {
     if (requestPathname === '/api/finops/rates') {
       if (request.method === 'GET') {
         const {
+          settings,
           defaultRates,
           rateOverrides,
           creditRateOverrides,
@@ -2517,6 +2578,7 @@ async function handleRequest(request, response) {
         if (!isSuperAdmin) {
           sendJson(response, 200, {
             canViewUsd: false,
+            ratesRevision: settings.ratesRevision || 1,
             defaultRates: retailRates,
             rateOverrides: {},
             creditRateOverrides,
@@ -2531,6 +2593,7 @@ async function handleRequest(request, response) {
 
         sendJson(response, 200, {
           canViewUsd: true,
+          ratesRevision: settings.ratesRevision || 1,
           wholesaleRedacted: false,
           defaultRates,
           rateOverrides,
@@ -2553,6 +2616,7 @@ async function handleRequest(request, response) {
         sendJson(response, 200, {
           ok: true,
           canViewUsd: !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin),
+          ratesRevision: matrix.settings.ratesRevision || 1,
           defaultRates: matrix.defaultRates,
           rateOverrides: matrix.rateOverrides,
           creditRateOverrides: matrix.creditRateOverrides,
@@ -2670,6 +2734,7 @@ async function handleRequest(request, response) {
         industryScene: body.industryScene,
         brandName: body.brandName,
         placement: body.placement,
+        contrastPalette: body.contrastPalette || null,
       })
       studioDb.recordBusinessEvent({ traceId, actorId: webAuth?.user?.id || 'local', eventName: 'layered_plan_compiled' })
       sendJson(response, 200, { ok: true, ...spec })

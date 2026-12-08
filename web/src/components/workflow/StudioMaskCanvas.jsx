@@ -9,6 +9,7 @@ import {
   redoMaskCommand,
   undoMaskCommand,
 } from '../../../shared/mask-geometry.mjs'
+import { evaluateInSceneTextGuardrail, IN_SCENE_TEXT_MATERIALS } from '../../../shared/layered-canvas.mjs'
 import VoiceDraftCapsule, { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 
 /**
@@ -53,6 +54,8 @@ export default function StudioMaskCanvas({
   onRefineInstructionChange,
   onSubmitRefine,
   onEraseTextRefine,
+  onImprintTextRefine,
+  defaultIntentMode = 'inpaint',
   onAddReferenceClick,
   referenceCount = 0,
   busy = false,
@@ -67,7 +70,15 @@ export default function StudioMaskCanvas({
 
   const [naturalSize, setNaturalSize] = useState({ width: 1024, height: 1024 })
   const [tool, setTool] = useState('brush')
-  const [refineActionMode, setRefineActionMode] = useState('inpaint') // 'inpaint' | 'clean_erase'
+  const [refineActionMode, setRefineActionMode] = useState(() => defaultIntentMode || 'inpaint') // 'inpaint' | 'imprint_text' | 'clean_erase'
+  const [imprintText, setImprintText] = useState('')
+  const [imprintMaterialId, setImprintMaterialId] = useState('silkscreen')
+
+  useEffect(() => {
+    if (defaultIntentMode) setRefineActionMode(defaultIntentMode)
+  }, [defaultIntentMode])
+
+  const imprintGuardrail = useMemo(() => evaluateInSceneTextGuardrail(imprintText), [imprintText])
   const [brushPx, setBrushPx] = useState(44)
   const [previewMode, setPreviewMode] = useState('tint')
   const [holdingCompare, setHoldingCompare] = useState(false)
@@ -590,6 +601,15 @@ export default function StudioMaskCanvas({
             </button>
             <button
               type="button"
+              aria-pressed={refineActionMode === 'imprint_text'}
+              className={refineActionMode === 'imprint_text' ? 'active' : ''}
+              onClick={() => setRefineActionMode('imprint_text')}
+              title="在涂抹的器皿、包装、衣服或灯牌表面精准融合印制具有真实透视光影的文字"
+            >
+              材质印字
+            </button>
+            <button
+              type="button"
               aria-pressed={refineActionMode === 'clean_erase'}
               className={refineActionMode === 'clean_erase' ? 'active' : ''}
               onClick={() => setRefineActionMode('clean_erase')}
@@ -611,41 +631,75 @@ export default function StudioMaskCanvas({
             </button>
           )}
 
-          <input
-            ref={instructionInputRef}
-            type="text"
-            aria-label="局部精修指令"
-            disabled={disabled || busy}
-            value={refineInstruction}
-            onChange={(e) => onRefineInstructionChange?.(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && !busy && !disabled) {
-                e.preventDefault()
-                if (refineActionMode === 'clean_erase') onEraseTextRefine?.()
-                else onSubmitRefine?.()
+          {refineActionMode === 'imprint_text' ? (
+            <>
+              <select
+                aria-label="印字材质工艺"
+                className="refine-material-select"
+                disabled={disabled || busy}
+                value={imprintMaterialId}
+                onChange={(e) => setImprintMaterialId(e.target.value)}
+              >
+                {IN_SCENE_TEXT_MATERIALS.map((mat) => (
+                  <option key={mat.id} value={mat.id}>{mat.label}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                aria-label="印入画面的文字内容"
+                disabled={disabled || busy}
+                value={imprintText}
+                onChange={(e) => setImprintText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && imprintText.trim() && !busy && !disabled) {
+                    e.preventDefault()
+                    onImprintTextRefine?.({ targetText: imprintText.trim(), materialId: imprintMaterialId })
+                  }
+                }}
+                placeholder={!hasAnySelection ? '先涂抹瓶身/包装/牌匾目标位置，再输入要印入的文字…' : '输入要印在选区表面的文字（如 SLOW LIVING / 桂花乌龙）…'}
+              />
+            </>
+          ) : (
+            <input
+              ref={instructionInputRef}
+              type="text"
+              aria-label="局部精修指令"
+              disabled={disabled || busy}
+              value={refineInstruction}
+              onChange={(e) => onRefineInstructionChange?.(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && !busy && !disabled) {
+                  e.preventDefault()
+                  if (refineActionMode === 'clean_erase') onEraseTextRefine?.()
+                  else onSubmitRefine?.()
+                }
+              }}
+              placeholder={
+                !hasAnySelection
+                  ? '先用上方「画笔 / 框选 / 套索 / 点选定位」标出要处理的区域…'
+                  : refineActionMode === 'clean_erase'
+                    ? '选填：可补充底纹细节（不填则自动无痕擦除选区文字/杂物并还原周围背景材质）…'
+                    : '输入修改要求（如：把 @位置1 换成极简陶瓷杯，或把衣服改为浅米色亚麻），回车即修…'
               }
-            }}
-            placeholder={
-              !hasAnySelection
-                ? '先用上方「画笔 / 框选 / 套索 / 点选定位」标出要处理的区域…'
-                : refineActionMode === 'clean_erase'
-                  ? '选填：可补充底纹细节（不填则自动无痕擦除选区文字/杂物并还原周围背景材质）…'
-                  : '输入修改要求（如：把 @位置1 换成极简陶瓷杯，或把衣服改为浅米色亚麻），回车即修…'
-            }
-          />
+            />
+          )}
           <VoiceDraftCapsule voice={voice} disabled={disabled || busy} />
           <button
             type="button"
             className="primary-btn refine-submit-btn"
-            disabled={disabled || busy || !hasAnySelection}
+            disabled={disabled || busy || !hasAnySelection || (refineActionMode === 'imprint_text' && !imprintText.trim())}
             onClick={() => {
               if (refineActionMode === 'clean_erase') onEraseTextRefine?.()
+              else if (refineActionMode === 'imprint_text') onImprintTextRefine?.({ targetText: imprintText.trim(), materialId: imprintMaterialId })
               else onSubmitRefine?.()
             }}
           >
-            {busy ? '处理中…' : refineActionMode === 'clean_erase' ? '开始消除' : '开始精修'}
+            {busy ? '处理中…' : refineActionMode === 'clean_erase' ? '开始消除' : refineActionMode === 'imprint_text' ? '融合印字' : '开始精修'}
           </button>
         </div>
+        {refineActionMode === 'imprint_text' && imprintGuardrail.level === 'warn' && (
+          <p className="in-scene-guardrail-note" role="status">{imprintGuardrail.message}</p>
+        )}
         {voice.recording && (
           <div className="voice-inline-livebar compact" role="status">
             <span className="voice-live-text">{voice.liveText || '正在聆听局部修改要求…'}</span>

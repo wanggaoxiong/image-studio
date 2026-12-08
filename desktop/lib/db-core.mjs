@@ -724,6 +724,13 @@ export function createStudioDatabases(dataDir, options = {}) {
     setMetaStmt.run(key, String(value), new Date().toISOString())
   }
 
+  function bumpMetaRevision(key) {
+    const curr = Math.max(1, Number(getMeta(key, '1')) || 1)
+    const next = curr + 1
+    setMeta(key, next)
+    return next
+  }
+
   function getSystemSettings() {
     return {
       allowByok: getMeta('allow_byok', '1') !== '0',
@@ -737,6 +744,8 @@ export function createStudioDatabases(dataDir, options = {}) {
       platformRetailMultiplier: Math.max(1.0, Math.min(5.0, Number(getMeta('platform_retail_multiplier', '1.25')) || 1.25)),
       seedTrialCreditsMicros: Math.max(0, Number(getMeta('seed_trial_credits_micros', '300000')) || 300000),
       seedTrialValidDays: Math.max(1, Math.min(365, Number(getMeta('seed_trial_valid_days', '30')) || 30)),
+      ratesRevision: Math.max(1, Number(getMeta('rates_revision', '1')) || 1),
+      configRevision: Math.max(1, Number(getMeta('config_revision', '1')) || 1),
       brandSettings: (() => {
         try { return JSON.parse(getMeta('brand_settings', 'null')) } catch { return null }
       })(),
@@ -750,6 +759,7 @@ export function createStudioDatabases(dataDir, options = {}) {
   }
 
   function updateSystemSettings(patch = {}) {
+    let touchedRates = false
     if (patch.allowByok !== undefined) setMeta('allow_byok', patch.allowByok ? '1' : '0')
     if (patch.singlePeakWarnMicros !== undefined) setMeta('single_peak_warn_micros', Math.max(0, Math.round(Number(patch.singlePeakWarnMicros) || 0)))
     if (patch.dailyBudgetMicros !== undefined) setMeta('daily_budget_micros', Math.max(0, Math.round(Number(patch.dailyBudgetMicros) || 0)))
@@ -758,6 +768,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     if (patch.platformRetailMultiplier !== undefined) {
       const mult = Math.max(1.0, Math.min(5.0, Number(patch.platformRetailMultiplier) || 1.0))
       setMeta('platform_retail_multiplier', mult.toFixed(2))
+      touchedRates = true
     }
     if (patch.seedTrialCreditsMicros !== undefined) {
       setMeta('seed_trial_credits_micros', Math.max(0, Math.round(Number(patch.seedTrialCreditsMicros) || 0)))
@@ -776,6 +787,7 @@ export function createStudioDatabases(dataDir, options = {}) {
         }
       }
       setMeta('model_rate_overrides', JSON.stringify(cleanRates))
+      touchedRates = true
     }
     if (patch.creditRateOverrides !== undefined && patch.creditRateOverrides && typeof patch.creditRateOverrides === 'object') {
       const cleanCreditRates = {}
@@ -787,7 +799,10 @@ export function createStudioDatabases(dataDir, options = {}) {
         }
       }
       setMeta('model_credit_rate_overrides', JSON.stringify(cleanCreditRates))
+      touchedRates = true
     }
+    if (touchedRates) bumpMetaRevision('rates_revision')
+    bumpMetaRevision('config_revision')
     return getSystemSettings()
   }
 
@@ -1305,11 +1320,15 @@ export function createStudioDatabases(dataDir, options = {}) {
       VALUES (?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET definition_json = excluded.definition_json, updated_at = excluded.updated_at
     `).run(definition.id, JSON.stringify(definition), createdBy, new Date().toISOString())
+    bumpMetaRevision('rates_revision')
+    bumpMetaRevision('config_revision')
     return listCustomModels()
   }
 
   function deleteCustomModel(modelId) {
     coreDb.prepare('DELETE FROM custom_models WHERE id = ?').run(String(modelId || '').trim())
+    bumpMetaRevision('rates_revision')
+    bumpMetaRevision('config_revision')
     return listCustomModels()
   }
 

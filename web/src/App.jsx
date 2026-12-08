@@ -30,7 +30,12 @@ import { apiFetch, executeCloudflareSafeImageJob, getSessionToken, setSessionByo
 import { BASE_SIZES, MODEL_IDS, canonicalModel, getModelCapabilities, fitDimensions, validateSize, outputCompatibilityErrors } from '../shared/model-capabilities.mjs'
 import { PROVIDERS } from '../shared/provider-registry.mjs'
 import { estimateTaskCost } from '../shared/finops-estimator.mjs'
-import { buildCleanPlateErasePrompt } from '../shared/layered-canvas.mjs'
+import {
+  buildCleanPlateErasePrompt,
+  buildInSceneTextPrompt,
+  evaluateInSceneTextGuardrail,
+  IN_SCENE_TEXT_MATERIALS,
+} from '../shared/layered-canvas.mjs'
 import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory, toggleEntryStarred } from '../shared/version-lifecycle.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
 
@@ -2163,6 +2168,9 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
   const initialWorkflowValue = initialWorkspace.workflow ?? (initialWorkspace.batchFiles?.length ? 'redesign' : 'generate')
   const [workflow, setWorkflow] = useState(initialWorkflowValue)
   const [layeredPosterMode, setLayeredPosterMode] = useState(false)
+  const [inSceneTextMode, setInSceneTextMode] = useState(false)
+  const [inSceneTextDraft, setInSceneTextDraft] = useState({ text: '', materialId: 'silkscreen' })
+  const [refineDefaultIntent, setRefineDefaultIntent] = useState('inpaint')
   const [layersMap, setLayersMap] = useState(() => initialWorkspace.layersMap ?? {})
   const [spatialPinsMap, setSpatialPinsMap] = useState(() => initialWorkspace.spatialPinsMap ?? {})
   const [refineInstruction, setRefineInstruction] = useState('')
@@ -3431,13 +3439,20 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       const planRes = await apiFetch('/api/layers/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, size: resolvedSizeValue, industryScene, brandName: projectName }),
+        body: JSON.stringify({ prompt, size: resolvedSizeValue, industryScene, brandName: brandLogo?.brandName || projectName }),
       }).catch(() => null)
       if (planRes?.ok) {
         const planData = await planRes.json()
         if (planData.cleanBackgroundPrompt) effectivePrompt = planData.cleanBackgroundPrompt
         if (Array.isArray(planData.layers)) plannedLayers = planData.layers
       }
+    } else if (inSceneTextMode && inSceneTextDraft.text.trim()) {
+      effectivePrompt = buildInSceneTextPrompt({
+        basePrompt: effectivePrompt,
+        targetText: inSceneTextDraft.text.trim(),
+        materialId: inSceneTextDraft.materialId,
+        mode: 'generate',
+      })
     }
 
     await onStage?.('请求处理中')
@@ -4155,13 +4170,20 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       const cleanUserNote = refineInstruction.trim() || maskEntry.note || ''
       const finalInstruction = options.eraseTextToLayer
         ? buildCleanPlateErasePrompt(cleanUserNote)
-        : buildRefinePrompt(
-            getWorkflowMeta(targetSource.workflow).label,
-            cleanUserNote || '请根据选区与周边光影材质自然修复并优化细节。',
-            Math.max(1, pinsForTarget.length || 1),
-            Boolean(targetSource.rootUrl && targetSource.rootUrl !== targetSource.url),
-            lockedRefineSize,
-          )
+        : options.imprintText && options.targetText
+          ? buildInSceneTextPrompt({
+              targetText: options.targetText,
+              materialId: options.materialId || 'silkscreen',
+              mode: 'imprint',
+              placementHint: cleanUserNote,
+            })
+          : buildRefinePrompt(
+              getWorkflowMeta(targetSource.workflow).label,
+              cleanUserNote || '请根据选区与周边光影材质自然修复并优化细节。',
+              Math.max(1, pinsForTarget.length || 1),
+              Boolean(targetSource.rootUrl && targetSource.rootUrl !== targetSource.url),
+              lockedRefineSize,
+            )
 
       const chosenFusion = maskEntry.fusionMode || (targetSource.isAiGenerated ? 'model-full' : 'pixel-lock')
       const initialLayers = activeHistory?.id && layersMap[activeHistory.id] ? [...layersMap[activeHistory.id]] : undefined
@@ -4299,9 +4321,32 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                       disabled={isRunning}
                       aria-pressed={layeredPosterMode}
                       className={layeredPosterMode ? 'intent-chip active' : 'intent-chip'}
-                      onClick={() => setLayeredPosterMode((v) => !v)}
+                      onClick={() => {
+                        setLayeredPosterMode((v) => {
+                          const next = !v
+                          if (next) setInSceneTextMode(false)
+                          return next
+                        })
+                      }}
+                      title="留白底图 + 0算力可编辑矢量文字排版（适合海报主副标题与长句卖点）"
                     >
-                      图文分层海报
+                      悬浮排版海报
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      aria-pressed={inSceneTextMode}
+                      className={inSceneTextMode ? 'intent-chip active' : 'intent-chip'}
+                      onClick={() => {
+                        setInSceneTextMode((v) => {
+                          const next = !v
+                          if (next) setLayeredPosterMode(false)
+                          return next
+                        })
+                      }}
+                      title="让 AI 将品牌词/短标题按丝印、烫金、霓虹或雕刻质感自然融入物体表面"
+                    >
+                      AI 材质印字
                     </button>
                     <button
                       type="button"
@@ -4327,6 +4372,48 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                   ))
                 )}
               </div>
+
+              {mode === 'generate' && inSceneTextMode && (() => {
+                const guard = evaluateInSceneTextGuardrail(inSceneTextDraft.text)
+                return (
+                  <div className="in-scene-text-panel" aria-label="AI 材质入画字设置">
+                    <div className="in-scene-text-row">
+                      <select
+                        aria-label="入画文字材质工艺"
+                        disabled={isRunning || readOnly}
+                        value={inSceneTextDraft.materialId}
+                        onChange={(e) => setInSceneTextDraft((d) => ({ ...d, materialId: e.target.value }))}
+                      >
+                        {IN_SCENE_TEXT_MATERIALS.map((m) => (
+                          <option key={m.id} value={m.id}>{m.label}</option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        aria-label="AI 入画文字内容"
+                        disabled={isRunning || readOnly}
+                        value={inSceneTextDraft.text}
+                        onChange={(e) => setInSceneTextDraft((d) => ({ ...d, text: e.target.value }))}
+                        placeholder="输入印入画面的短词/英文（如 SLOW LIVING）…"
+                      />
+                    </div>
+                    {guard.level === 'warn' && (
+                      <div className="in-scene-guardrail-note" role="status">
+                        <span>{guard.message}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInSceneTextMode(false)
+                            setLayeredPosterMode(true)
+                          }}
+                        >
+                          切至悬浮排版字
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               <PromptComposer value={prompt} onChange={value=>{setPrompt(value);setSelectedPromptReference('')}}
                 templates={templates} onTemplateCommand={onTemplateCommand} onApply={applyRecipe}
@@ -4816,9 +4903,14 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                                     width={activeBatchResult.width || 1024}
                                     height={activeBatchResult.height || 1024}
                                     layers={layersMap[activeBatchResult.id] || []}
+                                    promptHint={activeHistory?.prompt || prompt}
+                                    brandName={brandLogo?.brandName || projectName}
                                     busy={isRunning}
                                     onChange={(nextLayers) => setLayersMap((curr) => ({ ...curr, [activeBatchResult.id]: nextLayers }))}
-                                    onEraseBakedText={() => setActiveWorkspaceTab('refine')}
+                                    onOpenMaterialImprint={() => {
+                                      setRefineDefaultIntent('imprint_text')
+                                      setActiveWorkspaceTab('refine')
+                                    }}
                                   />
                                 )}
                               </div>
@@ -4905,8 +4997,10 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                       }}
                       refineInstruction={refineInstruction}
                       onRefineInstructionChange={setRefineInstruction}
+                      defaultIntentMode={refineDefaultIntent}
                       onSubmitRefine={() => handleRefineFromResult()}
                       onEraseTextRefine={() => handleRefineFromResult({ eraseTextToLayer: true })}
+                      onImprintTextRefine={({ targetText, materialId }) => handleRefineFromResult({ imprintText: true, targetText, materialId })}
                       onAddReferenceClick={() => uploaderInputRef.current?.click()}
                       referenceCount={referenceItems.length}
                     />
