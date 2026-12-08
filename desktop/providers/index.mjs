@@ -385,7 +385,7 @@ async function runOpenAiCompatibleEdit(runtimeConfig, payload, options = {}) {
   let lastStatus = 500
   for (let idx = 0; idx < attempts.length; idx += 1) {
     const attempt = attempts[idx]
-    const maxRetries = runtimeConfig.capabilityModel === 'gpt-image-2' ? 2 : 0
+    const maxRetries = runtimeConfig.capabilityModel === 'gpt-image-2' ? 2 : 1
     let switchEndpoint = false
 
     for (let retry = 0; retry <= maxRetries; retry += 1) {

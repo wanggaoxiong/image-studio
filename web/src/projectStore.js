@@ -181,7 +181,7 @@ const imageFields = new Set(['unformattedUrl','requestMaskUrl','preview', 'after
 // A project must not depend on an expiring result URL or an object URL from this window.
 export async function embedProjectImages(workspace, cache) {
   async function visit(value, field) {
-    if (typeof value === 'string' && imageFields.has(field) && /^(https?:|blob:)/.test(value)) {
+    if (typeof value === 'string' && imageFields.has(field) && /^(https?:|blob:(?!\/\/))/.test(value)) {
       if (!cache.has(value)) {
         cache.set(value, fetch(value).then(async (response) => {
           if (!response.ok) throw new Error('图片下载失败')

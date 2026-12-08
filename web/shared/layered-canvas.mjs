@@ -50,10 +50,129 @@ export const IN_SCENE_TEXT_MATERIALS = Object.freeze([
   },
 ])
 
+export const IN_SCENE_FONT_STYLES = Object.freeze([
+  {
+    id: 'sans_minimal',
+    label: '极简无衬线',
+    promptRule: '现代极简几何无衬线字体（Clean Geometric Sans-Serif），笔画粗细均匀克制、字怀通透、微宽字距（Tracking），呈现高端专柜护肤与器皿包装排版质感。',
+  },
+  {
+    id: 'serif_luxury',
+    label: '高定衬线',
+    promptRule: '经典奢品高定衬线字体（Luxury Editorial Didone/Serif），主副笔画粗细对比优雅、衬角锐利精致，呈现高定香氛与典藏画册级字形。',
+  },
+  {
+    id: 'script_hand',
+    label: '手写签名',
+    promptRule: '自然松弛的现代手写签名艺术体（Artisanal Handwritten Script），笔触连贯灵动且字母/笔画结构清晰易认。',
+  },
+  {
+    id: 'bold_display',
+    label: '摩登粗黑',
+    promptRule: '现代醒目重黑标题字（Bold Modern Display），字面饱满有力、轮廓干净利落，具备强烈主视觉识别度。',
+  },
+  {
+    id: 'oriental_serif',
+    label: '东方人文宋楷',
+    promptRule: '温润雅致的东方人文宋楷书韵（Refined Oriental Serif/Calligraphy），起收笔内敛端庄、气韵典雅，严禁潦草失真。',
+  },
+])
+
+export const IN_SCENE_INK_COLORS = Object.freeze([
+  {
+    id: 'auto_contrast',
+    label: '自适应反差',
+    promptRule: '根据承印载体底色明暗自动选用高辨识度同色系深炭、暖瓷白或微金属油墨，自然融入载体漫反射光影且清晰可读。',
+  },
+  {
+    id: 'matte_charcoal',
+    label: '哑光炭黑',
+    promptRule: '采用深邃柔和的哑光炭黑（Matte Charcoal #222220）油墨，不刺眼不死黑，保留细腻油墨微颗粒。',
+  },
+  {
+    id: 'warm_porcelain',
+    label: '暖瓷白',
+    promptRule: '采用柔和温润的暖瓷白（Warm Porcelain #F7F4EE）油墨，受光侧亮润、背光侧自然过渡。',
+  },
+  {
+    id: 'champagne_gold',
+    label: '香槟金',
+    promptRule: '采用细腻内敛的香槟暖金（Champagne Metallic Gold）微金属光泽，随物体曲率产生真实柔和的高光反射。',
+  },
+  {
+    id: 'vintage_bronze',
+    label: '复古暗铜',
+    promptRule: '采用沉稳质感的复古暗古铜（Aged Bronze）金属油墨色泽，与原木、洞石、陶土或深色器皿高度契合。',
+  },
+])
+
+/**
+ * Deterministically separates natural-language command phrasing from literal imprint text ($0, <1ms).
+ * Example:
+ * - "陶罐是印biubiubox" -> { targetText: "biubiubox", carrierHint: "陶罐", wasParsedCommand: true }
+ * - "在磨砂瓶身印上“SLOW LIVING”" -> { targetText: "SLOW LIVING", carrierHint: "磨砂瓶身", wasParsedCommand: true }
+ * - "SLOW LIVING" -> { targetText: "SLOW LIVING", carrierHint: "", wasParsedCommand: false }
+ */
+export function parseSmartImprintInput(rawInput = '') {
+  const raw = String(rawInput || '').trim()
+  if (!raw) {
+    return { raw: '', targetText: '', carrierHint: '', wasParsedCommand: false }
+  }
+
+  // 1. Explicit quoted literal takes highest priority: 在陶罐上印“biubiubox”
+  const quoteMatch = /[“"「『《]([^”"」』》]{1,40})[”"」』》]/.exec(raw)
+  if (quoteMatch && quoteMatch[1].trim()) {
+    const extracted = quoteMatch[1].trim()
+    const remainder = (raw.slice(0, quoteMatch.index) + ' ' + raw.slice(quoteMatch.index + quoteMatch[0].length))
+      .replace(/^(?:请|帮我)?(?:在|把|将)?/, '')
+      .replace(/(?:上面|表面|正中|正面|中间|底部|顶部|位置|区域)?(?:是印|上印|里印|印上|印制|印着|印个|刻上|刻着|绣上|写上|写着|改成|换成|替换为|改为|印)?\s*[:：]?/g, '')
+      .trim()
+    return {
+      raw,
+      targetText: extracted,
+      carrierHint: remainder.slice(0, 24),
+      wasParsedCommand: extracted !== raw,
+    }
+  }
+
+  // 2. Direct verb prefix: "印上 biubiubox", "改成 SLOW LIVING", "印制：桂花乌龙"
+  const prefixVerb = /^(?:请|帮我)?(?:是印|印制|印上|印着|印个|刻上|刻着|绣上|写上|写着|添加文字|加上文字|改成|换成|替换为|改为)\s*[:：]?\s*(.+)$/.exec(raw)
+  if (prefixVerb && prefixVerb[1].trim()) {
+    return {
+      raw,
+      targetText: prefixVerb[1].trim().replace(/[。！!]+$/, ''),
+      carrierHint: '',
+      wasParsedCommand: true,
+    }
+  }
+
+  // 3. Carrier + command verb + literal text: "陶罐是印biubiubox", "在瓶身上面印上 SLOW LIVING", "把原文字改成 AURORA"
+  const carrierVerb = /^(?:请|帮我)?(?:在|把|将)?(.{1,16}?)(?:上面|表面|正中|正面|中间|底部|顶部|上的字|原文字|旧文字|旧字|文字)?(?:是印|上印|里印|印上|印制|印着|印个|刻上|刻着|绣上|写上|写着|改成|换成|替换为|改为)\s*[:：]?\s*(.+)$/.exec(raw)
+  if (carrierVerb && carrierVerb[2]?.trim()) {
+    const cleanCarrier = carrierVerb[1]
+      .replace(/^(?:这个|那个|当前|原图)/, '')
+      .trim()
+    return {
+      raw,
+      targetText: carrierVerb[2].trim().replace(/[。！!]+$/, ''),
+      carrierHint: cleanCarrier.slice(0, 20),
+      wasParsedCommand: true,
+    }
+  }
+
+  return {
+    raw,
+    targetText: raw,
+    carrierHint: '',
+    wasParsedCommand: false,
+  }
+}
+
 export function evaluateInSceneTextGuardrail(rawText = '') {
-  const clean = String(rawText || '').trim()
+  const parsed = parseSmartImprintInput(rawText)
+  const clean = parsed.targetText
   if (!clean) {
-    return { level: 'empty', cjkCount: 0, totalLength: 0, suggestOverlay: false, message: '' }
+    return { level: 'empty', cjkCount: 0, totalLength: 0, suggestOverlay: false, message: '', parsed }
   }
   const cjkMatches = clean.match(/[\u3400-\u9FFF\uF900-\uFAFF]/g) || []
   const cjkCount = cjkMatches.length
@@ -64,30 +183,49 @@ export function evaluateInSceneTextGuardrail(rawText = '') {
       cjkCount,
       totalLength,
       suggestOverlay: true,
-      message: `当前含 ${cjkCount} 个汉字（共 ${totalLength} 字），AI 原生入画长句易出现笔画粘连；短词/品牌英文入画最佳，长句促销文案建议用画布「悬浮排版字（0算力·零错字）」。`,
+      parsed,
+      message: `当前印字含 ${cjkCount} 个汉字（共 ${totalLength} 字），AI 原生入画长句易出现笔画粘连；短词/品牌英文入画最佳，长句促销文案建议用画布「悬浮排版字（0算力·零错字）」。`,
     }
   }
-  return { level: 'ok', cjkCount, totalLength, suggestOverlay: false, message: '' }
+  return { level: 'ok', cjkCount, totalLength, suggestOverlay: false, message: '', parsed }
 }
 
 export function buildInSceneTextPrompt({
   basePrompt = '',
   targetText = '',
+  useLiteralRaw = false,
   materialId = 'silkscreen',
+  fontStyleId = 'sans_minimal',
+  inkColorId = 'auto_contrast',
+  replaceExisting = true,
   mode = 'generate', // 'generate' | 'imprint'
   placementHint = '',
 } = {}) {
-  const exactText = String(targetText || '').trim()
+  const parsed = useLiteralRaw
+    ? { targetText: String(targetText || '').trim(), carrierHint: '' }
+    : parseSmartImprintInput(targetText)
+  const exactText = parsed.targetText
   if (!exactText) return String(basePrompt || '').trim()
+
   const mat = IN_SCENE_TEXT_MATERIALS.find((m) => m.id === materialId) || IN_SCENE_TEXT_MATERIALS[0]
-  const posClause = String(placementHint || '').trim()
+  const fontStyle = IN_SCENE_FONT_STYLES.find((f) => f.id === fontStyleId) || IN_SCENE_FONT_STYLES[0]
+  const inkColor = IN_SCENE_INK_COLORS.find((c) => c.id === inkColorId) || IN_SCENE_INK_COLORS[0]
+  const posClause = [parsed.carrierHint ? `承印载体为${parsed.carrierHint}` : '', String(placementHint || '').trim()]
+    .filter(Boolean)
+    .join('，')
 
   if (mode === 'imprint') {
+    const cleanStep = replaceExisting !== false
+      ? `第一步（无痕净底除旧字）：若选区范围内存在任何原有的旧文字、字母或旧标签印记，必须先将其彻底清除并无缝还原${parsed.carrierHint || '器皿/物体'}原本连续的表面肌理、曲率与自然光影，严禁新旧文字重叠或残留旧字母笔画。`
+      : ''
     return [
-      `请在涂抹/框选的目标物体表面精准融合印制文字："${exactText}"。`,
-      `材质与光影工艺：${mat.promptRule}`,
-      posClause ? `细节要求：${posClause}` : '',
-      `拼写与纯净红线：严格逐字还原引号内的 "${exactText}"（区分大小写与标点），严禁多字、漏字、错别字或在画面其他位置额外生成任何无关乱码文字；选区外的主体、光影与背景像素保持 100% 原样不动。`,
+      cleanStep,
+      `${cleanStep ? '第二步（专业曲面印字）：' : ''}在选区目标物体表面居中稳重地融合印制文字："${exactText}"。`,
+      `材质与三维透视工艺：${mat.promptRule}`,
+      `字形与排版设计：${fontStyle.promptRule}`,
+      `油墨与色彩匹配：${inkColor.promptRule}`,
+      posClause ? `载体与位置细节：${posClause}。` : '',
+      `拼写与纯净红线：必须 100% 逐字符精确拼写引号内的 "${exactText}"（严格区分大小写，严禁把载体说明词印入画面，严禁多字、漏字或变形乱码）；选区以外的主体轮廓、环境与背景像素保持 100% 原样不动。`,
     ].filter(Boolean).join('\n')
   }
 
@@ -95,6 +233,8 @@ export function buildInSceneTextPrompt({
     String(basePrompt || '').trim() || '高端商业静物摄影画面，自然光影质感真实细腻',
     `画面原生材质融合文字要求：在主体核心位置${posClause ? `（${posClause}）` : ''}自然呈现文字 "${exactText}"。`,
     `材质与透视细节：${mat.promptRule}`,
+    `字形与排版设计：${fontStyle.promptRule}`,
+    `油墨与色彩匹配：${inkColor.promptRule}`,
     `拼写锁定红线：文字内容必须严格精确为 "${exactText}"，笔画清晰锐利；除该指定文字外，背景与周边严禁出现任何多余伪文字、乱码或水印。`,
   ].filter(Boolean).join('\n')
 }

@@ -61,6 +61,11 @@ export function parseDataImageUrl(dataUrl) {
   return { mimeType, buffer }
 }
 
+export function fingerprintDataImageUrl(str) {
+  if (typeof str !== 'string' || !str.startsWith('data:image/')) return ''
+  return `${str.length}:${str.slice(0, 64)}:${str.slice(-64)}`
+}
+
 /**
  * Pure-Node AWS Signature V4 Request Signer for Cloudflare R2 / S3 Compatible Object Storage.
  * Zero external SDK dependencies — keeps Docker image & minimal source bundle ultra-lean!
@@ -260,17 +265,28 @@ export function createBlobStore({
    * Recursively walks a project workspace object and replaces inline `data:image/...;base64,...`
    * strings with compact `<64B` `blob://<ns>/<sha256>.<ext>` pointers before writing to SQLite!
    */
-  async function externalizeWorkspaceBlobs(workspaceObj, namespace = 'global') {
+  async function externalizeWorkspaceBlobs(workspaceObj, namespace = 'global', pointerCollector = null) {
     if (!workspaceObj || typeof workspaceObj !== 'object') return workspaceObj
     if (Array.isArray(workspaceObj)) {
-      return Promise.all(workspaceObj.map((item) => externalizeWorkspaceBlobs(item, namespace)))
+      return Promise.all(workspaceObj.map((item) => externalizeWorkspaceBlobs(item, namespace, pointerCollector)))
     }
+    const safeNs = sanitizeNamespace(namespace)
     const out = {}
     for (const [k, v] of Object.entries(workspaceObj)) {
       if (typeof v === 'string' && v.startsWith('data:image/')) {
-        out[k] = await putDataUrl(v, namespace)
+        const uri = await putDataUrl(v, safeNs)
+        if (Array.isArray(pointerCollector) && isBlobUri(uri)) {
+          pointerCollector.push({ fp: fingerprintDataImageUrl(v), blobUri: uri })
+        }
+        out[k] = uri
+      } else if (typeof v === 'string' && isBlobUri(v)) {
+        const parsed = parseBlobUri(v)
+        if (!parsed || parsed.namespace !== safeNs) {
+          throw Object.assign(new Error('禁止跨工作空间引用资产指针。'), { status: 403 })
+        }
+        out[k] = v
       } else if (v && typeof v === 'object') {
-        out[k] = await externalizeWorkspaceBlobs(v, namespace)
+        out[k] = await externalizeWorkspaceBlobs(v, safeNs, pointerCollector)
       } else {
         out[k] = v
       }
@@ -278,17 +294,21 @@ export function createBlobStore({
     return out
   }
 
-  async function hydrateWorkspaceBlobs(workspaceObj) {
+  async function hydrateWorkspaceBlobs(workspaceObj, pointerCollector = null) {
     if (!workspaceObj || typeof workspaceObj !== 'object') return workspaceObj
     if (Array.isArray(workspaceObj)) {
-      return Promise.all(workspaceObj.map((item) => hydrateWorkspaceBlobs(item)))
+      return Promise.all(workspaceObj.map((item) => hydrateWorkspaceBlobs(item, pointerCollector)))
     }
     const out = {}
     for (const [k, v] of Object.entries(workspaceObj)) {
       if (typeof v === 'string' && isBlobUri(v)) {
-        out[k] = await resolveToDataUrl(v)
+        const dataUrl = await resolveToDataUrl(v)
+        if (dataUrl && Array.isArray(pointerCollector)) {
+          pointerCollector.push({ fp: fingerprintDataImageUrl(dataUrl), blobUri: v })
+        }
+        out[k] = dataUrl
       } else if (v && typeof v === 'object') {
-        out[k] = await hydrateWorkspaceBlobs(v)
+        out[k] = await hydrateWorkspaceBlobs(v, pointerCollector)
       } else {
         out[k] = v
       }

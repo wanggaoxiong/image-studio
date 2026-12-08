@@ -63,6 +63,54 @@ export function clearMaskStack(stack) {
   return pushMaskCommand(base, { type: 'clear' })
 }
 
+/**
+ * Converts `@1/@2` spatial pins into mask commands.
+ * When `imprintTextLength > 0` and no explicit brush/rect/lasso strokes were drawn,
+ * automatically expands pins into a clean horizontal typographic label band so multi-letter words
+ * (e.g. "biubiubox" / "SLOW LIVING") have natural horizontal breathing room and fully cover old text!
+ */
+export function buildPinSelectionCommands(pins = [], { hasManualStrokes = false, imprintTextLength = 0 } = {}) {
+  if (!Array.isArray(pins) || !pins.length) return []
+  const textLen = Math.max(0, Number(imprintTextLength) || 0)
+  if (!hasManualStrokes && textLen > 0) {
+    let minX = 1
+    let maxX = 0
+    let minY = 1
+    let maxY = 0
+    for (const p of pins) {
+      const px = clamp(Number(p.x) || 0.5, 0, 1)
+      const py = clamp(Number(p.y) || 0.5, 0, 1)
+      if (px < minX) minX = px
+      if (px > maxX) maxX = px
+      if (py < minY) minY = py
+      if (py > maxY) maxY = py
+    }
+    const cx = (minX + maxX) / 2
+    const cy = (minY + maxY) / 2
+    const halfW = Math.max((maxX - minX) / 2 + 0.08, clamp(textLen * 0.024, 0.13, 0.34))
+    const halfH = Math.max((maxY - minY) / 2 + 0.055, 0.068)
+    const x0 = clamp(cx - halfW, 0.02, 0.94)
+    const y0 = clamp(cy - halfH, 0.02, 0.94)
+    const x1 = clamp(cx + halfW, x0 + 0.06, 0.98)
+    const y1 = clamp(cy + halfH, y0 + 0.05, 0.98)
+    return [{
+      type: 'rect',
+      mode: 'add',
+      x: Number(x0.toFixed(4)),
+      y: Number(y0.toFixed(4)),
+      w: Number((x1 - x0).toFixed(4)),
+      h: Number((y1 - y0).toFixed(4)),
+    }]
+  }
+
+  return pins.map((pin) => ({
+    type: 'stroke',
+    mode: 'add',
+    radiusNorm: pin.radiusNorm || 0.06,
+    points: [{ x: pin.x, y: pin.y }],
+  }))
+}
+
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v
 }

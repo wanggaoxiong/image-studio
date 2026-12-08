@@ -26,6 +26,7 @@ export default function CompareArenaModal({
   background = 'auto',
   activeImage = null,
   activeMask = null,
+  onSyncArenaBatch,
   onAdoptWinner,
   onClose,
 }) {
@@ -121,6 +122,7 @@ export default function CompareArenaModal({
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
   const [results, setResults] = useState([])
+  const [activeBatchId, setActiveBatchId] = useState('')
   const [scoresMap, setScoresMap] = useState({})
   const [winnerSlotId, setWinnerSlotId] = useState('')
 
@@ -149,16 +151,31 @@ export default function CompareArenaModal({
   }), [chosenTargets, quality, rateOverrides, size])
 
   function setDimScore(slotId, dimKey, val) {
-    setScoresMap((curr) => ({
-      ...curr,
-      [slotId]: {
-        adherence: 4,
-        aesthetics: 4,
-        details: 4,
-        ...(curr[slotId] || {}),
-        [dimKey]: val,
-      },
-    }))
+    setScoresMap((curr) => {
+      const next = {
+        ...curr,
+        [slotId]: {
+          adherence: 4,
+          aesthetics: 4,
+          details: 4,
+          ...(curr[slotId] || {}),
+          [dimKey]: val,
+        },
+      }
+      if (activeBatchId && results.length > 0) {
+        onSyncArenaBatch?.({
+          batchId: activeBatchId,
+          prompt: prompt.trim(),
+          usedInputImage: Boolean(useInputImage && activeImage?.preview),
+          results,
+          scoresMap: next,
+          winnerSlotId,
+          primarySlotId: '',
+          focusOnStage: false,
+        })
+      }
+      return next
+    })
   }
 
   function totalScoreFor(slotId) {
@@ -212,7 +229,21 @@ export default function CompareArenaModal({
       const ordered = blindMode
         ? [...list].sort((a, b) => String(a.slotId || a.model).localeCompare(String(b.slotId || b.model)))
         : list
+      const newBatchId = `arena_${data.traceId || Date.now().toString(36)}`
+      setActiveBatchId(newBatchId)
       setResults(ordered)
+      if (ordered.some((r) => r.status === 'succeeded' && r.image?.dataUrl)) {
+        onSyncArenaBatch?.({
+          batchId: newBatchId,
+          prompt: prompt.trim(),
+          usedInputImage: Boolean(useInputImage && activeImage?.preview),
+          results: ordered,
+          scoresMap: {},
+          winnerSlotId: '',
+          primarySlotId: '',
+          focusOnStage: false,
+        })
+      }
     } catch (err) {
       setError(err.message || '并行对比执行失败')
     } finally {
@@ -330,6 +361,12 @@ export default function CompareArenaModal({
 
         {error && <div className="td-alert error" role="alert">{error}</div>}
 
+        {results.some((r) => r.status === 'succeeded' && r.image?.dataUrl) && (
+          <div className="td-alert ok" role="status" style={{ marginBottom: 8 }}>
+            ✓ 全部 {results.filter((r) => r.status === 'succeeded' && r.image?.dataUrl).length} 张对比候选已自动归档至「版本历史」；选一张设为主图即可，其余结果随时可在画布 ‹ › 或历史中切换复用。
+          </div>
+        )}
+
         {results.length > 0 && (
           <div className="arena-results-grid">
             {results.map((item, idx) => {
@@ -398,7 +435,22 @@ export default function CompareArenaModal({
                           type="button"
                           className="secondary-btn slim"
                           aria-pressed={isWinner}
-                          onClick={() => { setWinnerSlotId(sid); if (blindMode) setRevealed(true) }}
+                          onClick={() => {
+                            setWinnerSlotId(sid)
+                            if (blindMode) setRevealed(true)
+                            if (activeBatchId) {
+                              onSyncArenaBatch?.({
+                                batchId: activeBatchId,
+                                prompt: prompt.trim(),
+                                usedInputImage: Boolean(useInputImage && activeImage?.preview),
+                                results,
+                                scoresMap,
+                                winnerSlotId: sid,
+                                primarySlotId: '',
+                                focusOnStage: false,
+                              })
+                            }
+                          }}
                         >
                           {isWinner ? '★ 已标最佳' : '标为最佳'}
                         </button>
@@ -406,17 +458,32 @@ export default function CompareArenaModal({
                           type="button"
                           className={isWinner ? 'primary-btn slim' : 'secondary-btn slim'}
                           onClick={() => {
-                            onAdoptWinner?.({
-                              dataUrl: item.image.dataUrl,
-                              prompt,
-                              model: item.model,
-                              profileName: item.profileName,
-                              size: item.size,
-                            })
+                            const finalWinner = winnerSlotId || sid
+                            setWinnerSlotId(finalWinner)
+                            if (onSyncArenaBatch && activeBatchId) {
+                              onSyncArenaBatch({
+                                batchId: activeBatchId,
+                                prompt: prompt.trim(),
+                                usedInputImage: Boolean(useInputImage && activeImage?.preview),
+                                results,
+                                scoresMap,
+                                winnerSlotId: finalWinner,
+                                primarySlotId: sid,
+                                focusOnStage: true,
+                              })
+                            } else {
+                              onAdoptWinner?.({
+                                dataUrl: item.image.dataUrl,
+                                prompt,
+                                model: item.model,
+                                profileName: item.profileName,
+                                size: item.size,
+                              })
+                            }
                             onClose?.()
                           }}
                         >
-                          采用并送回工作台
+                          选为主图回工作台
                         </button>
                       </div>
                     </>

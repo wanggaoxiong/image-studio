@@ -50,6 +50,28 @@ function readInitialLogo() {
   try { return JSON.parse(localStorage.getItem('image-studio-brand-logo') || 'null') } catch { return null }
 }
 
+function fingerprintDataImageUrl(str) {
+  if (typeof str !== 'string' || !str.startsWith('data:image/')) return ''
+  return `${str.length}:${str.slice(0, 64)}:${str.slice(-64)}`
+}
+
+function deflateKnownServerBlobs(node, blobMap) {
+  if (!blobMap?.size) return node
+  if (typeof node === 'string' && node.startsWith('data:image/')) {
+    const hit = blobMap.get(fingerprintDataImageUrl(node))
+    return hit || node
+  }
+  if (Array.isArray(node)) return node.map((item) => deflateKnownServerBlobs(item, blobMap))
+  if (node && typeof node === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(node)) {
+      out[k] = deflateKnownServerBlobs(v, blobMap)
+    }
+    return out
+  }
+  return node
+}
+
 export default function ProjectWorkspace() {
   const [headerTarget,setHeaderTarget]=useState(null)
   const [theme,setTheme]=useState(readInitialTheme)
@@ -102,6 +124,7 @@ export default function ProjectWorkspace() {
   const writer = useRef(Promise.resolve())
   const timer = useRef(null)
   const imageCache = useRef(new Map())
+  const serverBlobMapRef = useRef(new Map())
   const busyRef = useRef(false)
   const isWebTeamMode = authInfo?.studioMode === 'web' || authInfo?.studioMode === 'saas'
   const isSaasMode = authInfo?.studioMode === 'saas'
@@ -189,6 +212,15 @@ export default function ProjectWorkspace() {
     }).catch(() => {})
   }, [])
 
+  const recordBlobPointers = useCallback((pointers) => {
+    if (!Array.isArray(pointers)) return
+    for (const item of pointers) {
+      if (item?.fp && typeof item.blobUri === 'string' && item.blobUri.startsWith('blob://')) {
+        serverBlobMapRef.current.set(item.fp, item.blobUri)
+      }
+    }
+  }, [])
+
   const activeStore = useCallback(() => {
     if (!isWebTeamMode) return projectStore
     return {
@@ -209,17 +241,37 @@ export default function ProjectWorkspace() {
         const res = await apiFetch(`/api/web-projects/${encodeURIComponent(id)}`)
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || '加载项目失败')
+        recordBlobPointers(data.blobPointers)
         return data
       },
       async save(input) {
-        const res = await apiFetch('/api/web-projects', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(input),
-        })
-        const data = await res.json()
-        if (!res.ok) throw new Error(data.error || '保存项目失败')
-        return data
+        const leanInput = {
+          ...input,
+          workspace: deflateKnownServerBlobs(input.workspace, serverBlobMapRef.current),
+        }
+        const postOnce = async () => {
+          const res = await apiFetch('/api/web-projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(leanInput),
+          })
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok) {
+            throw Object.assign(new Error(data.error || '保存项目失败'), { status: res.status })
+          }
+          recordBlobPointers(data.blobPointers)
+          return data
+        }
+        try {
+          return await postOnce()
+        } catch (err) {
+          // Bounded 1x retry on mobile Wi-Fi ECONNRESET / transient socket drop (never retry 4xx auth/conflict)
+          if (!err.status || err.status >= 500) {
+            await new Promise((r) => setTimeout(r, 350))
+            return postOnce()
+          }
+          throw err
+        }
       },
       async mutate(input) {
         const res = await apiFetch('/api/web-projects/mutate', {
@@ -232,7 +284,7 @@ export default function ProjectWorkspace() {
         return data
       },
     }
-  }, [isWebTeamMode])
+  }, [isWebTeamMode, recordBlobPointers])
 
   const save = useCallback(() => {
     clearTimeout(timer.current)
@@ -292,6 +344,7 @@ export default function ProjectWorkspace() {
             const res = await apiFetch(`/api/web-projects/${encodeURIComponent(id)}`)
             const data = await res.json()
             if (!res.ok) throw new Error(data.error || '加载失败')
+            recordBlobPointers(data.blobPointers)
             return data
           },
           save: projectStore.save,

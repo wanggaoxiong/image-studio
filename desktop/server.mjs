@@ -2394,16 +2394,19 @@ async function handleRequest(request, response) {
       if (request.method === 'GET' && requestPathname.startsWith('/api/web-projects/')) {
         const projectId = decodeURIComponent(requestPathname.slice('/api/web-projects/'.length))
         const loaded = authRbac.loadWebProject(uid, projectId, wsId)
-        loaded.workspace = await blobStore.hydrateWorkspaceBlobs(loaded.workspace)
-        sendJson(response, 200, loaded)
+        const blobPointers = []
+        loaded.workspace = await blobStore.hydrateWorkspaceBlobs(loaded.workspace, blobPointers)
+        sendJson(response, 200, { ...loaded, blobPointers })
         return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects') {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
         const body = await parseJsonBody(request)
         const sanitized = sanitizeWorkspace(body.workspace || { schemaVersion: 1 })
-        const externalized = await blobStore.externalizeWorkspaceBlobs(sanitized, blobNs)
-        sendJson(response, 200, authRbac.saveWebProject(uid, { ...body, workspace: externalized }, (x) => x, wsId))
+        const blobPointers = []
+        const externalized = await blobStore.externalizeWorkspaceBlobs(sanitized, blobNs, blobPointers)
+        const savedMeta = authRbac.saveWebProject(uid, { ...body, workspace: externalized }, (x) => x, wsId)
+        sendJson(response, 200, { ...savedMeta, blobPointers })
         return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects/mutate') {

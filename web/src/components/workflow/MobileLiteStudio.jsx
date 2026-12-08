@@ -4,7 +4,7 @@ import LayeredPosterOverlay from './LayeredPosterOverlay.jsx'
 import ShareDialog from './ShareDialog.jsx'
 import { executeCloudflareSafeImageJob } from '../../api.js'
 import { industrySceneOptions } from '../../../shared/industry-scenes.mjs'
-import { buildInSceneTextPrompt, IN_SCENE_TEXT_MATERIALS } from '../../../shared/layered-canvas.mjs'
+import { buildInSceneTextPrompt, IN_SCENE_TEXT_MATERIALS, parseSmartImprintInput } from '../../../shared/layered-canvas.mjs'
 
 const MOBILE_ASPECTS = [
   ['1024x1024', '1:1 方图'],
@@ -160,25 +160,30 @@ export default function MobileLiteStudio({
     const fallbackGuidance = isEdit ? activeScene?.guidance?.redesign : activeScene?.guidance?.generate
     const baseComposed = prompt.trim() || fallbackGuidance || '高级商业静物摄影，柔和自然侧逆光，主体细节真实锐利'
     const maskDataUrl = touchMaskMode && hasTouchStrokes ? exportTouchMaskDataUrl() : ''
-    const composedPrompt = inSceneText.trim()
+    const autoParsedPromptImprint = isEdit && maskDataUrl && !inSceneText.trim()
+      ? parseSmartImprintInput(prompt.trim())
+      : null
+    const effectiveImprintRaw = inSceneText.trim() || (autoParsedPromptImprint?.wasParsedCommand ? prompt.trim() : '')
+    const composedPrompt = effectiveImprintRaw
       ? buildInSceneTextPrompt({
           basePrompt: baseComposed,
-          targetText: inSceneText.trim(),
+          targetText: effectiveImprintRaw,
           materialId: inSceneMaterialId,
+          replaceExisting: true,
           mode: isEdit && maskDataUrl ? 'imprint' : 'generate',
-          placementHint: isEdit && maskDataUrl ? prompt.trim() : '',
+          placementHint: isEdit && maskDataUrl && inSceneText.trim() ? prompt.trim() : '',
         })
       : baseComposed
 
     setBusy(true)
     setNotice(null)
-    setStageHint(isEdit ? '正在锁真品精修…' : '正在生成…')
+    setStageHint(isEdit ? (effectiveImprintRaw ? '正在融合印字…' : '正在锁真品精修…') : '正在生成…')
     try {
       const payload = isEdit
         ? {
             idempotencyKey: crypto.randomUUID(),
             workflow: touchMaskMode ? 'retouch' : 'redesign',
-            prompt: inSceneText.trim() && maskDataUrl
+            prompt: effectiveImprintRaw && maskDataUrl
               ? composedPrompt
               : `${composedPrompt}。严禁改变商品主体原始包装文字、Logo与几何比例。`,
             size,
@@ -282,6 +287,11 @@ export default function MobileLiteStudio({
                   compactMobile
                   busy={busy}
                   onChange={handleUpdateActiveLayers}
+                  onOpenMaterialImprint={() => {
+                    setTextOverlayOpen(false)
+                    setTouchMaskMode(true)
+                    setNotice({ tone: 'ok', text: '手指涂抹要印字的瓶身/表面区域，底部输入如“印上 biubiubox”即可融合印字' })
+                  }}
                 />
               )}
               {touchMaskMode && (

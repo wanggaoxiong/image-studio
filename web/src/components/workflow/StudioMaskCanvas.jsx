@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildMaskRgbaBuffers,
+  buildPinSelectionCommands,
   clearMaskStack,
   createMaskStack,
   invertMaskStack,
@@ -9,27 +10,30 @@ import {
   redoMaskCommand,
   undoMaskCommand,
 } from '../../../shared/mask-geometry.mjs'
-import { evaluateInSceneTextGuardrail, IN_SCENE_TEXT_MATERIALS } from '../../../shared/layered-canvas.mjs'
+import {
+  evaluateInSceneTextGuardrail,
+  IN_SCENE_FONT_STYLES,
+  IN_SCENE_INK_COLORS,
+  IN_SCENE_TEXT_MATERIALS,
+  parseSmartImprintInput,
+} from '../../../shared/layered-canvas.mjs'
 import VoiceDraftCapsule, { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 
 /**
- * On-demand PNG mask synthesizer — runs ONLY once when submitting refinement!
- * Eliminates 500KB+ synchronous toDataURL() encoding stalls on every brush stroke.
+ * On-demand 1:1 PNG mask synthesizer — runs ONLY once when submitting refinement!
+ * Strictly matches `(targetWidth, targetHeight)` pixel-for-pixel so 1536x1024 / 2K / 4K edits never fail size validation.
  */
-export function synthesizeMaskPngDataUrl(vectorStack, pins = [], targetWidth = 1024, targetHeight = 1024) {
+export function synthesizeMaskPngDataUrl(vectorStack, pins = [], targetWidth = 1024, targetHeight = 1024, options = {}) {
   const stack = createMaskStack(vectorStack || {})
-  const workScale = Math.min(1, 1280 / Math.max(targetWidth || 1024, targetHeight || 1024))
-  const w = Math.max(1, Math.round((targetWidth || 1024) * workScale))
-  const h = Math.max(1, Math.round((targetHeight || 1024) * workScale))
-  const pinCommands = (pins || []).map((pin) => ({
-    type: 'stroke',
-    mode: 'add',
-    radiusNorm: pin.radiusNorm || 0.06,
-    points: [{ x: pin.x, y: pin.y }],
-  }))
+  const w = Math.max(1, Math.round(targetWidth || 1024))
+  const h = Math.max(1, Math.round(targetHeight || 1024))
+  const pinCommands = buildPinSelectionCommands(pins, {
+    hasManualStrokes: stack.commands.length > 0,
+    imprintTextLength: options.imprintTextLength || 0,
+  })
   const { alpha, hasSelection } = rasterizeMaskCommands(w, h, [...pinCommands, ...stack.commands], {
-    expandPx: Math.round(stack.expandPx * workScale),
-    featherPx: Math.round(stack.featherPx * workScale),
+    expandPx: Math.round(stack.expandPx),
+    featherPx: Math.round(stack.featherPx),
   })
   if (!hasSelection) return ''
   const { apiMaskRgba } = buildMaskRgbaBuffers(alpha, w, h, 'tint')
@@ -56,6 +60,8 @@ export default function StudioMaskCanvas({
   onEraseTextRefine,
   onImprintTextRefine,
   defaultIntentMode = 'inpaint',
+  errorMessage = '',
+  onClearError,
   onAddReferenceClick,
   referenceCount = 0,
   busy = false,
@@ -69,16 +75,27 @@ export default function StudioMaskCanvas({
   const spacePressedRef = useRef(false)
 
   const [naturalSize, setNaturalSize] = useState({ width: 1024, height: 1024 })
-  const [tool, setTool] = useState('brush')
+  const [tool, setTool] = useState(() => (defaultIntentMode === 'imprint_text' ? 'rect' : 'brush'))
   const [refineActionMode, setRefineActionMode] = useState(() => defaultIntentMode || 'inpaint') // 'inpaint' | 'imprint_text' | 'clean_erase'
   const [imprintText, setImprintText] = useState('')
+  const [useLiteralRaw, setUseLiteralRaw] = useState(false)
   const [imprintMaterialId, setImprintMaterialId] = useState('silkscreen')
+  const [imprintFontStyleId, setImprintFontStyleId] = useState('sans_minimal')
+  const [imprintInkColorId, setImprintInkColorId] = useState('auto_contrast')
+  const [replaceOldText, setReplaceOldText] = useState(true)
 
   useEffect(() => {
-    if (defaultIntentMode) setRefineActionMode(defaultIntentMode)
-  }, [defaultIntentMode])
+    if (defaultIntentMode) {
+      setRefineActionMode(defaultIntentMode)
+      if (defaultIntentMode === 'imprint_text' && !value?.touched && !pins?.length) {
+        setTool('rect')
+      }
+    }
+  }, [defaultIntentMode, pins?.length, value?.touched])
 
-  const imprintGuardrail = useMemo(() => evaluateInSceneTextGuardrail(imprintText), [imprintText])
+  const parsedImprint = useMemo(() => parseSmartImprintInput(imprintText), [imprintText])
+  const effectiveImprintTarget = useLiteralRaw ? imprintText.trim() : parsedImprint.targetText
+  const imprintGuardrail = useMemo(() => evaluateInSceneTextGuardrail(effectiveImprintTarget), [effectiveImprintTarget])
   const [brushPx, setBrushPx] = useState(44)
   const [previewMode, setPreviewMode] = useState('tint')
   const [holdingCompare, setHoldingCompare] = useState(false)
@@ -119,6 +136,17 @@ export default function StudioMaskCanvas({
   const voice = useVoiceDictation({
     disabled,
     onInsert: (spoken) => {
+      if (refineActionMode === 'imprint_text') {
+        const prev = String(imprintText || '')
+        const next = prev.trim() ? `${prev.trimEnd()} ${spoken}` : spoken
+        setImprintText(next)
+        return {
+          revert: () => setImprintText(prev),
+          replace: (polished) => {
+            if (polished) setImprintText(prev.trim() ? `${prev.trimEnd()} ${polished}` : polished)
+          },
+        }
+      }
       const prev = String(refineInstruction || '')
       const next = prev.trim() ? `${prev.trimEnd()}，${spoken}` : spoken
       onRefineInstructionChange?.(next)
@@ -136,12 +164,10 @@ export default function StudioMaskCanvas({
     const workScale = Math.min(1, 640 / Math.max(naturalSize.width, naturalSize.height))
     const w = Math.max(1, Math.round(naturalSize.width * workScale))
     const h = Math.max(1, Math.round(naturalSize.height * workScale))
-    const pinCommands = (nextPins || []).map((pin) => ({
-      type: 'stroke',
-      mode: 'add',
-      radiusNorm: pin.radiusNorm || 0.06,
-      points: [{ x: pin.x, y: pin.y }],
-    }))
+    const pinCommands = buildPinSelectionCommands(nextPins, {
+      hasManualStrokes: nextStack.commands.length > 0,
+      imprintTextLength: refineActionMode === 'imprint_text' ? Math.max(4, [...effectiveImprintTarget].length) : 0,
+    })
     const { hasSelection, selectedRatio } = rasterizeMaskCommands(w, h, [...pinCommands, ...nextStack.commands], {
       expandPx: Math.round(nextStack.expandPx * workScale),
       featherPx: Math.round(nextStack.featherPx * workScale),
@@ -155,18 +181,16 @@ export default function StudioMaskCanvas({
       fusionMode: nextStack.fusionMode,
       vectorStack: nextStack,
     })
-  }, [naturalSize.height, naturalSize.width, onChange, pins])
+  }, [effectiveImprintTarget, naturalSize.height, naturalSize.width, onChange, pins, refineActionMode])
 
   useEffect(() => {
     const workScale = Math.min(1, 640 / Math.max(naturalSize.width, naturalSize.height))
     const w = Math.max(1, Math.round(naturalSize.width * workScale))
     const h = Math.max(1, Math.round(naturalSize.height * workScale))
-    const pinCommands = (pins || []).map((pin) => ({
-      type: 'stroke',
-      mode: 'add',
-      radiusNorm: pin.radiusNorm || 0.06,
-      points: [{ x: pin.x, y: pin.y }],
-    }))
+    const pinCommands = buildPinSelectionCommands(pins, {
+      hasManualStrokes: stack.commands.length > 0,
+      imprintTextLength: refineActionMode === 'imprint_text' ? Math.max(4, [...effectiveImprintTarget].length) : 0,
+    })
     const { alpha } = rasterizeMaskCommands(w, h, [...pinCommands, ...stack.commands], {
       expandPx: Math.round(stack.expandPx * workScale),
       featherPx: Math.round(stack.featherPx * workScale),
@@ -177,7 +201,7 @@ export default function StudioMaskCanvas({
       previewCanvasRef.current.height = h
       previewCanvasRef.current.getContext('2d').putImageData(new ImageData(previewRgba, w, h), 0, 0)
     }
-  }, [holdingCompare, naturalSize, pins, previewMode, stack])
+  }, [effectiveImprintTarget, holdingCompare, naturalSize, pins, previewMode, refineActionMode, stack])
 
   useEffect(() => {
     const down = (e) => {
@@ -588,6 +612,15 @@ export default function StudioMaskCanvas({
 
       {/* Unified Non-Contradictory In-Canvas Refine Dock: 1 Intent Toggle + 1 Input + 1 Primary Button */}
       <div className="in-canvas-refine-dock" aria-label="原位精修指令舱">
+        {errorMessage && (
+          <div className="td-alert error refine-inline-error" role="alert">
+            <span>{errorMessage}</span>
+            {onClearError && (
+              <button type="button" onClick={onClearError}>知道了</button>
+            )}
+          </div>
+        )}
+
         <div className="refine-dock-input-row">
           <div className="refine-intent-pill" role="group" aria-label="局部精修方式">
             <button
@@ -603,8 +636,11 @@ export default function StudioMaskCanvas({
               type="button"
               aria-pressed={refineActionMode === 'imprint_text'}
               className={refineActionMode === 'imprint_text' ? 'active' : ''}
-              onClick={() => setRefineActionMode('imprint_text')}
-              title="在涂抹的器皿、包装、衣服或灯牌表面精准融合印制具有真实透视光影的文字"
+              onClick={() => {
+                setRefineActionMode('imprint_text')
+                if (!hasAnySelection) setTool('rect')
+              }}
+              title="在框选或点选的器皿、包装、衣服或灯牌表面融合印制具有真实透视光影的文字"
             >
               材质印字
             </button>
@@ -632,33 +668,27 @@ export default function StudioMaskCanvas({
           )}
 
           {refineActionMode === 'imprint_text' ? (
-            <>
-              <select
-                aria-label="印字材质工艺"
-                className="refine-material-select"
-                disabled={disabled || busy}
-                value={imprintMaterialId}
-                onChange={(e) => setImprintMaterialId(e.target.value)}
-              >
-                {IN_SCENE_TEXT_MATERIALS.map((mat) => (
-                  <option key={mat.id} value={mat.id}>{mat.label}</option>
-                ))}
-              </select>
-              <input
-                type="text"
-                aria-label="印入画面的文字内容"
-                disabled={disabled || busy}
-                value={imprintText}
-                onChange={(e) => setImprintText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && imprintText.trim() && !busy && !disabled) {
-                    e.preventDefault()
-                    onImprintTextRefine?.({ targetText: imprintText.trim(), materialId: imprintMaterialId })
-                  }
-                }}
-                placeholder={!hasAnySelection ? '先涂抹瓶身/包装/牌匾目标位置，再输入要印入的文字…' : '输入要印在选区表面的文字（如 SLOW LIVING / 桂花乌龙）…'}
-              />
-            </>
+            <input
+              type="text"
+              aria-label="印入画面的文字内容"
+              disabled={disabled || busy}
+              value={imprintText}
+              onChange={(e) => { setImprintText(e.target.value); setUseLiteralRaw(false) }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && hasAnySelection && effectiveImprintTarget && !busy && !disabled) {
+                  e.preventDefault()
+                  onImprintTextRefine?.({
+                    targetText: imprintText.trim(),
+                    useLiteralRaw,
+                    materialId: imprintMaterialId,
+                    fontStyleId: imprintFontStyleId,
+                    inkColorId: imprintInkColorId,
+                    replaceExisting: replaceOldText,
+                  })
+                }
+              }}
+              placeholder={!hasAnySelection ? '先框选/点选瓶身或牌匾位置，再输入文字（如 biubiubox）…' : '输入要印的字（如 biubiubox / 桂花乌龙）…'}
+            />
           ) : (
             <input
               ref={instructionInputRef}
@@ -687,16 +717,82 @@ export default function StudioMaskCanvas({
           <button
             type="button"
             className="primary-btn refine-submit-btn"
-            disabled={disabled || busy || !hasAnySelection || (refineActionMode === 'imprint_text' && !imprintText.trim())}
+            disabled={disabled || busy || !hasAnySelection || (refineActionMode === 'imprint_text' && !effectiveImprintTarget)}
             onClick={() => {
               if (refineActionMode === 'clean_erase') onEraseTextRefine?.()
-              else if (refineActionMode === 'imprint_text') onImprintTextRefine?.({ targetText: imprintText.trim(), materialId: imprintMaterialId })
-              else onSubmitRefine?.()
+              else if (refineActionMode === 'imprint_text') {
+                onImprintTextRefine?.({
+                  targetText: imprintText.trim(),
+                  useLiteralRaw,
+                  materialId: imprintMaterialId,
+                  fontStyleId: imprintFontStyleId,
+                  inkColorId: imprintInkColorId,
+                  replaceExisting: replaceOldText,
+                })
+              } else onSubmitRefine?.()
             }}
           >
             {busy ? '处理中…' : refineActionMode === 'clean_erase' ? '开始消除' : refineActionMode === 'imprint_text' ? '融合印字' : '开始精修'}
           </button>
         </div>
+
+        {refineActionMode === 'imprint_text' && (
+          <div className="imprint-pro-strip" aria-label="专业材质印字参数">
+            <select
+              aria-label="印字材质工艺"
+              disabled={disabled || busy}
+              value={imprintMaterialId}
+              onChange={(e) => setImprintMaterialId(e.target.value)}
+            >
+              {IN_SCENE_TEXT_MATERIALS.map((mat) => (
+                <option key={mat.id} value={mat.id}>{mat.label}</option>
+              ))}
+            </select>
+            <select
+              aria-label="字形设计气质"
+              disabled={disabled || busy}
+              value={imprintFontStyleId}
+              onChange={(e) => setImprintFontStyleId(e.target.value)}
+            >
+              {IN_SCENE_FONT_STYLES.map((f) => (
+                <option key={f.id} value={f.id}>{f.label}</option>
+              ))}
+            </select>
+            <select
+              aria-label="油墨色泽匹配"
+              disabled={disabled || busy}
+              value={imprintInkColorId}
+              onChange={(e) => setImprintInkColorId(e.target.value)}
+            >
+              {IN_SCENE_INK_COLORS.map((c) => (
+                <option key={c.id} value={c.id}>{c.label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              aria-pressed={replaceOldText}
+              className={`imprint-replace-chip ${replaceOldText ? 'active' : ''}`}
+              disabled={disabled || busy}
+              onClick={() => setReplaceOldText((v) => !v)}
+              title="开启后先彻底抹除选区内原有的旧文字（如原瓶身旧标）再印上新字，防止重影"
+            >
+              {replaceOldText ? '✓ 覆盖原旧字' : '空白处新印'}
+            </button>
+          </div>
+        )}
+
+        {refineActionMode === 'imprint_text' && parsedImprint.wasParsedCommand && (
+          <div className="imprint-parsed-hint" role="status">
+            <span>
+              已智能剥离指令 → 仅印制文字：<strong>「{effectiveImprintTarget}」</strong>
+              {!useLiteralRaw && parsedImprint.carrierHint ? `（载体：${parsedImprint.carrierHint}）` : ''}
+            </span>
+            <button type="button" onClick={() => setUseLiteralRaw((v) => !v)}>
+              {useLiteralRaw ? '恢复智能提取' : '按整句原样印'}
+            </button>
+          </div>
+        )}
+
         {refineActionMode === 'imprint_text' && imprintGuardrail.level === 'warn' && (
           <p className="in-scene-guardrail-note" role="status">{imprintGuardrail.message}</p>
         )}

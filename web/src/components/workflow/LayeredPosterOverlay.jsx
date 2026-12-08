@@ -283,9 +283,9 @@ export default function LayeredPosterOverlay({
         <button type="button" disabled={busy} onClick={handleSmartAutoLayout} title="自动分析画面留白区并生成高对比海报配文排版（0算力）">
           ✦ 智能排版
         </button>
-        {onOpenMaterialImprint && !compactMobile && (
-          <button type="button" disabled={busy} onClick={onOpenMaterialImprint} title="切换到局部精修，在器皿/包装/灯牌表面用 AI 融合印制真实材质文字">
-            AI 材质印字 →
+        {onOpenMaterialImprint && (
+          <button type="button" disabled={busy} onClick={onOpenMaterialImprint} title="切换到局部材质印字，在器皿/包装/灯牌表面用 AI 融合印制真实曲面光影文字">
+            {compactMobile ? '材质印字 →' : 'AI 材质印字 →'}
           </button>
         )}
         {layers.length > 0 && (

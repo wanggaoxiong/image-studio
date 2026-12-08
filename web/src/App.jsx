@@ -34,7 +34,10 @@ import {
   buildCleanPlateErasePrompt,
   buildInSceneTextPrompt,
   evaluateInSceneTextGuardrail,
+  IN_SCENE_FONT_STYLES,
+  IN_SCENE_INK_COLORS,
   IN_SCENE_TEXT_MATERIALS,
+  parseSmartImprintInput,
 } from '../shared/layered-canvas.mjs'
 import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory, toggleEntryStarred } from '../shared/version-lifecycle.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
@@ -2169,7 +2172,13 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
   const [workflow, setWorkflow] = useState(initialWorkflowValue)
   const [layeredPosterMode, setLayeredPosterMode] = useState(false)
   const [inSceneTextMode, setInSceneTextMode] = useState(false)
-  const [inSceneTextDraft, setInSceneTextDraft] = useState({ text: '', materialId: 'silkscreen' })
+  const [inSceneTextDraft, setInSceneTextDraft] = useState({
+    text: '',
+    useLiteralRaw: false,
+    materialId: 'silkscreen',
+    fontStyleId: 'sans_minimal',
+    inkColorId: 'auto_contrast',
+  })
   const [refineDefaultIntent, setRefineDefaultIntent] = useState('inpaint')
   const [layersMap, setLayersMap] = useState(() => initialWorkspace.layersMap ?? {})
   const [spatialPinsMap, setSpatialPinsMap] = useState(() => initialWorkspace.spatialPinsMap ?? {})
@@ -3450,7 +3459,10 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       effectivePrompt = buildInSceneTextPrompt({
         basePrompt: effectivePrompt,
         targetText: inSceneTextDraft.text.trim(),
+        useLiteralRaw: inSceneTextDraft.useLiteralRaw,
         materialId: inSceneTextDraft.materialId,
+        fontStyleId: inSceneTextDraft.fontStyleId,
+        inkColorId: inSceneTextDraft.inkColorId,
         mode: 'generate',
       })
     }
@@ -3881,6 +3893,114 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     setHistory(nextEntries)
     setGlobalStatus(`已归档瘦身 ${archivedCount} 个中间过程版本`)
   }
+  const handleSyncArenaBatch = async ({
+    batchId,
+    prompt: arenaPrompt,
+    usedInputImage = false,
+    results: arenaResults = [],
+    scoresMap = {},
+    winnerSlotId = '',
+    primarySlotId = '',
+    focusOnStage = false,
+  }) => {
+    const succeeded = arenaResults.filter((r) => r.status === 'succeeded' && r.image?.dataUrl)
+    if (!succeeded.length || !batchId) return
+
+    const computeSlotTotal = (sid) => {
+      const s = scoresMap?.[sid]
+      if (!s) return null
+      return (s.adherence || 0) + (s.aesthetics || 0) + (s.details || 0)
+    }
+
+    const existingBatch = historyRef.current.filter((item) => item.batchId === batchId)
+    if (!existingBatch.length) {
+      const now = new Date()
+      const createdEntries = await Promise.all(
+        succeeded.map(async (item, idx) => {
+          const sid = item.slotId || `${item.profileId}_${idx}`
+          const dims = await getImageDimensions(item.image.dataUrl)
+          const totalScore = computeSlotTotal(sid)
+          const isWinner = Boolean(winnerSlotId && sid === winnerSlotId)
+          return {
+            id: crypto.randomUUID(),
+            arenaSlotId: sid,
+            batchId,
+            taskGroupId: batchId,
+            batchIndex: idx + 1,
+            batchCount: succeeded.length,
+            type: usedInputImage && activeItem ? 'edit' : 'generate',
+            workflow,
+            prompt: arenaPrompt,
+            createdAt: now,
+            beforeUrl: usedInputImage && activeItem?.preview ? activeItem.preview : '',
+            afterUrl: item.image.dataUrl,
+            starred: isWinner,
+            versionName: `${item.model}${totalScore !== null ? ` · ${totalScore}/15分` : ''}`,
+            parameters: {
+              model: item.model,
+              profileName: item.profileName,
+              size: item.size || '1024x1024',
+              source: 'compare-arena',
+              latencyMs: item.latencyMs || 0,
+              costMicros: item.cost?.micros || 0,
+              credits: item.cost?.credits || 0,
+              rubricScores: scoresMap?.[sid] || null,
+              totalScore,
+              isArenaWinner: isWinner,
+            },
+            filename: buildHistoryFilename(item.model || 'arena-candidate', workflow, now, idx + 1),
+            width: dims.width,
+            height: dims.height,
+          }
+        }),
+      )
+      addHistoryEntries(createdEntries)
+      onGenerationSettled?.()
+      if (focusOnStage) {
+        const chosen = createdEntries.find((e) => e.arenaSlotId === (primarySlotId || winnerSlotId)) || createdEntries[0]
+        if (chosen) {
+          setActiveResultId(chosen.id)
+          setActiveWorkspaceTab('compare')
+          setGlobalStatus(`已选为主图（同组 ${createdEntries.length} 张对比方案均已保留在历史与左右切换中）`)
+        }
+      }
+      return
+    }
+
+    // Update scores & starred winner in-place across the existing Arena batch without duplicating entries!
+    let targetFocusId = ''
+    setHistory((current) =>
+      current.map((entry) => {
+        if (entry.batchId !== batchId) return entry
+        const sid = entry.arenaSlotId
+        const totalScore = computeSlotTotal(sid)
+        const isWinner = winnerSlotId ? sid === winnerSlotId : Boolean(entry.starred)
+        if (primarySlotId && sid === primarySlotId) targetFocusId = entry.id
+        else if (!primarySlotId && isWinner && !targetFocusId) targetFocusId = entry.id
+        return {
+          ...entry,
+          starred: isWinner,
+          versionName: `${entry.parameters?.model || '对比候选'}${totalScore !== null ? ` · ${totalScore}/15分` : ''}`,
+          parameters: {
+            ...(entry.parameters || {}),
+            rubricScores: scoresMap?.[sid] || entry.parameters?.rubricScores || null,
+            totalScore: totalScore !== null ? totalScore : (entry.parameters?.totalScore ?? null),
+            isArenaWinner: isWinner,
+          },
+        }
+      }),
+    )
+
+    if (focusOnStage) {
+      const resolvedId = targetFocusId || existingBatch.find((e) => e.arenaSlotId === primarySlotId)?.id || existingBatch[0]?.id
+      if (resolvedId) {
+        setActiveResultId(resolvedId)
+        setActiveWorkspaceTab('compare')
+        setGlobalStatus(`已选为主图（同组 ${existingBatch.length} 张对比方案均可在画布切换或历史中复用）`)
+      }
+    }
+  }
+
   const handleAdoptArenaWinner = async ({ dataUrl, prompt: arenaPrompt, model: arenaModel, profileName: arenaProfile, size: arenaSize }) => {
     const dims = await getImageDimensions(dataUrl)
     const entry = {
@@ -3895,7 +4015,8 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       createdAt: new Date(),
       beforeUrl: activeItem?.preview || '',
       afterUrl: dataUrl,
-      parameters: { model: arenaModel, profileName: arenaProfile, size: arenaSize || '1024x1024', source: 'compare-arena' },
+      starred: true,
+      parameters: { model: arenaModel, profileName: arenaProfile, size: arenaSize || '1024x1024', source: 'compare-arena', isArenaWinner: true },
       filename: buildHistoryFilename(arenaModel || 'arena-winner', workflow, new Date(), 1),
       width: dims.width,
       height: dims.height,
@@ -4135,10 +4256,19 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
         ? { width: targetSource.width, height: targetSource.height }
         : await getImageDimensions(targetSource.url)
 
-      // Lazy on-demand PNG mask synthesis ONLY at submit time!
-      const synthesizedMaskUrl = maskEntry.maskDataUrl || synthesizeMaskPngDataUrl(maskEntry.vectorStack, pinsForTarget, dims.width, dims.height)
+      // Lazy on-demand 1:1 PNG mask synthesis ONLY at submit time (expands @pins into horizontal label band in imprint_text mode)!
+      const parsedTargetForMask = options.imprintText && options.targetText
+        ? (options.useLiteralRaw ? String(options.targetText).trim() : parseSmartImprintInput(options.targetText).targetText)
+        : ''
+      const synthesizedMaskUrl = maskEntry.maskDataUrl || synthesizeMaskPngDataUrl(
+        maskEntry.vectorStack,
+        pinsForTarget,
+        dims.width,
+        dims.height,
+        { imprintTextLength: parsedTargetForMask ? [...parsedTargetForMask].length : 0 },
+      )
       if (!synthesizedMaskUrl) {
-        throw new Error('选区为空，请先在图像上涂抹或点选修改区域。')
+        throw new Error('选区为空，请先在图像上涂抹、框选或点选修改区域。')
       }
 
       const nextRefineSizeState = getSuggestedSizeStateForImage(dims, capabilityModel)
@@ -4173,7 +4303,11 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
         : options.imprintText && options.targetText
           ? buildInSceneTextPrompt({
               targetText: options.targetText,
+              useLiteralRaw: Boolean(options.useLiteralRaw),
               materialId: options.materialId || 'silkscreen',
+              fontStyleId: options.fontStyleId || 'sans_minimal',
+              inkColorId: options.inkColorId || 'auto_contrast',
+              replaceExisting: options.replaceExisting !== false,
               mode: 'imprint',
               placementHint: cleanUserNote,
             })
@@ -4190,10 +4324,15 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
 
       const extraRefs = referenceItems.map((ref) => ({ url: ref.preview, name: ref.name, type: ref.type }))
 
-      await checkpoint({ taskStatus: 'running' })
-      setGlobalStatus('正在提交精修')
+      // Non-blocking pre-flight checkpoint in browser mode so transient Wi-Fi blips or dual-device tab conflicts NEVER abort image generation!
+      try {
+        await checkpoint({ taskStatus: 'running' })
+      } catch {
+        if (!isWebBrowserMode) throw new Error('本地项目预检保存失败，请检查磁盘剩余空间后重试。')
+      }
+      setGlobalStatus(options.imprintText ? '正在融合印字…' : '正在提交精修…')
       const refinement = await runSubjectTasks({
-        regions: [{ ...virtualRefineItem, label: options.eraseTextToLayer ? '擦字换层' : '局部精修' }],
+        regions: [{ ...virtualRefineItem, label: options.eraseTextToLayer ? '擦字换层' : options.imprintText ? '材质印字' : '局部精修' }],
         control: queueControl.current,
         onUpdate: makeRunQueueUpdater(refineRunKey),
         processSubject: async (item, _idx, onStage, attemptId) => {
@@ -4226,17 +4365,25 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       const failed = Object.values(refinement).find((item) => item.status === 'failed')
       if (failed) throw new Error(failed.error)
       setRefineInstruction('')
-      setGlobalStatus(options.eraseTextToLayer ? '已无痕消除选区内容' : '精修已完成')
-      setCompletionNotice(options.eraseTextToLayer ? '已无痕消除选区文字/杂物并还原底纹；如需压上新文案，点击画面左上「+ 叠加文字」即可自由选字体排版。' : '精修完成，已记入版本演进链（原素材区保持纯净）。')
+      setGlobalStatus(options.eraseTextToLayer ? '已无痕消除选区内容' : options.imprintText ? '材质融合印字完成' : '精修已完成')
+      setCompletionNotice({
+        tone: 'ok',
+        text: options.eraseTextToLayer
+          ? '✓ 已无痕消除选区文字并还原底纹；如需压上高清矢量字，点左上「+ 文字」即可。'
+          : options.imprintText
+            ? `✓ 已在载体表面融合印制「${parsedTargetForMask}」，已存入版本历史。`
+            : '✓ 局部精修完成，已记入版本演进链。',
+      })
       setActiveWorkspaceTab('compare')
     } catch (error) {
       setRequestError(error.message || '精修失败')
       setGlobalStatus('精修失败')
     } finally {
       setTaskStatus('idle')
-      try { await checkpoint({ taskStatus: 'idle' }) } catch (error) { setRequestError(`项目保存失败：${error.message}`) }
+      try { await checkpoint({ taskStatus: 'idle' }) } catch {}
       runLock.current = false
       setIsRunning(false)
+      onBusyChange?.(false)
     }
   }
 
@@ -4374,7 +4521,9 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
               </div>
 
               {mode === 'generate' && inSceneTextMode && (() => {
-                const guard = evaluateInSceneTextGuardrail(inSceneTextDraft.text)
+                const parsedGenText = parseSmartImprintInput(inSceneTextDraft.text)
+                const effectiveGenText = inSceneTextDraft.useLiteralRaw ? inSceneTextDraft.text.trim() : parsedGenText.targetText
+                const guard = evaluateInSceneTextGuardrail(effectiveGenText)
                 return (
                   <div className="in-scene-text-panel" aria-label="AI 材质入画字设置">
                     <div className="in-scene-text-row">
@@ -4393,10 +4542,46 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                         aria-label="AI 入画文字内容"
                         disabled={isRunning || readOnly}
                         value={inSceneTextDraft.text}
-                        onChange={(e) => setInSceneTextDraft((d) => ({ ...d, text: e.target.value }))}
-                        placeholder="输入印入画面的短词/英文（如 SLOW LIVING）…"
+                        onChange={(e) => setInSceneTextDraft((d) => ({ ...d, text: e.target.value, useLiteralRaw: false }))}
+                        placeholder="输入印入画面的文字（如 SLOW LIVING / 桂花乌龙）…"
                       />
                     </div>
+                    <div className="imprint-pro-strip">
+                      <select
+                        aria-label="字形设计气质"
+                        disabled={isRunning || readOnly}
+                        value={inSceneTextDraft.fontStyleId}
+                        onChange={(e) => setInSceneTextDraft((d) => ({ ...d, fontStyleId: e.target.value }))}
+                      >
+                        {IN_SCENE_FONT_STYLES.map((f) => (
+                          <option key={f.id} value={f.id}>{f.label}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="油墨色泽匹配"
+                        disabled={isRunning || readOnly}
+                        value={inSceneTextDraft.inkColorId}
+                        onChange={(e) => setInSceneTextDraft((d) => ({ ...d, inkColorId: e.target.value }))}
+                      >
+                        {IN_SCENE_INK_COLORS.map((c) => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    {parsedGenText.wasParsedCommand && (
+                      <div className="imprint-parsed-hint" role="status">
+                        <span>
+                          识别印字内容：<strong>「{effectiveGenText}」</strong>
+                          {!inSceneTextDraft.useLiteralRaw && parsedGenText.carrierHint ? `（载体：${parsedGenText.carrierHint}）` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setInSceneTextDraft((d) => ({ ...d, useLiteralRaw: !d.useLiteralRaw }))}
+                        >
+                          {inSceneTextDraft.useLiteralRaw ? '恢复智能提取' : '按原句印制'}
+                        </button>
+                      </div>
+                    )}
                     {guard.level === 'warn' && (
                       <div className="in-scene-guardrail-note" role="status">
                         <span>{guard.message}</span>
@@ -4726,7 +4911,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
           {workflowDialog==='inspect' && <InspectionViewer before={compareBeforeUrl} after={resultSource(activeBatchResult)} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
-          {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={activeBatchResult ? (layersMap[activeBatchResult.id] || []) : []} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
@@ -4934,6 +5119,39 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                         </div>
                       </div>
                       <ImageDimensions source={resultSource(activeBatchResult)} label={activeBatchResult?.parameters?.localProcessing?'本地裁切 · 未调用模型':'生成原图'}/>
+                      {activeDisplayResults.length > 1 && activeBatchResult?.parameters?.source === 'compare-arena' && (
+                        <div className="arena-stage-switcher" aria-label="同组对比候选快速切换">
+                          <div className="arena-stage-pills">
+                            {activeDisplayResults.map((cand) => {
+                              const isCurr = cand.id === activeBatchResult.id
+                              const isStar = getEntryLifecycleState(cand) === 'starred' || cand.parameters?.isArenaWinner
+                              const score = cand.parameters?.totalScore
+                              return (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  aria-pressed={isCurr}
+                                  className={`arena-stage-pill ${isCurr ? 'active' : ''}`}
+                                  onClick={() => setActiveResultId(cand.id)}
+                                >
+                                  <span>{isStar ? '★ ' : ''}{cand.parameters?.model || '候选'}</span>
+                                  {score !== null && score !== undefined && <small>{score}分</small>}
+                                </button>
+                              )
+                            })}
+                          </div>
+                          {!readOnly && activeBatchResult && (
+                            <button
+                              type="button"
+                              className="toolbar-link"
+                              onClick={() => branchResult(activeBatchResult)}
+                              title="将当前选中的候选图加入左侧输入素材库，便于后续图生图或组合参考"
+                            >
+                              + 存为输入素材
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </article>
                   </div>
 
@@ -4998,9 +5216,11 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                       refineInstruction={refineInstruction}
                       onRefineInstructionChange={setRefineInstruction}
                       defaultIntentMode={refineDefaultIntent}
+                      errorMessage={requestError}
+                      onClearError={() => setRequestError('')}
                       onSubmitRefine={() => handleRefineFromResult()}
                       onEraseTextRefine={() => handleRefineFromResult({ eraseTextToLayer: true })}
-                      onImprintTextRefine={({ targetText, materialId }) => handleRefineFromResult({ imprintText: true, targetText, materialId })}
+                      onImprintTextRefine={(imprintOpts) => handleRefineFromResult({ imprintText: true, ...imprintOpts })}
                       onAddReferenceClick={() => uploaderInputRef.current?.click()}
                       referenceCount={referenceItems.length}
                     />
@@ -5119,7 +5339,12 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                               </div>
                             )}
                             <div className="history-meta compact-row">
-                              <strong>{getWorkflowMeta(leadItem.workflow || 'redesign').label}{group.entries.length > 1 ? ` · ${group.entries.length} 张` : ''}</strong>
+                              <strong>
+                                {leadItem.parameters?.source === 'compare-arena'
+                                  ? '多模型对比'
+                                  : getWorkflowMeta(leadItem.workflow || 'redesign').label}
+                                {group.entries.length > 1 ? ` · ${group.entries.length} 张` : ''}
+                              </strong>
                               <span>{formatTime(leadItem.createdAt)}</span>
                             </div>
                           </button>
