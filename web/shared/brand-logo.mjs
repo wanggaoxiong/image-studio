@@ -24,13 +24,17 @@ export const BRAND_ACCENT_PRESETS = Object.freeze([
   { id: 'graphite', label: '高级石墨', hex: '#334155', darkHex: '#64748B' },
 ])
 
-export function renderDefaultStudioMarkSvg(accent = '#4B7BF5', variant = 'dark') {
+export function renderDefaultStudioMarkSvg(accent = '#4B7BF5', variant = 'dark', { compactFavicon = false } = {}) {
   const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(accent || '')) ? accent : '#4B7BF5'
   const isLight = variant === 'light'
   const cardBg = isLight ? '#EEF3FC' : '#1E222D'
-  const cardStroke = isLight ? 'rgba(75, 123, 245, 0.20)' : 'rgba(255, 255, 255, 0.14)'
+  const cardStroke = isLight ? 'rgba(75, 123, 245, 0.24)' : 'rgba(255, 255, 255, 0.16)'
   const centerHole = isLight ? '#FFFFFF' : '#1E222D'
   const glint = isLight ? safeAccent : '#FFFFFF'
+  const pad = compactFavicon ? 0 : 1
+  const size = 64 - pad * 2
+  const rx = compactFavicon ? 15 : 15
+  const innerScale = compactFavicon ? 1.22 : 1.14
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Studio Emblem">
   <defs>
     <linearGradient id="ism-${variant}" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -38,17 +42,19 @@ export function renderDefaultStudioMarkSvg(accent = '#4B7BF5', variant = 'dark')
       <stop offset="100%" stop-color="#7AA7FF"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="${cardBg}"/>
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="${cardStroke}" stroke-width="1.5"/>
-  <circle cx="32" cy="32" r="17.5" fill="none" stroke="url(#ism-${variant})" stroke-width="4.2"/>
-  <rect x="23" y="23" width="18" height="18" rx="5.5" transform="rotate(15 32 32)" fill="url(#ism-${variant})"/>
-  <circle cx="32" cy="32" r="4.6" fill="${centerHole}"/>
-  <circle cx="42.5" cy="21" r="2.4" fill="${glint}"/>
+  <rect x="${pad}" y="${pad}" width="${size}" height="${size}" rx="${rx}" fill="${cardBg}"/>
+  ${compactFavicon ? '' : `<rect x="1.75" y="1.75" width="60.5" height="60.5" rx="14.25" fill="none" stroke="${cardStroke}" stroke-width="1.5"/>`}
+  <g transform="translate(32 32) scale(${innerScale}) translate(-32 -32)">
+    <circle cx="32" cy="32" r="19.5" fill="none" stroke="url(#ism-${variant})" stroke-width="5"/>
+    <rect x="21.5" y="21.5" width="21" height="21" rx="6.2" transform="rotate(15 32 32)" fill="url(#ism-${variant})"/>
+    <circle cx="32" cy="32" r="5.2" fill="${centerHole}"/>
+    <circle cx="44" cy="19.5" r="2.8" fill="${glint}"/>
+  </g>
 </svg>`
 }
 
-export function getDefaultBrandLogoUrl(accent = '#4B7BF5', variant = 'dark') {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(renderDefaultStudioMarkSvg(accent, variant))}`
+export function getDefaultBrandLogoUrl(accent = '#4B7BF5', variant = 'dark', options = {}) {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(renderDefaultStudioMarkSvg(accent, variant, options))}`
 }
 
 /**
@@ -126,6 +132,7 @@ export function renderBrandLogoSvg({
   fg = '#FAFAFA',
   cornerRadius = 112,
   showMonogram = false,
+  compactFavicon = false,
 } = {}) {
   const safeRadius = Math.max(0, Math.min(256, Number(cornerRadius) || 112))
   const safeTitle = escapeXml(brandName || 'Image Studio')
@@ -179,9 +186,14 @@ export function renderBrandLogoSvg({
       break
   }
 
-  const monogramLayer = showMonogram && badgeText
-    ? `<text x="256" y="454" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="44" font-weight="700" letter-spacing="4" fill="${escapeXml(fg)}" opacity="0.88">${badgeText}</text>`
+  const monogramLayer = showMonogram && !compactFavicon && badgeText
+    ? `<text x="256" y="462" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="44" font-weight="700" letter-spacing="4" fill="${escapeXml(fg)}" opacity="0.88">${badgeText}</text>`
     : ''
+
+  const pad = compactFavicon ? 0 : 8
+  const cardSpan = 512 - pad * 2
+  const motifScale = compactFavicon ? 1.34 : (showMonogram ? 1.08 : 1.24)
+  const motifShiftY = showMonogram && !compactFavicon ? -14 : 0
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="${safeTitle}">
   <title>${safeTitle}</title>
@@ -191,8 +203,10 @@ export function renderBrandLogoSvg({
       <stop offset="100%" stop-color="${escapeXml(accent)}"/>
     </linearGradient>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="${safeRadius}" fill="${escapeXml(bg)}"/>
-  ${motif}
+  <rect x="${pad}" y="${pad}" width="${cardSpan}" height="${cardSpan}" rx="${compactFavicon ? 118 : safeRadius}" fill="${escapeXml(bg)}"/>
+  <g transform="translate(256 ${256 + motifShiftY}) scale(${motifScale}) translate(-256 -256)">
+    ${motif}
+  </g>
   ${monogramLayer}
 </svg>`
 }

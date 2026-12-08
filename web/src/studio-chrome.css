@@ -1,8 +1,8 @@
 /* Figma UI3 / Tencent CoDesign unified top bar & contextual stage bar */
 .studio-appbar{height:calc(48px + env(safe-area-inset-top, 0px));min-height:calc(48px + env(safe-area-inset-top, 0px));display:flex;align-items:center;flex-wrap:nowrap;padding:env(safe-area-inset-top, 0px) 14px 0;gap:10px;background:var(--appbar-bg, var(--panel));border-bottom:1px solid var(--line);position:relative;z-index:20}
-.compact-brand{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;padding:4px 10px 4px 4px;border:0;border-right:1px solid var(--line);border-radius:0;background:transparent!important;color:var(--text);cursor:pointer}
+.compact-brand{display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:700;letter-spacing:-.012em;white-space:nowrap;padding:4px 12px 4px 4px;border:0;border-right:1px solid var(--line);border-radius:0;background:transparent!important;color:var(--text);cursor:pointer}
 .compact-brand:hover{opacity:.88}
-.compact-brand-img{width:22px;height:22px;border-radius:6px;object-fit:cover;display:block;flex-shrink:0}
+.compact-brand-img{width:28px;height:28px;border-radius:7.5px;object-fit:cover;display:block;flex-shrink:0;box-shadow:0 1px 2px rgba(15,23,42,.08)}
 .toolbar-menu-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);padding:5px 10px;color:var(--text);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
 .toolbar-menu-trigger:hover,.toolbar-menu-trigger[aria-expanded=true]{border-color:var(--line-strong);background:var(--accent-soft);color:var(--accent-deep)}
 .studio-appbar .project-switcher{background:transparent!important;border-color:transparent!important;max-width:260px;min-width:90px;font-size:13.5px;font-weight:600;padding:5px 8px;border-radius:7px}
@@ -30,7 +30,12 @@
 .toolbar-popover .danger{color:var(--danger)!important}
 .toolbar-popover strong,.toolbar-popover small,.toolbar-popover span{overflow-wrap:anywhere}
 .toolbar-popover small{color:var(--muted);font-size:11px;line-height:1.5}
-.popover-heading{font-size:10.5px;font-weight:600;color:var(--muted);padding:4px 10px 3px}
+.popover-heading{font-size:11px;font-weight:600;color:var(--muted);padding:5px 10px 4px;letter-spacing:.01em}
+.popover-identity-card{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 2px 4px;padding:8px 10px;border-radius:9px;background:var(--panel-2);border:1px solid var(--line)}
+.popover-identity-main{display:grid;gap:2px;min-width:0}
+.popover-identity-main strong{font-size:12.5px;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.popover-identity-main small{font-size:11px;color:var(--muted);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.popover-role-pill{padding:2px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent-deep);font-size:10.5px;font-weight:600;white-space:nowrap;flex-shrink:0}
 .popover-divider{height:1px;background:var(--line);margin:4px 0}
 .popover-field{display:grid;gap:6px;padding:4px 10px 8px;font-size:11px;color:var(--muted)}
 .popover-field select{width:100%;max-width:100%;border:1px solid var(--line);border-radius:7px;padding:6px 8px;background:var(--panel-2);color:var(--text);font-size:12px}

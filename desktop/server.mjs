@@ -1828,13 +1828,16 @@ async function handleRequest(request, response) {
     )) {
       const brand = studioDb.getSystemSettings()?.brandSettings || null
       if (requestPathname.endsWith('.svg')) {
+        const isFaviconReq = requestPathname === '/favicon.svg'
         let svgBody = ''
         if (brand?.customSvgRaw && brand.customSvgRaw.includes('<svg')) {
           svgBody = brand.customSvgRaw
+        } else if (isFaviconReq && typeof brand?.faviconDarkSvgDataUrl === 'string' && brand.faviconDarkSvgDataUrl.startsWith('data:image/svg+xml;utf8,')) {
+          svgBody = decodeURIComponent(brand.faviconDarkSvgDataUrl.slice('data:image/svg+xml;utf8,'.length))
         } else if (typeof brand?.svgDataUrl === 'string' && brand.svgDataUrl.startsWith('data:image/svg+xml;utf8,')) {
           svgBody = decodeURIComponent(brand.svgDataUrl.slice('data:image/svg+xml;utf8,'.length))
         } else {
-          svgBody = renderDefaultStudioMarkSvg(brand?.accentColor || '#4B7BF5', 'dark')
+          svgBody = renderDefaultStudioMarkSvg(brand?.accentColor || '#4B7BF5', 'dark', { compactFavicon: isFaviconReq })
         }
         const buf = Buffer.from(svgBody, 'utf8')
         response.writeHead(200, {

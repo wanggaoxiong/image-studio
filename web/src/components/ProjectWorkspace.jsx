@@ -17,7 +17,7 @@ import { apiFetch, unlockStudioAccess } from '../api.js'
 import { projectStore, libraryStore, embedProjectImages } from '../projectStore.js'
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
-import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl } from '../../shared/brand-logo.mjs'
+import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl, renderBrandLogoSvg, LOGO_PALETTES } from '../../shared/brand-logo.mjs'
 import { detectBrowserEnvironment } from '../../shared/browser-install-guide.mjs'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 
@@ -171,9 +171,31 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     const activeBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
     document.title = name ? `${name} · ${activeBrandName}` : activeBrandName
-    const iconHref = (theme === 'light' ? brandLogo?.lightSvgDataUrl : brandLogo?.darkSvgDataUrl)
-      || brandLogo?.svgDataUrl
-      || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme)
+    let iconHref = ''
+    if (brandLogo?.customUploadedUrl) {
+      iconHref = theme === 'light'
+        ? (brandLogo.customLightUploadedUrl || brandLogo.customUploadedUrl)
+        : brandLogo.customUploadedUrl
+    } else if (theme === 'light' && brandLogo?.faviconLightSvgDataUrl) {
+      iconHref = brandLogo.faviconLightSvgDataUrl
+    } else if (theme === 'dark' && brandLogo?.faviconDarkSvgDataUrl) {
+      iconHref = brandLogo.faviconDarkSvgDataUrl
+    } else if (brandLogo?.geometry) {
+      const pal = LOGO_PALETTES.find((p) => p.id === brandLogo.paletteId) || LOGO_PALETTES[0]
+      const svgStr = renderBrandLogoSvg({
+        brandName: activeBrandName,
+        geometry: brandLogo.geometry,
+        bg: theme === 'light' ? (pal.lightBg || '#EEF3FF') : pal.bg,
+        primary: pal.primary,
+        accent: pal.accent,
+        fg: theme === 'light' ? (pal.lightFg || '#1E293B') : pal.fg,
+        showMonogram: false,
+        compactFavicon: true,
+      })
+      iconHref = `data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`
+    } else {
+      iconHref = getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme, { compactFavicon: true })
+    }
     let link = document.querySelector("link[rel='icon']")
     if (!link) {
       link = document.createElement('link')
@@ -185,7 +207,7 @@ export default function ProjectWorkspace() {
     const touchHref = brandLogo?.icon192DataUrl || `/apple-touch-icon.png?v=${encodeURIComponent(activeBrandName)}`
     let touchLink = document.querySelector("link[rel='apple-touch-icon']")
     if (touchLink) touchLink.href = touchHref
-  }, [brandLogo?.accentColor, brandLogo?.brandName, brandLogo?.darkSvgDataUrl, brandLogo?.icon192DataUrl, brandLogo?.lightSvgDataUrl, brandLogo?.svgDataUrl, name, theme])
+  }, [brandLogo, name, theme])
 
   useEffect(() => {
     const onBeforeInstall = (e) => { e.preventDefault(); setPwaPrompt(e) }
@@ -1040,51 +1062,79 @@ export default function ProjectWorkspace() {
           </button>
 
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
-            {close=><>
-              <span className="popover-heading">多端应用、账户与算力</span>
-              <button onClick={()=>{close();setDownloadHubOpen(true)}}>
-                <span>应用下载与多端安装</span>
-                <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
-              </button>
-              {isPhoneViewport && (
-                <button onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
-                  <span>{mobileProOverride ? '切换移动极简视图' : '切换完整专业参数'}</span>
-                  <kbd>{mobileProOverride ? '极简' : 'Pro'}</kbd>
-                </button>
-              )}
-              {isPhoneViewport && (
-                <button onClick={()=>{close();setTheme((t)=>(t==='dark'?'light':'dark'))}}>
-                  <span>{theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}</span>
-                  <kbd>{theme === 'dark' ? '浅色' : '深色'}</kbd>
-                </button>
-              )}
-              {isWebTeamMode && activeWs?.kind === 'personal' && (
-                <button onClick={()=>{close();setPersonalAccountOpen(true)}}>
-                  <span>我的会员与算力账单</span>
-                  <kbd>{activeWs.planTier}</kbd>
-                </button>
-              )}
-              {isWebTeamMode && activeWs && activeWs.kind !== 'personal' && (
-                <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
-                  <span>企业空间、成员与账本</span>
-                  <kbd>{activeWs.planTier}</kbd>
-                </button>
-              )}
-              {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
-              {(!isSaasMode || isPlatformSuperadmin) && (
-                <button onClick={()=>{close();setRateModalOpen(true)}}>模型单价设置</button>
-              )}
-              {(!isWebTeamMode || isPlatformSuperadmin) && (
-                <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
-              )}
-              {isPlatformSuperadmin && (
-                <button onClick={()=>{close();setOpsStandalone(true);try{window.history.pushState(null,'','/ops')}catch{}}}>
-                  <span>创始人运营驾驶舱</span>
-                  <kbd>/ops</kbd>
-                </button>
-              )}
-              {isWebTeamMode && <><div className="popover-divider"/><button className="danger" onClick={()=>{close();handleWebLogout()}}>退出登录（{authInfo?.user?.displayName || authInfo?.user?.username} · {effectiveMemberRole}）</button></>}
-            </>}
+            {close => {
+              const hasGovernanceGroup = canCustomBrand || (!isSaasMode || isPlatformSuperadmin) || (!isWebTeamMode || isPlatformSuperadmin) || isPlatformSuperadmin
+              return (
+                <>
+                  <div className="popover-identity-card">
+                    <div className="popover-identity-main">
+                      <strong>{authInfo?.user?.displayName || authInfo?.user?.username || '本机工作台'}</strong>
+                      <small>
+                        {isWebTeamMode && activeWs
+                          ? `${activeWs.name} · ${(activeWs.planTier || 'pro').toUpperCase()}`
+                          : `${effectiveBrandName} · 本地专业版`}
+                      </small>
+                    </div>
+                    <span className="popover-role-pill">
+                      {isWebTeamMode ? effectiveMemberRole : '本机'}
+                    </span>
+                  </div>
+
+                  <button onClick={()=>{close();setDownloadHubOpen(true)}}>
+                    <span>应用下载与多端安装</span>
+                    <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
+                  </button>
+                  {isPhoneViewport && (
+                    <button onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
+                      <span>{mobileProOverride ? '切换移动极简视图' : '切换完整专业参数'}</span>
+                      <kbd>{mobileProOverride ? '极简' : 'Pro'}</kbd>
+                    </button>
+                  )}
+                  {isPhoneViewport && (
+                    <button onClick={()=>{close();setTheme((t)=>(t==='dark'?'light':'dark'))}}>
+                      <span>{theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}</span>
+                      <kbd>{theme === 'dark' ? '浅色' : '深色'}</kbd>
+                    </button>
+                  )}
+                  {isWebTeamMode && activeWs?.kind === 'personal' && (
+                    <button onClick={()=>{close();setPersonalAccountOpen(true)}}>
+                      <span>我的会员与算力账单</span>
+                      <kbd>{activeWs.planTier}</kbd>
+                    </button>
+                  )}
+                  {isWebTeamMode && activeWs && activeWs.kind !== 'personal' && (
+                    <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
+                      <span>企业空间与成员账本</span>
+                      <kbd>{activeWs.planTier}</kbd>
+                    </button>
+                  )}
+
+                  {hasGovernanceGroup && <div className="popover-divider"/>}
+                  {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
+                  {(!isSaasMode || isPlatformSuperadmin) && (
+                    <button onClick={()=>{close();setRateModalOpen(true)}}>模型算力定价</button>
+                  )}
+                  {isPlatformSuperadmin && (
+                    <button onClick={()=>{close();setOpsStandalone(true);try{window.history.pushState(null,'','/ops')}catch{}}}>
+                      <span>创始人运营驾驶舱</span>
+                      <kbd>/ops</kbd>
+                    </button>
+                  )}
+                  {(!isWebTeamMode || isPlatformSuperadmin) && (
+                    <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
+                  )}
+
+                  {isWebTeamMode && (
+                    <>
+                      <div className="popover-divider"/>
+                      <button className="danger" onClick={()=>{close();handleWebLogout()}}>
+                        退出登录
+                      </button>
+                    </>
+                  )}
+                </>
+              )
+            }}
           </ToolbarMenu>
         </div>
       </header>

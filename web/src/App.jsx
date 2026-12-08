@@ -22,6 +22,7 @@ import ShareDialog from './components/workflow/ShareDialog.jsx'
 import { PeakApprovalModal } from './components/workflow/TodayStatusStrip.jsx'
 import useCanvasUndo from './components/workflow/useCanvasUndo.js'
 import {createQueueControl,defaultDelivery,latestSubjectResults,recipeSettings,resultSource} from './workflow.mjs'
+import { copyImageBlobSafely, renderDelivery } from './imageDelivery.js'
 import ImageDimensions from './components/workflow/ImageDimensions.jsx'
 import {exportSettings} from '../shared/export-settings.mjs'
 import { connectionMatches } from '../shared/project-schema.mjs'
@@ -3770,16 +3771,53 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     return [current]
   }
 
-  const handleDownloadSelected = async () => {
+  const handleDownloadSelected = async ({ format = 'original', includeLayers = true } = {}) => {
     const current = getCurrentDownloadItem()
     if (!current?.afterUrl) {
       return
     }
     try {
       setDownloadBusy(true)
-      await downloadBinaryFile(resultSource(current), current.filename)
+      const activeLayers = includeLayers ? (layersMap[current.id] || []) : []
+      const hasVisibleLayers = activeLayers.some((l) => l && l.visible !== false && String(l.text || '').trim())
+      if (!hasVisibleLayers && format === 'original') {
+        await downloadBinaryFile(resultSource(current), current.filename)
+      } else {
+        const rendered = await renderDelivery(
+          resultSource(current),
+          { enabled: false },
+          { overlayLayers: activeLayers, format: format === 'original' ? 'png' : format, quality: 92 },
+        )
+        const ext = format === 'webp' ? 'webp' : format === 'jpeg' ? 'jpg' : 'png'
+        const baseName = String(current.filename || `studio-${Date.now()}.png`).replace(/\.[^.]+$/, '')
+        await downloadBinaryFile(rendered.blob, `${baseName}${hasVisibleLayers ? '-排版成片' : ''}.${ext}`)
+      }
     } catch (error) {
       setRequestError(error.message || '当前结果下载失败')
+    } finally {
+      window.setTimeout(() => setDownloadBusy(false), 250)
+    }
+  }
+
+  const handleCopyCurrentArtwork = async () => {
+    const current = getCurrentDownloadItem()
+    if (!current?.afterUrl) return
+    try {
+      setDownloadBusy(true)
+      const activeLayers = layersMap[current.id] || []
+      const rendered = await renderDelivery(
+        resultSource(current),
+        { enabled: false },
+        { overlayLayers: activeLayers, format: 'png' },
+      )
+      const copied = await copyImageBlobSafely(rendered.blob)
+      if (!copied.ok) {
+        setCompletionNotice({ tone: 'error', text: copied.error })
+        return
+      }
+      setCompletionNotice({ tone: 'ok', text: '✓ 已复制高清成片到剪贴板，可直接粘贴至微信、飞书、Figma 或 PPT' })
+    } catch (error) {
+      setCompletionNotice({ tone: 'error', text: error.message || '复制图片未成功' })
     } finally {
       window.setTimeout(() => setDownloadBusy(false), 250)
     }
@@ -4908,8 +4946,21 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
             />
           )}
           {workflowDialog==='clear-history' && <WorkflowModal label="清空历史确认" onClose={()=>setWorkflowDialog(null)}><section className="workflow-dialog rename-dialog"><header className="td-modal-header"><h2>清空历史？</h2><button type="button" className="td-close-btn" aria-label="关闭" onClick={()=>setWorkflowDialog(null)}>×</button></header><p>将非星标历史结果移入最近删除（★ 星标定稿自动保留），之后可在版本面板恢复。</p><div className="workflow-toolbar"><button onClick={()=>setWorkflowDialog(null)}>取消</button><button className="danger" disabled={historyBusy || isRunning} onClick={()=>{handleClearHistory();setWorkflowDialog(null)}}>确认移入最近删除</button></div></section></WorkflowModal>}
-          {workflowDialog==='inspect' && <InspectionViewer before={compareBeforeUrl} after={resultSource(activeBatchResult)} onClose={()=>setWorkflowDialog(null)}/>}
-          {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='inspect' && (
+            <InspectionViewer
+              before={compareBeforeUrl}
+              after={resultSource(activeBatchResult)}
+              activeEntry={activeBatchResult}
+              historyCandidates={history.filter((h) => h.id !== activeBatchResult?.id && h.afterUrl)}
+              overlayLayers={activeBatchResult ? (layersMap[activeBatchResult.id] || []) : []}
+              isStarred={Boolean(activeBatchResult && getEntryLifecycleState(activeBatchResult) === 'starred')}
+              onToggleStar={!readOnly && activeBatchResult ? () => handleToggleStarResult(activeBatchResult.id) : null}
+              onDownload={activeBatchResult ? () => handleDownloadSelected({ format: 'original', includeLayers: true }) : null}
+              onCopyClipboard={activeBatchResult ? () => handleCopyCurrentArtwork() : null}
+              onClose={() => setWorkflowDialog(null)}
+            />
+          )}
+          {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} layersMap={layersMap} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
           {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={activeBatchResult ? (layersMap[activeBatchResult.id] || []) : []} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
@@ -4947,7 +4998,48 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                       <button type="button" onClick={() => setWorkflowDialog('share')}>分享审稿</button>
                     )}
                     <ToolbarMenu label="导出 ⌄" className="export-menu" disabled={!history.length}>
-                      {close=><><span className="popover-heading">导出与分享</span><button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected()}}>下载原始结果</button><button disabled={!currentDownloadItem?.afterUrl || zipBusy} onClick={()=>{close();handleZipDownload()}}>打包当前原图+结果</button><button disabled={!currentDownloadItem?.afterUrl} onClick={()=>{close();setWorkflowDialog('share')}}>微信分享 / 对比海报</button><div className="popover-divider"/><button disabled={!history.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>交付导出</button><small>批量选择、统一留白与自定义命名</small></>}
+                      {close => {
+                        const activeLayers = currentDownloadItem ? (layersMap[currentDownloadItem.id] || []) : []
+                        const hasTextLayers = activeLayers.some((l) => l && l.visible !== false && String(l.text || '').trim())
+                        const hasBeforeSource = Boolean(compareBeforeUrl || currentDownloadItem?.beforeUrl)
+                        return (
+                          <>
+                            <button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleCopyCurrentArtwork()}}>
+                              <span>复制成片到剪贴板</span>
+                              <kbd>粘贴</kbd>
+                            </button>
+                            <button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected({ format: 'original', includeLayers: true })}}>
+                              <span>下载高清成片 (PNG)</span>
+                              <kbd>{hasTextLayers ? '含排版字' : '无损'}</kbd>
+                            </button>
+                            {hasTextLayers && (
+                              <button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected({ format: 'original', includeLayers: false })}}>
+                                <span>下载无字纯底图 (PNG)</span>
+                                <kbd>净底</kbd>
+                              </button>
+                            )}
+                            <button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected({ format: 'webp', includeLayers: true })}}>
+                              <span>导出轻量网页图 (WebP)</span>
+                              <kbd>省体积</kbd>
+                            </button>
+                            <button disabled={!currentDownloadItem?.afterUrl || downloadBusy} onClick={()=>{close();handleDownloadSelected({ format: 'jpeg', includeLayers: true })}}>
+                              <span>导出电商通用图 (JPG)</span>
+                              <kbd>JPG</kbd>
+                            </button>
+                            {hasBeforeSource && (
+                              <button disabled={!currentDownloadItem?.afterUrl || zipBusy} onClick={()=>{close();handleZipDownload()}}>
+                                <span>打包原图 + 成片对照</span>
+                                <kbd>.zip</kbd>
+                              </button>
+                            )}
+                            <div className="popover-divider"/>
+                            <button disabled={!history.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>
+                              <span>批量交付与规格排版…</span>
+                              <kbd>{history.length} 张</kbd>
+                            </button>
+                          </>
+                        )
+                      }}
                     </ToolbarMenu>
                     <ToolbarMenu label="更多操作" className="workbar-more" title="对比竞技场、版本与历史管理">
                       {close=><><button disabled={isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('arena')}}>多模型对比竞技场</button><button onClick={()=>{close();setWorkflowDialog('versions')}}>版本 / 最近删除</button><div className="popover-divider"/><button className="danger" disabled={!history.length || historyBusy || isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('clear-history')}}>清空历史</button></>}

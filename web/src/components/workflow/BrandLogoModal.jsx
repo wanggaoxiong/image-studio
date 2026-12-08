@@ -103,6 +103,32 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
 
   const darkParametricUrl = `data:image/svg+xml;utf8,${encodeURIComponent(darkParametricSvg)}`
   const lightParametricUrl = `data:image/svg+xml;utf8,${encodeURIComponent(lightParametricSvg)}`
+  const faviconDarkParametricUrl = useMemo(
+    () => `data:image/svg+xml;utf8,${encodeURIComponent(renderBrandLogoSvg({
+      brandName,
+      geometry,
+      bg: palette.bg,
+      primary: palette.primary,
+      accent: palette.accent,
+      fg: palette.fg,
+      showMonogram: false,
+      compactFavicon: true,
+    }))}`,
+    [brandName, geometry, palette],
+  )
+  const faviconLightParametricUrl = useMemo(
+    () => `data:image/svg+xml;utf8,${encodeURIComponent(renderBrandLogoSvg({
+      brandName,
+      geometry,
+      bg: palette.lightBg || '#EEF3FF',
+      primary: palette.primary,
+      accent: palette.accent,
+      fg: palette.lightFg || '#1E293B',
+      showMonogram: false,
+      compactFavicon: true,
+    }))}`,
+    [brandName, geometry, palette],
+  )
   const activeDarkLogoUrl = sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : darkParametricUrl
   const activeLightLogoUrl = sourceMode === 'upload' && (customLightUploadedUrl || customUploadedUrl)
     ? (customLightUploadedUrl || customUploadedUrl)
@@ -207,6 +233,8 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
       svgDataUrl: defaultDarkUrl,
       darkSvgDataUrl: defaultDarkUrl,
       lightSvgDataUrl: defaultLightUrl,
+      faviconDarkSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'dark', { compactFavicon: true }),
+      faviconLightSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'light', { compactFavicon: true }),
       icon192DataUrl,
       icon512DataUrl,
     })
@@ -238,6 +266,8 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         svgDataUrl: activeDarkLogoUrl,
         darkSvgDataUrl: activeDarkLogoUrl,
         lightSvgDataUrl: activeLightLogoUrl,
+        faviconDarkSvgDataUrl: sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : faviconDarkParametricUrl,
+        faviconLightSvgDataUrl: sourceMode === 'upload' && (customLightUploadedUrl || customUploadedUrl) ? (customLightUploadedUrl || customUploadedUrl) : faviconLightParametricUrl,
         icon192DataUrl,
         icon512DataUrl,
       })

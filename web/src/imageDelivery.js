@@ -1,4 +1,5 @@
 import {fitDelivery,resolveDelivery} from './workflow.mjs'
+import {drawLayersOnCanvas2d} from '../shared/layered-canvas.mjs'
 export async function readImage(source) {
   let blob
   if(typeof source==='string' && source.startsWith('data:')) {
@@ -35,24 +36,100 @@ export async function imageMetadata(source) {
   } else if(image.format==='image/jpeg') alphaChannel=false
   return {width:image.width,height:image.height,format:image.format,bytes:image.bytes,transparent:bounds.transparent,alphaChannel}
 }
-export async function renderDelivery(source,options) {
+export async function renderDelivery(source,options = {},extra = {}) {
   const image=await readImage(source)
-  if(!options.enabled) return {canvas:image.canvas,blob:image.blob,width:image.width,height:image.height}
-  options=resolveDelivery(options,image.width,image.height)
-  const bounds=options.trim?alphaBounds(image.context,image.width,image.height):{x:0,y:0,width:image.width,height:image.height}
-  const target=fitDelivery(bounds.width,bounds.height,options)
-  const canvas=document.createElement('canvas');canvas.width=options.width;canvas.height=options.height
-  const context=canvas.getContext('2d');context.imageSmoothingEnabled=true;context.imageSmoothingQuality='high'
-  if(options.background!=='transparent') {
-    context.fillStyle=options.background==='white'?'#ffffff':options.color
-    context.fillRect(0,0,canvas.width,canvas.height)
+  const activeLayers=Array.isArray(extra.overlayLayers)?extra.overlayLayers.filter(l=>l && l.visible!==false && String(l.text || '').trim()):[]
+  const requestedFormat=['original','png','webp','jpeg'].includes(extra.format)?extra.format:'original'
+  const qualityRatio=Math.max(0.5,Math.min(1,(Number(extra.quality) || 92)/100))
+
+  if(!options?.enabled && !activeLayers.length && requestedFormat==='original') {
+    return {canvas:image.canvas,blob:image.blob,width:image.width,height:image.height}
   }
-  context.drawImage(image.canvas,bounds.x,bounds.y,bounds.width,bounds.height,target.x,target.y,target.width,target.height)
-  const blob=await new Promise((resolve,reject)=>canvas.toBlob(value=>value?resolve(value):reject(new Error('无法编码 PNG')),'image/png'))
-  return {canvas,blob,width:canvas.width,height:canvas.height,scale:target.width/bounds.width,options}
+
+  if(activeLayers.length) {
+    drawLayersOnCanvas2d(image.context,activeLayers,image.width,image.height)
+  }
+
+  let outCanvas=image.canvas
+  let resolvedOpts=options
+  let scale=1
+
+  if(options?.enabled) {
+    resolvedOpts=resolveDelivery(options,image.width,image.height)
+    const bounds=resolvedOpts.trim?alphaBounds(image.context,image.width,image.height):{x:0,y:0,width:image.width,height:image.height}
+    const target=fitDelivery(bounds.width,bounds.height,resolvedOpts)
+    outCanvas=document.createElement('canvas');outCanvas.width=resolvedOpts.width;outCanvas.height=resolvedOpts.height
+    const context=outCanvas.getContext('2d');context.imageSmoothingEnabled=true;context.imageSmoothingQuality='high'
+    if(resolvedOpts.background!=='transparent') {
+      context.fillStyle=resolvedOpts.background==='white'?'#ffffff':resolvedOpts.color
+      context.fillRect(0,0,outCanvas.width,outCanvas.height)
+    }
+    context.drawImage(image.canvas,bounds.x,bounds.y,bounds.width,bounds.height,target.x,target.y,target.width,target.height)
+    scale=target.width/bounds.width
+  }
+
+  const targetMime=requestedFormat==='webp'?'image/webp':requestedFormat==='jpeg'?'image/jpeg':'image/png'
+  let encodeCanvas=outCanvas
+  if(targetMime==='image/jpeg') {
+    // Prevent transparent pixels from turning solid black when encoding to JPEG!
+    encodeCanvas=document.createElement('canvas');encodeCanvas.width=outCanvas.width;encodeCanvas.height=outCanvas.height
+    const jctx=encodeCanvas.getContext('2d')
+    jctx.fillStyle='#FFFFFF'
+    jctx.fillRect(0,0,encodeCanvas.width,encodeCanvas.height)
+    jctx.drawImage(outCanvas,0,0)
+  }
+
+  const blob=await new Promise((resolve,reject)=>encodeCanvas.toBlob(
+    value=>value?resolve(value):reject(new Error(`无法编码 ${targetMime}`)),
+    targetMime,
+    targetMime==='image/png'?undefined:qualityRatio,
+  ))
+  return {canvas:encodeCanvas,blob,width:encodeCanvas.width,height:encodeCanvas.height,scale,options:resolvedOpts}
 }
-export async function deliveryDataUrl(source,options) {return (await renderDelivery(source,options)).canvas.toDataURL('image/png')}
+export async function deliveryDataUrl(source,options,extra) {return (await renderDelivery(source,options,extra)).canvas.toDataURL('image/png')}
 export function saveBlob(blob,name) {const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)}
+
+export async function copyImageBlobSafely(pngBlob) {
+  if (!pngBlob) return { ok: false, error: '未找到可复制的图片内容' }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.write && typeof window !== 'undefined' && typeof window.ClipboardItem === 'function') {
+    try {
+      await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': pngBlob })])
+      return { ok: true }
+    } catch {
+      // Fall through to rich-selection execCommand fallback (e.g. non-HTTPS LAN IP)
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(pngBlob)
+      })
+      const host = document.createElement('div')
+      host.contentEditable = 'true'
+      host.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none;'
+      const img = document.createElement('img')
+      img.src = dataUrl
+      host.appendChild(img)
+      document.body.appendChild(host)
+      const range = document.createRange()
+      range.selectNode(img)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      const copied = document.execCommand('copy')
+      sel?.removeAllRanges()
+      document.body.removeChild(host)
+      if (copied === true) return { ok: true }
+    } catch {}
+  }
+  return {
+    ok: false,
+    error: '当前非 HTTPS 局域网环境限制直接写图片剪贴板，请右键图片选择「复制图片」或直接下载 PNG。',
+  }
+}
 // Detect the encoding from bytes, not a filename or potentially stale MIME label.
 export async function imageExtension(blob) {
   const b=new Uint8Array(await blob.slice(0,32).arrayBuffer())
