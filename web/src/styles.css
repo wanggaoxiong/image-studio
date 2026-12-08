@@ -664,7 +664,7 @@ small {
 }
 
 .task-panel .prompt-field { margin-top: 0; }
-.task-panel .prompt-field textarea { min-height: 86px; }
+.task-panel .prompt-field textarea { min-height: 112px; }
 
 .range-input {
   padding: 0;
@@ -2918,6 +2918,21 @@ button.asset-role-chip.reference {
     flex-wrap: nowrap !important;
     padding: calc(4px + env(safe-area-inset-top, 0px)) 12px 4px !important;
     gap: 8px !important;
+  }
+  /* iOS 26 Standalone Web App (`Web.app`) renders an OS-level ~20px progressive legibility blur right below the status bar;
+     adding 20px top clearance pushes `.studio-appbar` controls cleanly below the blur curtain (matching modal header crispness)! */
+  [data-standalone="true"] .studio-appbar,
+  .project-workspace.is-standalone-pwa .studio-appbar {
+    height: calc(68px + env(safe-area-inset-top, 0px)) !important;
+    min-height: calc(68px + env(safe-area-inset-top, 0px)) !important;
+    padding: calc(22px + env(safe-area-inset-top, 0px)) 12px 6px !important;
+  }
+  @media (display-mode: standalone) {
+    .studio-appbar {
+      height: calc(68px + env(safe-area-inset-top, 0px)) !important;
+      min-height: calc(68px + env(safe-area-inset-top, 0px)) !important;
+      padding: calc(22px + env(safe-area-inset-top, 0px)) 12px 6px !important;
+    }
   }
   .compact-brand { border-right: 0 !important; padding: 4px !important; }
   .compact-brand > span { display: none !important; }

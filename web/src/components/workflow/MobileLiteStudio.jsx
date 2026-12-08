@@ -264,6 +264,7 @@ export default function MobileLiteStudio({
                   onPointerDown={() => setHoldingOriginal(true)}
                   onPointerUp={() => setHoldingOriginal(false)}
                   onPointerLeave={() => setHoldingOriginal(false)}
+                  onPointerCancel={() => setHoldingOriginal(false)}
                 >
                   按住看原图
                 </button>
@@ -347,7 +348,7 @@ export default function MobileLiteStudio({
         <form className="mobile-thumb-dock" onSubmit={handleSubmit}>
           <div className="mobile-unified-composer">
             <textarea
-              rows={2}
+              rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder={touchMaskMode ? '描述涂抹区域的修改要求…' : (sourcePhoto ? '输入想替换的场景与光影…' : '描述画面构想，或点左下添加实拍图…')}

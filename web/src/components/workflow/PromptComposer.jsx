@@ -84,11 +84,11 @@ export default function PromptComposer({value,onChange,templates,onTemplateComma
       </div>
     )}
     {sheet==='templates' && <WorkflowModal label="工作模板" onClose={close} busy={templateBusy}><section className="workflow-dialog template-sheet">
-      <header><div><h2>工作模板</h2><p>从已有设置开始，或保存常用设置。浏览不会改动当前提示词。</p></div><button disabled={templateBusy} onClick={close}>关闭模板</button></header>
+      <header className="td-modal-header"><div><h2>工作模板</h2><p>选用或保存常用配方，浏览不覆盖当前提示词。</p></div><button type="button" className="td-close-btn" aria-label="关闭" disabled={templateBusy} onClick={close}>×</button></header>
       <div className="template-sheet-content"><TemplatePanel templates={templates} onCommand={onTemplateCommand} onApply={apply} current={current} disabled={templatesDisabled} onBusyChange={setTemplateBusy}/></div>
     </section></WorkflowModal>}
     {sheet==='editor' && <WorkflowModal label="展开编辑提示词" onClose={close}><section className="workflow-dialog prompt-editor-sheet">
-      <header><div><h2>编辑提示词</h2><p>与任务中心同步，保留换行与原始文本；关闭后不会丢失修改。</p></div><button onClick={close}>完成编辑</button></header>
+      <header className="td-modal-header"><div><h2>编辑提示词</h2><p>实时同步至工作台，关闭不会丢失修改。</p></div><button type="button" className="td-close-btn" aria-label="关闭" onClick={close}>×</button></header>
       <textarea ref={largeEditor} aria-label="完整提示词" value={value} readOnly={disabled} onChange={e=>onChange(e.target.value)} spellCheck={false} placeholder="描述生成目标，或粘贴完整的图示、排版与修改要求。"/>
       <footer><span>{disabled?'处理中 · 只读查看':'修改同步到项目 · 不会自动发起生成'}</span><span>{value.length.toLocaleString()} 字符</span></footer>
     </section></WorkflowModal>}

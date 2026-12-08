@@ -117,8 +117,9 @@ export default function ProjectWorkspace() {
     }
   }, [brandLogo?.accentColor, theme])
 
-  // Cross-sandbox installed-device auto-registration: when opened as a Home-Screen / Standalone App, record the OS on the user's account so Safari/Edge knows not to prompt duplicate installs!
+  // Cross-sandbox installed-device auto-registration + root `data-standalone` flag for iOS Standalone top-blur & bottom-dock clearance!
   useEffect(() => {
+    document.documentElement.dataset.standalone = isStandalonePwa ? 'true' : 'false'
     if (!isStandalonePwa || !authInfo?.authenticated) return
     const env = detectBrowserEnvironment(
       typeof navigator !== 'undefined' ? navigator.userAgent : '',
@@ -726,7 +727,7 @@ export default function ProjectWorkspace() {
   }
 
   return (
-    <div className="project-workspace">
+    <div className={`project-workspace${isStandalonePwa ? ' is-standalone-pwa' : ''}`}>
       <header className="project-bar studio-appbar" aria-label="项目管理">
         <button
           type="button"

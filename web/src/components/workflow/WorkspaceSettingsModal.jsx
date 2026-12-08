@@ -278,11 +278,11 @@ export default function WorkspaceSettingsModal({
       <section className="workflow-dialog td-fixed-console">
         <header className="td-modal-header">
           <div>
-            <h2>{workspace?.name || '当前工作空间'} · 企业团队管理中心</h2>
+            <h2>{workspace?.name || '当前空间'} · 团队管理</h2>
             <p>
-              订阅版本：<strong>{PLAN_LABELS[workspace?.planTier] || workspace?.planTier || 'Team'}</strong>
-              {' · '}团队可用算力：<strong>⚡ {formatCreditsFromMicros(workspace?.creditBalanceMicros || 0)}</strong>
-              {' · '}您的权限：<strong>{workspace?.memberRole || user?.role}</strong>
+              <strong>{PLAN_LABELS[workspace?.planTier] || workspace?.planTier || 'Team'}</strong>
+              {' · '}⚡ <strong>{formatCreditsFromMicros(workspace?.creditBalanceMicros || 0)}</strong>
+              {' · '}<strong>{workspace?.memberRole || user?.role}</strong>
             </p>
           </div>
           <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
@@ -291,11 +291,11 @@ export default function WorkspaceSettingsModal({
         <div className="td-console-shell">
           <nav className="td-console-nav" role="tablist" aria-label="空间设置分区">
             {[
-              ['members', '成员与配额分配', '免密邀请 / 月度限额'],
-              ['billing', '算力账本与对账', '三桶余额 / 充值消费记录'],
-              ['byok', '企业托管 BYOK', '双层加密 / 成员零明文'],
-              ...(isWsAdmin ? [['sso', '企业 SSO 单点登录', 'OIDC 飞书/企微/Entra']] : []),
-              ['multi', '多品牌隔离空间', '新建子空间 / 独立资产'],
+              ['members', '成员配额', '免密邀请 / 限额'],
+              ['billing', '算力账本', '余额 / 消费明细'],
+              ['byok', '企业 BYOK', '共享密钥托管'],
+              ...(isWsAdmin ? [['sso', '企业 SSO', 'OIDC 单点登录']] : []),
+              ['multi', '子空间', '品牌资产隔离'],
             ].map(([k, title, sub]) => (
               <button
                 key={k}
@@ -319,10 +319,10 @@ export default function WorkspaceSettingsModal({
               <div className="td-section-stack">
                 {isWsAdmin && (
                   <form className="td-card" onSubmit={handleCreateInvite}>
-                    <strong>一键签发成员邀请链接（员工扫码/点开自助入驻，无需代设密码）</strong>
+                    <strong>邀请成员加入</strong>
                     <div className="td-form-grid-3">
                       <label className="td-field">
-                        <span>授予空间角色</span>
+                        <span>空间角色</span>
                         <select value={inviteDraft.role} onChange={(e) => setInviteDraft((d) => ({ ...d, role: e.target.value }))}>
                           <option value="creator">Creator · 设计师/运营</option>
                           <option value="viewer">Viewer · 客户/只读审阅</option>
@@ -330,21 +330,21 @@ export default function WorkspaceSettingsModal({
                         </select>
                       </label>
                       <label className="td-field">
-                        <span>成员月度配额上限 (算力点，0 不限)</span>
+                        <span>月度配额上限 (算力点，0 不限)</span>
                         <input type="number" min="0" step="100" value={inviteDraft.limitPoints} onChange={(e) => setInviteDraft((d) => ({ ...d, limitPoints: e.target.value }))} />
                       </label>
                       <label className="td-field">
                         <span>链接有效期</span>
                         <select value={inviteDraft.ttlHours} onChange={(e) => setInviteDraft((d) => ({ ...d, ttlHours: Number(e.target.value) }))}>
-                          <option value={24}>24 小时内有效（单次安全）</option>
-                          <option value={72}>3 天内有效</option>
-                          <option value={168}>7 天内有效</option>
+                          <option value={24}>24 小时（单次）</option>
+                          <option value={72}>3 天有效</option>
+                          <option value={168}>7 天有效</option>
                         </select>
                       </label>
                     </div>
                     <div className="td-card-foot">
-                      <small className="workflow-muted">受邀人打开链接后通过邮箱/短信验证码或已有账号一键加入，全程零明文密码经手。</small>
-                      <button type="submit" className="primary-btn" disabled={busy}>生成邀请链接并复制</button>
+                      <small className="workflow-muted">免密验证码一键入驻，零明文密码经手。</small>
+                      <button type="submit" className="primary-btn" disabled={busy}>生成邀请链接</button>
                     </div>
 
                     {latestInviteUrl && (
@@ -479,15 +479,11 @@ export default function WorkspaceSettingsModal({
 
             {tab === 'byok' && (
               <div className="td-section-stack">
-                <div className="td-subtle-note">
-                  <strong>双轨模型机制说明：</strong>空间既可直接消耗<strong>「平台模型池算力」</strong>（免配海外卡，支持多模型盲测竞技场），也可由 IT 管理员在此配置<strong>「企业共享加密 BYOK」</strong>（采用 <code>MASTER_KEK → Tenant_DEK</code> 双层信封加密，空间设计师调用公司配额时 0 明文接触 API Key）。
-                </div>
-
                 <form className="td-card" onSubmit={handleSaveTenantByok}>
                   <div className="td-card-head">
                     <div>
-                      <strong>企业空间托管共享密钥（Tenant Shared BYOK）</strong>
-                      <p>{tenantByok?.configured ? `当前已就绪：${tenantByok.provider} · ${tenantByok.model} (${tenantByok.maskedApiKey})` : '当前尚未配置企业共享密钥，默认使用平台模型算力池。'}</p>
+                      <strong>企业共享密钥托管（Tenant BYOK）</strong>
+                      <p>{tenantByok?.configured ? `已就绪：${tenantByok.provider} · ${tenantByok.model} (${tenantByok.maskedApiKey})` : '双层信封加密托管，成员零明文调用且不扣平台算力点。'}</p>
                     </div>
                     {tenantByok?.configured && isWsAdmin && (
                       <button type="button" className="danger" disabled={busy} onClick={handleClearTenantByok}>移除企业密钥</button>
@@ -534,8 +530,8 @@ export default function WorkspaceSettingsModal({
             {tab === 'sso' && (
               <div className="td-section-stack">
                 <form className="td-card" onSubmit={handleSaveSso}>
-                  <strong>企业 OIDC 单点登录集成（预留标准协议口）</strong>
-                  <p className="workflow-muted">支持对接 Microsoft Entra ID (Azure AD)、飞书企业自建应用、企业微信 OIDC、Okta 或 Auth0。配置后员工在登录页输入企业邮箱即可一键跳转认证并自动加入本空间。</p>
+                  <strong>企业 OIDC 单点登录</strong>
+                  <p className="workflow-muted">支持 Entra ID、飞书、企微、Okta，员工输入企业邮箱即可一键认证入驻。</p>
                   <div className="td-form-grid-2">
                     <label className="td-field">
                       <span>企业 SSO 唯一标识 (Slug)</span>
@@ -575,11 +571,11 @@ export default function WorkspaceSettingsModal({
             {tab === 'multi' && (
               <div className="td-section-stack">
                 <form className="td-card" onSubmit={handleCreateSubWorkspace}>
-                  <strong>新建独立品牌 / 客户隔离空间（适合代运营 TP、集团多部门与子品牌）</strong>
-                  <p className="workflow-muted">不同空间的项目、未上市新品原图、分享短链、独立加密密钥（DEK）与算力账本 100% 物理隔离不串客。</p>
+                  <strong>新建独立隔离空间</strong>
+                  <p className="workflow-muted">不同空间的项目、原图、分享短链、密钥与算力账本独立隔离。</p>
                   <div className="td-inline-upgrade">
-                    <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="输入新空间名称，如：XX 美妆旗舰店项目组" maxLength={60} />
-                    <button type="submit" className="primary-btn" disabled={busy || newWsName.trim().length < 2}>+ 创建独立空间</button>
+                    <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="新空间名称，如：美妆旗舰店组" maxLength={60} />
+                    <button type="submit" className="primary-btn" disabled={busy || newWsName.trim().length < 2}>+ 创建空间</button>
                   </div>
                 </form>
               </div>
