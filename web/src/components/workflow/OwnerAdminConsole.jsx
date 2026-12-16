@@ -1,3 +1,4 @@
+import SubscriptionPanel from './SubscriptionPanel.jsx'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
@@ -1118,6 +1119,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
                 )}
               </div>
 
+              {customers.length > 0 && <SubscriptionPanel customers={customers}/>}
               <form className="td-card" onSubmit={handleIssueCodes}>
                 <strong>签发充值卡密 / 套餐激活码</strong>
                 <div className="td-form-grid-3">

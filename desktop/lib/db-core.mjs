@@ -572,6 +572,16 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
           CREATE INDEX idx_jobs_project ON generation_jobs(user_id, workspace_id, project_id, created_at DESC, id DESC);`)
       },
     },
+    {
+      version: 9, name: 'workspace_service_periods',
+      up(db) {
+        db.exec(`CREATE TABLE service_periods (
+          id INTEGER PRIMARY KEY, workspace_id TEXT NOT NULL, order_id TEXT NOT NULL UNIQUE,
+          days INTEGER NOT NULL, grace_days INTEGER NOT NULL, ends_at INTEGER NOT NULL, grace_until INTEGER NOT NULL,
+          actor TEXT NOT NULL, created_at INTEGER NOT NULL);
+          CREATE INDEX idx_periods_workspace ON service_periods(workspace_id, id DESC);`)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')

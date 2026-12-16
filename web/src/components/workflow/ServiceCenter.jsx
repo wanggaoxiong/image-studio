@@ -53,6 +53,7 @@ export default function ServiceCenter({ onClose }) {
         <div className="service-actions"><button disabled={busy || info.state === 'maintenance'} onClick={() => refresh(info.state === 'running' ? 'pause' : 'resume')}>{info.state === 'running' ? '暂停接单' : '恢复接单'}</button>
           <button disabled={busy} onClick={() => refresh()}>刷新诊断</button></div>
         {info.studioMode === 'desktop' && <fieldset disabled={busy}><legend>桌面与数据 · {info.offline ? '纯本地' : '允许联网'}</legend>
+          <p>本机授权：{({ community: '社区版', active: info.license.edition, expired: '已到期', invalid: '未导入或签名无效' })[info.license.status]}</p>
           <p>备份已保存的项目、模板和历史，不含密钥与模型。切换网络策略需要完全重启。</p>
           {window.desktopBridge?.local && <div className="service-actions">
             <button onClick={() => local('directory')}>打开数据目录</button><button onClick={() => local('backup')}>备份项目</button>

@@ -487,6 +487,19 @@ export default function ProjectWorkspace() {
   }, [changed, save])
   const onBusy = useCallback((value) => { busyRef.current = value; setBusy(value);window.desktopBridge?.projects?.setBusy(value).catch(cause=>setError(cause.message)) }, [])
 
+  async function exportCloudSnapshot() {
+    try {
+      const response = await apiFetch(`/api/web-projects/${encodeURIComponent(project.id)}`)
+      if (!response.ok) throw new Error('无法读取已保存的项目')
+      const record = await response.json()
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([JSON.stringify({ name: record.name, workspace: record.workspace })], { type: 'application/json' }))
+      link.download = `studio-${project.id}.json`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    } catch (e) { setError(e.message) }
+  }
+
   async function restoreCloudJob(job, options) {
     const current = latest.current
     if (busyRef.current || operationLock.current || isViewerOnly || !current) throw new Error('工作台忙，请稍候。')
@@ -1107,6 +1120,7 @@ export default function ProjectWorkspace() {
                     </span>
                   </div>
 
+                  {isWebTeamMode && project && <button onClick={() => { close(); exportCloudSnapshot() }}>导出已保存项目（JSON）</button>}
                   {project && !isViewerOnly && (
                     <button onClick={() => { close(); setJobsOpen(true) }}><span>{isWebTeamMode ? '云端任务' : '本机任务'}</span><kbd>找回 / 停止</kbd></button>
                   )}

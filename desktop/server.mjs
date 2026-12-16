@@ -1,3 +1,4 @@
+import { desktopLicense, enforcePeriod, renew, subscription } from './lib/entitlements.mjs'
 import { createLocalModels, generateLocal } from './providers/local.mjs'
 import { createLifecycle, deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
 import { createServer } from 'node:http'
@@ -920,6 +921,10 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
     if (!local || body.localModelId !== local.id || body.sessionConnection) {
       throw Object.assign(new Error('推理来源已改变，请刷新工作台后确认。'), { status: 409 })
     }
+    if (!isAuthMode && Number(body.n) > 1 && process.env.STUDIO_REQUIRE_PRO_BATCH === '1' &&
+        desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY).status !== 'active') {
+      throw Object.assign(new Error('本机批量推理需有效专业版授权，单张生成与项目导出不受影响。'), { status: 403 })
+    }
     if (request?.url?.split('?')[0] === '/api/images/compare') throw Object.assign(new Error('本机引擎不支持跨模型对比'), { status: 400 })
     return { effectiveConfig: { provider: local.kind, model: local.model, local, capabilityModel: 'studio-byom' },
       billingSource: 'local', keyTrack: 'byom', deductWorkspaceWallet: false, workspaceId, workspaceName,
@@ -1836,6 +1841,9 @@ async function handleRequest(request, response) {
         return
       }
       authRbac.assertPermission(webAuth, 'read')
+      if (isSaasMode && webAuth.activeWorkspace) {
+        enforcePeriod(subscription(studioDb.coreDb, webAuth.activeWorkspace.id), request.method, requestPathname)
+      }
     }
 
     // 7.5 Multi-Tenant Workspaces, Invites, Tenant Shared BYOK & Enterprise OIDC SSO (`/api/workspaces*`)
@@ -2058,12 +2066,12 @@ async function handleRequest(request, response) {
       }
       const isWsAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole) || Boolean(webAuth?.user?.isPlatformSuperadmin)
       const limit = Number(parsedUrl.searchParams.get('limit') || 40)
-      sendJson(response, 200, studioDb.getCustomerBillingLedger({
+      sendJson(response, 200, { subscription: subscription(studioDb.coreDb, wsId), ...studioDb.getCustomerBillingLedger({
         workspaceId: wsId,
         userId: webAuth?.user?.id || 'local',
         isWorkspaceAdmin: isWsAdmin,
         limit,
-      }))
+      }) })
       return
     }
 
@@ -2959,6 +2967,14 @@ async function handleRequest(request, response) {
         authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       }
 
+      if (isSaasMode && requestPathname === '/api/admin/subscription') {
+        if (request.method === 'GET') {
+          sendJson(response, 200, subscription(studioDb.coreDb, parsedUrl.searchParams.get('workspaceId') || '')); return
+        }
+        if (request.method === 'POST') {
+          sendJson(response, 200, renew(studioDb.coreDb, await parseJsonBody(request), webAuth.user.id)); return
+        }
+      }
       if (requestPathname === '/api/admin/local-model' && request.method === 'POST') {
         const input = await parseJsonBody(request)
         if (input.action !== 'probe' && (activeRunningJobs || pendingJobWaiters.length || activeWrites > 1)) {
@@ -2975,7 +2991,7 @@ async function handleRequest(request, response) {
         }
         const summary = operationSummary(studioDb.coreDb)
         const disk = statfsSync(dataDir)
-        sendJson(response, 200, { studioMode, offline, localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+        sendJson(response, 200, { studioMode, offline, license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
           running: activeRunningJobs, limit: maxConcurrentJobs, summary, bootRecovery,
