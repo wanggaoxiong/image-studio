@@ -76,6 +76,17 @@ jobs:
           unzip -q "release/source-bundle/${{ steps.bundle.outputs.source_bundle_name }}" -d "${TMP_DIR}"
           node "${TMP_DIR}/Image-Studio/scripts/verify-source.mjs"
           rm -rf "${TMP_DIR}"
+      - name: Build and verify the Node 24 server runtime
+        run: |
+          npm run bundle:server -- release/server
+          DEST="$(mktemp -d)"
+          unzip -q 'release/server/*.zip' -d "$DEST"
+          node "$DEST/Image-Studio/scripts/verify-source.mjs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-studio-server
+          path: release/server/*.zip
+          if-no-files-found: error
       - name: Upload minimal source bundle artifact
         uses: actions/upload-artifact@v4
         with:

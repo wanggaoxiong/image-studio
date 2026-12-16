@@ -2,7 +2,7 @@
 // SECURITY REDLINE: Caches ONLY L0 public static shell assets.
 // NEVER intercepts or caches /api/*, /s/*, or any user/project media payloads.
 
-const CACHE_NAME = 'image-studio-shell-v8'
+const CACHE_NAME = 'image-studio-shell-v9'
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/apple-touch-icon.png']
 
 self.addEventListener('install', (event) => {

@@ -2023,7 +2023,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
                       type="text"
                       value={targetImageDraft}
                       onChange={(e) => setTargetImageDraft(e.target.value)}
-                      placeholder="输入目标镜像，如 ghcr.io/wanggaoxiong/image-studio:v1.6.0"
+                      placeholder="输入目标镜像，如 ghcr.io/wanggaoxiong/image-studio:v1.8.0"
                     />
                     <button type="button" className="primary-btn" disabled={busy || !targetImageDraft.trim()} onClick={() => triggerUpgrade(targetImageDraft)}>
                       检查并升级
