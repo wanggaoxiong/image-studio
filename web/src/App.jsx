@@ -2411,7 +2411,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
     if (!serviceMeta?.requiresSetup || didAutoOpenSettings) {
       return
     }
-    setConfigNotice('首次使用请先填写你的 Azure OpenAI endpoint、API Key 和模型名称。')
+    setConfigNotice('可配置云端模型，也可关闭此窗口，前往系统菜单 → 服务管理中心设置本机模型。')
     setSettingsProfileId(serviceMeta.activeProfileId || '')
     setConfigDraft(createConfigDraft(serviceMeta, serviceMeta.activeProfileId))
     setSettingsOpen(true)

@@ -38,6 +38,8 @@ const port = Number(process.env.PORT || 8798)
 const host = process.env.HOST || '127.0.0.1'
 const studioMode = normalizeStudioMode(process.env.STUDIO_MODE)
 const isAuthMode = studioMode === 'web' || studioMode === 'saas'
+const offline = process.env.STUDIO_OFFLINE === '1'
+if (offline && (isAuthMode || host !== '127.0.0.1')) throw new Error('纯本地模式仅适用于本机桌面服务')
 const isSaasMode = studioMode === 'saas'
 const staticDir = process.env.STATIC_DIR || path.resolve(__dirname, '..', 'web', 'dist')
 const configPath = process.env.CONFIG_PATH || path.resolve(__dirname, '..', '.local', 'image-studio.config.json')
@@ -60,7 +62,7 @@ const defaultProvider = process.env.IMAGE_STUDIO_PROVIDER || 'azure-openai'
 const lockServerConfig = process.env.LOCK_SERVER_CONFIG === '1'
 const allowSessionByokEnv = process.env.ALLOW_SESSION_BYOK !== '0'
 const studioAccessToken = String(process.env.STUDIO_ACCESS_TOKEN || '').trim()
-const guardianSidecarUrl = String(process.env.GUARDIAN_SIDECAR_URL || '').trim().replace(/\/+$/, '')
+const guardianSidecarUrl = offline ? '' : String(process.env.GUARDIAN_SIDECAR_URL || '').trim().replace(/\/+$/, '')
 const guardianSharedSecret = String(process.env.GUARDIAN_SHARED_SECRET || '').trim()
 const appPublicHost = String(process.env.APP_PUBLIC_HOST || '').trim().toLowerCase()
 const sharePublicHost = String(process.env.SHARE_PUBLIC_HOST || '').trim().toLowerCase()
@@ -76,7 +78,7 @@ const studioDb = createStudioDatabases(dataDir)
 const bootRecovery = studioDb.recoverInterruptedJobsOnBoot()
 let drainUntil = 0
 let activeWrites = 0
-const blobStore = createBlobStore({ rootDir: dataDir })
+const blobStore = createBlobStore({ rootDir: dataDir, ...(offline ? { r2Endpoint: '' } : {}) })
 const authRbac = createAuthRbacController(studioDb, vaultOptions)
 if (process.env.SEED_DEMO_DATA === '1') {
   studioDb.seedDemoDataIfAllowed('demo')
@@ -502,7 +504,7 @@ async function serveStatic(request, response) {
     response.writeHead(200, {
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': cacheControl,
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; worker-src 'self'",
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; worker-src 'self'".replaceAll(' https:', offline ? '' : ' https:'),
       'Content-Type': mimeTypes[path.extname(targetPath)] || 'application/octet-stream',
     })
     response.end(body)
@@ -513,7 +515,7 @@ async function serveStatic(request, response) {
       response.writeHead(200, {
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-cache',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; worker-src 'self'",
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; worker-src 'self'".replaceAll(' https:', offline ? '' : ' https:'),
         'Content-Type': 'text/html; charset=utf-8',
       })
       response.end(indexBody)
@@ -975,6 +977,7 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
     }
   }
 
+  if (offline) throw Object.assign(new Error('纯本地模式需要选择本机模型。'), { status: 409 })
   // Priority 4: Platform managed pool / Desktop local profile
   return {
     effectiveConfig: runtimeConfig,
@@ -2940,7 +2943,7 @@ async function handleRequest(request, response) {
         }
         const summary = operationSummary(studioDb.coreDb)
         const disk = statfsSync(dataDir)
-        sendJson(response, 200, { studioMode, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+        sendJson(response, 200, { studioMode, offline, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
           running: activeRunningJobs, limit: maxConcurrentJobs, summary, bootRecovery,
@@ -3221,6 +3224,7 @@ async function handleRequest(request, response) {
       }
 
       if (request.method === 'GET' && requestPathname === '/api/admin/releases') {
+        if (offline) throw Object.assign(new Error('纯本地模式已禁用联网更新'), { status: 403 })
         const force = parsedUrl.searchParams.get('force') === '1'
         if (guardianSidecarUrl && guardianSharedSecret) {
           sendJson(response, 200, await callGuardianSidecar('GET', `/internal/releases${force ? '?force=1' : ''}`))

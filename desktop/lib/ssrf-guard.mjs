@@ -28,6 +28,7 @@ export function isPrivateOrReservedIp(ip) {
 }
 
 export function assertSafeEndpointUrl(rawUrl, options = {}) {
+  if (process.env.STUDIO_OFFLINE === '1') throw Object.assign(new Error('纯本地模式已禁用外部模型请求'), { status: 403 })
   const value = String(rawUrl || '').trim()
   if (!value) {
     throw Object.assign(new Error('请输入模型服务 Endpoint'), { status: 400 })

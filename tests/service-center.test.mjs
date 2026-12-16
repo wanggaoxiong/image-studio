@@ -23,3 +23,21 @@ test('1.6.1: bounded shutdown does not claim a successful checkpoint on timeout'
   createLifecycle({ pending: () => 1, close() {}, timeoutMs: 0, exit: n => { code = n } }).shutdown()
   assert.equal(code, 1)
 })
+
+import { portableProjects } from '../desktop/lib/portable-projects.mjs'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import os from 'node:os'
+test('1.6.2: desktop portability excludes connection files, verifies bytes and never overwrites', async t => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-'))
+  t.after(() => fs.rm(d, { recursive: true, force: true }))
+  await fs.mkdir(`${d}/data/projects/example`, { recursive: true })
+  await fs.writeFile(`${d}/data/projects/example/project.json`, '{}')
+  await fs.writeFile(`${d}/data/image-studio.config.json`, '{}')
+  assert.equal((await portableProjects('backup', `${d}/data`, `${d}/copy`)).count, 1)
+  await portableProjects('restore', `${d}/copy`, `${d}/restored`)
+  assert.deepEqual(await fs.readdir(`${d}/restored`), ['projects'])
+  await assert.rejects(portableProjects('restore', `${d}/copy`, `${d}/data`))
+  await fs.writeFile(`${d}/copy/projects/example/project.json`, '{ }')
+  await assert.rejects(portableProjects('verify', `${d}/copy`), /清单/)
+})

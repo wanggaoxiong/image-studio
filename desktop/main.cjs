@@ -37,6 +37,8 @@ function resolveDesktopMasterKey(userDataDir) {
 app.setName('Image Studio')
 app.setPath('userData', process.env.IMAGE_STUDIO_USER_DATA_DIR || process.env.IMAGE_NEW_USER_DATA_DIR || path.join(app.getPath('appData'),
   process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
+const offlineFile = path.join(app.getPath('userData'), 'offline.enabled')
+const offline = process.env.STUDIO_OFFLINE === '1' || fs.existsSync(offlineFile)
 const history = createHistoryStore(app.getPath('userData'))
 const projects = createProjectStore(app.getPath('userData'))
 let mainWindow = null
@@ -95,7 +97,7 @@ function startPackagedServer() {
     const serverScript = app.isPackaged ? path.join(resources, 'server.mjs') : path.join(__dirname, 'server.mjs')
     const masterKey = resolveDesktopMasterKey(app.getPath('userData'))
     const child = spawn(process.execPath, [serverScript], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', PORT: String(port),
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', STUDIO_MODE: 'desktop', STUDIO_OFFLINE: offline ? '1' : '0', PORT: String(port),
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
         CONFIG_PATH: path.join(app.getPath('userData'), 'image-studio.config.json'),
         USER_DATA_DIR: app.getPath('userData'),
@@ -134,6 +136,10 @@ function createWindow() {
       backgroundColor: '#f4eee4', title: 'Image Studio', autoHideMenuBar: true,
       icon: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), 'build/png/icon-512.png'),
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    })
+    if (offline) window.webContents.session.webRequest.onBeforeRequest((details, done) => {
+      const url = new URL(details.url)
+      done({ cancel: url.origin !== trustedOrigin && !['data:', 'blob:'].includes(url.protocol) })
     })
     mainWindow = window
     closeApproved = false
@@ -203,8 +209,31 @@ ipcMain.handle('projects:close-ready', async (event, ok) => {
   if (quitRequested) app.quit()
   else mainWindow.close()
 })
+ipcMain.handle('studio:local', async (event, action) => {
+  assertSender(event)
+  const root = app.getPath('userData')
+  if (action === 'directory') return shell.openPath(root)
+  if (workspaceBusy || fileExports.busy) throw new Error('请等待任务和导出结束。')
+  if (action === 'backup') {
+    const selection = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] })
+    if (selection.canceled) return ''
+    await projects.flush()
+    const { portableProjects } = await import(pathToFileURL(path.join(__dirname, 'lib/portable-projects.mjs')).href)
+    const target = path.join(selection.filePaths[0], `studio-projects-${Date.now()}`)
+    const result = await portableProjects('backup', root, target)
+    return `已校验 ${result.count} 个文件：${target}`
+  }
+  if (action === 'offline' || action === 'online') {
+    if (process.env.STUDIO_OFFLINE === '1' || process.env.ELECTRON_START_URL) throw new Error('当前由启动环境管理网络策略。')
+    if (action === 'offline') fs.writeFileSync(offlineFile, '1', { mode: 0o600 })
+    else fs.rmSync(offlineFile, { force: true })
+    return `完全退出并重新启动后生效：${action === 'offline' ? '纯本地' : '允许联网'}。`
+  }
+  throw new Error('未知操作')
+})
 ipcMain.handle('external:open', async (event, url) => {
   assertSender(event)
+  if (offline) throw new Error('纯本地模式已禁用外部链接')
   if (!['https:', 'http:'].includes(new URL(url).protocol)) throw new Error('不允许的链接协议')
   await shell.openExternal(url)
 })
