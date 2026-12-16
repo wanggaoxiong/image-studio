@@ -8,6 +8,7 @@ export function quoteReady(pricing) {
 
 export function requestQuote(pricing, request) {
   if (!pricing) return {}
+  if (pricing.localModelId) return { localModelId: pricing.localModelId, expectedMaxTotalMicros: 0 }
   if (pricing.billingSource === 'byok') {
     // A changed key configuration must never silently fall back to a paid pool.
     return { expectedRatesRevision: pricing.ratesRevision, expectedMaxTotalMicros: 0 }
@@ -25,6 +26,7 @@ export function estimateGeneration(pricing, requests, localRates = {}) {
     })),
     rateOverrides: web ? pricing.retailRates : localRates,
   })
+  if (pricing?.localModelId) return { ...estimate, totalMicros: 0, label: '自有推理 · 不扣平台算力', max: 0 }
   const max = pricing?.billingSource === 'byok' ? 0 : estimate.totalMicros
   const label = !web ? '' : !requests.length ? '本地处理 · 不扣算力'
     : pricing.billingSource === 'byok' ? '自备密钥 · 不扣平台算力'

@@ -215,6 +215,11 @@ export default function ProjectWorkspace() {
     }).catch(() => {})
   }, [])
 
+  useEffect(() => {
+    window.addEventListener('studio:model-changed', refreshTodaySummary)
+    return () => window.removeEventListener('studio:model-changed', refreshTodaySummary)
+  }, [refreshTodaySummary])
+
   const recordBlobPointers = useCallback((pointers) => {
     if (!Array.isArray(pointers)) return
     for (const item of pointers) {
@@ -1219,7 +1224,7 @@ export default function ProjectWorkspace() {
             key={`mlite-${project.id}-${editorEpoch}`}
             onBusyChange={onBusy}
             onCheckpoint={checkpoint}
-            pricing={isWebTeamMode ? todaySummary || {} : null}
+            pricing={isWebTeamMode || todaySummary?.localModelId ? todaySummary || {} : null}
             projectId={project.id}
             projectName={name}
             brandLogo={brandLogo}
@@ -1237,7 +1242,7 @@ export default function ProjectWorkspace() {
         ) : (
           <App
             headerTarget={headerTarget}
-            pricing={isWebTeamMode ? todaySummary || {} : null}
+            pricing={isWebTeamMode || todaySummary?.localModelId ? todaySummary || {} : null}
             brandLogo={brandLogo}
             rateOverrides={todaySummary?.canViewUsd ? (todaySummary?.rateOverrides || {}) : (todaySummary?.retailRates || todaySummary?.rateOverrides || {})}
             templates={library?.templates || []}

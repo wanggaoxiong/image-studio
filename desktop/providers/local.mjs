@@ -1,3 +1,4 @@
+import { enterpriseGateway } from './enterprise.mjs'
 import { runComfy } from './comfy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,7 +20,7 @@ export function localProfile(input) {
 export function createLocalModels({ dataDir, studioMode, host, locked }) {
   const enabled = studioMode === 'desktop' && host === '127.0.0.1' && !locked
   const file = path.join(dataDir, 'local-model.json')
-  let profile = null
+  let profile = enterpriseGateway(process.env)
   if (enabled && fs.existsSync(file)) {
     const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
     if (!stored.id) invalid('本机模型配置需要重新确认')
@@ -50,9 +51,13 @@ export function createLocalModels({ dataDir, studioMode, host, locked }) {
 // Fixed endpoints only. Never resolve an output URL supplied by an inference service.
 export async function localRequest(profile, route, { signal, body, binary = false, timeout = 10_000 } = {}) {
   const deadline = AbortSignal.timeout(timeout)
-  const response = await fetch(`http://127.0.0.1:${profile.port}${route}`, {
+  const enterprise = profile.kind === 'enterprise'
+  const base = enterprise ? process.env.STUDIO_ENTERPRISE_IMAGES_URL.replace(/\/v1\/?$/, '') : `http://127.0.0.1:${profile.port}`
+  const headers = { 'Content-Type': 'application/json' }
+  if (enterprise && process.env.STUDIO_ENTERPRISE_TOKEN) headers.Authorization = `Bearer ${process.env.STUDIO_ENTERPRISE_TOKEN}`
+  const response = await fetch(`${base}${route}`, {
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline, redirect: 'error',
-    ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    ...(body ? { method: 'POST', headers, body: JSON.stringify(body) } : {}),
   })
   if (!response.ok || !response.body) throw new Error(`本机推理服务请求失败 (${response.status})`)
   const chunks = []

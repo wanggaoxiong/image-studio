@@ -69,3 +69,18 @@ test('1.6.3: SaaS, LAN and locked clients cannot configure loopback', async () =
     await assert.rejects(models.configure({ action: 'enable' }), { status: 403 })
   }
 })
+
+import { enterpriseGateway } from '../desktop/providers/enterprise.mjs'
+import { requestQuote, estimateGeneration } from '../web/src/generationReceipt.mjs'
+test('1.6.6: private gateway binding rejects SaaS or mutable configuration and never exposes its token', () => {
+  const env = { STUDIO_MODE: 'web', LOCK_SERVER_CONFIG: '1', ALLOW_SESSION_BYOK: '0',
+    STUDIO_ENTERPRISE_IMAGES_URL: 'https://gpu.example.internal/v1', STUDIO_ENTERPRISE_MODEL: 'private', STUDIO_ENTERPRISE_TOKEN: 'fixture' }
+  for (const patch of [{ STUDIO_MODE: 'saas' }, { LOCK_SERVER_CONFIG: '0' }, { STUDIO_ENTERPRISE_IMAGES_URL: 'http://example.org/v1' }]) {
+    assert.throws(() => enterpriseGateway({ ...env, ...patch }))
+  }
+  const profile = enterpriseGateway(env)
+  assert.doesNotMatch(JSON.stringify(profile), /fixture|example/)
+  const pricing = { localModelId: profile.id, ratesRevision: 2, retailRates: {} }
+  assert.equal(requestQuote(pricing, {}).expectedMaxTotalMicros, 0)
+  assert.equal(estimateGeneration(pricing, [{ n: 1 }]).totalMicros, 0)
+})

@@ -2280,7 +2280,8 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
 
 
   const capabilityModel = effectiveConnection?.capabilityModel || effectiveConnection?.model
-  const activePricing = pricing && sessionByokMeta ? { ...pricing, billingSource: 'byok' } : pricing
+  const activePricing = serviceMeta?.localModelId ? { localModelId: serviceMeta.localModelId, billingSource: 'byom', retailRates: {}, ratesRevision: 0 }
+    : pricing && sessionByokMeta ? { ...pricing, billingSource: 'byok' } : pricing
   const priceModel = { model: serviceMeta?.model, capabilityModel }
   const workflowMeta = getWorkflowMeta(workflow)
   const mode = workflowMeta.mode

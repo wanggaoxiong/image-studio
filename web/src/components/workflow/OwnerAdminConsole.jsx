@@ -1,3 +1,4 @@
+import ServiceCenter from './ServiceCenter.jsx'
 import SubscriptionPanel from './SubscriptionPanel.jsx'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
@@ -865,6 +866,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     }
   }
 
+  const [serviceOpen, setServiceOpen] = useState(false)
   const consoleInner = (
     <section className={`workflow-dialog admin-console-dialog ${standalonePage ? 'ops-standalone-console' : 'td-fixed-console'}`}>
       <header className="td-modal-header">
@@ -876,6 +878,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
           </p>
         </div>
         <div className="workflow-toolbar">
+          {standalonePage && <button type="button" className="secondary-btn slim" onClick={() => setServiceOpen(true)}>服务管理中心</button>}
+          {serviceOpen && <ServiceCenter onClose={() => setServiceOpen(false)}/>}
           <button type="button" className="secondary-btn slim" disabled={busy} onClick={loadCockpitAndOverview}>
             刷新
           </button>

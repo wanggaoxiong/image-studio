@@ -3,6 +3,10 @@ export function deploymentChecks(env) {
   const errors = [], warnings = []
   const get = key => String(env[key] || '').trim()
   const saas = get('STUDIO_MODE') === 'saas'
+  if (get('STUDIO_ENTERPRISE_IMAGES_URL')) {
+    if (get('IMAGE_STUDIO_MASTER_KEY').length < 32 || !get('DATA_DIR')) errors.push('企业部署需要主密钥及持久化数据目录')
+    if (get('STUDIO_MODE') !== 'web' || get('SEED_DEMO_DATA') === '1' || get('STUDIO_OTP_DEV_SANDBOX') === '1') errors.push('企业网关仅允许正式 web 模式')
+  }
   if (get('DATABASE_URL')) errors.push('当前版本仅连接 SQLite，不能通过 DATABASE_URL 切换数据库')
   if (saas) {
     if (get('IMAGE_STUDIO_MASTER_KEY').length < 32) errors.push('请配置至少 32 字符的独立 IMAGE_STUDIO_MASTER_KEY')

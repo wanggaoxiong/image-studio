@@ -2313,7 +2313,8 @@ async function handleRequest(request, response) {
       sendJson(response, 200, {
         ...summary,
         canViewUsd,
-        billingSource: localModels.current ? 'byok' : !isAuthMode ? 'local' : byok ? 'byok' : 'platform',
+        localModelId: config.localModelId,
+        billingSource: localModels.current ? 'byom' : !isAuthMode ? 'local' : byok ? 'byok' : 'platform',
         model: config.model,
         capabilityModel: config.capabilityModel,
         defaultRetailMicros,
@@ -2972,7 +2973,9 @@ async function handleRequest(request, response) {
           sendJson(response, 200, subscription(studioDb.coreDb, parsedUrl.searchParams.get('workspaceId') || '')); return
         }
         if (request.method === 'POST') {
-          sendJson(response, 200, renew(studioDb.coreDb, await parseJsonBody(request), webAuth.user.id)); return
+          const period = renew(studioDb.coreDb, await parseJsonBody(request), webAuth.user.id)
+          if (!period.duplicate) studioDb.recordBusinessEvent({ traceId, actorId: webAuth.user.id, eventName: 'service_renew' })
+          sendJson(response, 200, period); return
         }
       }
       if (requestPathname === '/api/admin/local-model' && request.method === 'POST') {
@@ -2980,7 +2983,17 @@ async function handleRequest(request, response) {
         if (input.action !== 'probe' && (activeRunningJobs || pendingJobWaiters.length || activeWrites > 1)) {
           throw Object.assign(new Error('请等待在途任务完成后再切换'), { status: 409 })
         }
-        sendJson(response, 200, await localModels.configure(input)); return
+        const result = await localModels.configure(input)
+        if (input.action !== 'probe') studioDb.recordBusinessEvent({ traceId, eventName: `service_${input.action}` })
+        sendJson(response, 200, result); return
+      }
+      if (requestPathname === '/api/admin/service-audit' && request.method === 'GET') {
+        const events = studioDb.telemetryDb.prepare(`SELECT created_at, actor_id, event_name, trace_id
+          FROM telemetry_business_events WHERE event_name IN ('service_pause','service_resume','service_enable',
+          'service_disable','service_start','service_stop','service_renew','service_audit_export')
+          ORDER BY created_at DESC LIMIT 500`).all()
+        studioDb.recordBusinessEvent({ traceId, actorId: webAuth?.user?.id || 'local', eventName: 'service_audit_export' })
+        sendJson(response, 200, { events }); return
       }
       if (requestPathname === '/api/admin/service' && ['GET', 'POST'].includes(request.method)) {
         if (request.method === 'POST') {
@@ -3272,7 +3285,7 @@ async function handleRequest(request, response) {
       }
 
       if (request.method === 'GET' && requestPathname === '/api/admin/releases') {
-        if (offline) throw Object.assign(new Error('纯本地模式已禁用联网更新'), { status: 403 })
+        if (offline || localModels.current?.kind === 'enterprise') throw Object.assign(new Error('当前部署已禁用联网更新'), { status: 403 })
         const force = parsedUrl.searchParams.get('force') === '1'
         if (guardianSidecarUrl && guardianSharedSecret) {
           sendJson(response, 200, await callGuardianSidecar('GET', `/internal/releases${force ? '?force=1' : ''}`))
@@ -3429,12 +3442,17 @@ const lifecycle = createLifecycle({
   exit: code => { studioDb.close(); process.exit(code) },
 })
 server.once('close', () => { if (lifecycle.state !== 'stopping') studioDb.close() })
-const shutdownCleanly = lifecycle.shutdown
+function shutdownCleanly() {
+  if (lifecycle.state === 'stopping') return
+  studioDb.recordBusinessEvent({ eventName: 'service_stop' })
+  lifecycle.shutdown()
+}
 if (process.send) process.on('disconnect', shutdownCleanly)
 process.on('SIGTERM', shutdownCleanly)
 process.on('SIGINT', shutdownCleanly)
 
 server.listen(port, host, () => {
+  studioDb.recordBusinessEvent({ eventName: 'service_start' })
   const actualPort = server.address().port
   console.log(`Image Studio desktop server ready on http://${host}:${actualPort}`)
   if (host === '0.0.0.0' || host === '::') {

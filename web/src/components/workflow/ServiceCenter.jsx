@@ -24,6 +24,16 @@ export default function ServiceCenter({ onClose }) {
     finally { setBusy(false) }
   }
   useEffect(() => { refresh() }, [])
+  async function exportAudit() {
+    try {
+      const data = await serviceRequest('/api/admin/service-audit')
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+      link.download = 'studio-service-audit.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    } catch (e) { setMessage(e.message) }
+  }
   async function local(action) {
     setBusy(true)
     try {
@@ -51,7 +61,8 @@ export default function ServiceCenter({ onClose }) {
         {info.warnings.map(text => <p key={text}>{text}</p>)}
         <p>暂停仅影响当前实例的新生成请求。已有任务继续，仍可保存项目和导出。重启后恢复接单。</p>
         <div className="service-actions"><button disabled={busy || info.state === 'maintenance'} onClick={() => refresh(info.state === 'running' ? 'pause' : 'resume')}>{info.state === 'running' ? '暂停接单' : '恢复接单'}</button>
-          <button disabled={busy} onClick={() => refresh()}>刷新诊断</button></div>
+          <button disabled={busy} onClick={() => refresh()}>刷新诊断</button><button onClick={exportAudit}>导出最近 500 条运维事件</button></div>
+        {info.local?.kind === 'enterprise' && <p>企业固定网关 · {info.local.model} · 不计平台算力</p>}
         {info.studioMode === 'desktop' && <fieldset disabled={busy}><legend>桌面与数据 · {info.offline ? '纯本地' : '允许联网'}</legend>
           <p>本机授权：{({ community: '社区版', active: info.license.edition, expired: '已到期', invalid: '未导入或签名无效' })[info.license.status]}</p>
           <p>备份已保存的项目、模板和历史，不含密钥与模型。切换网络策略需要完全重启。</p>
