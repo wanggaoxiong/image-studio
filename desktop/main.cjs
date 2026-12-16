@@ -49,6 +49,8 @@ let trustedOrigin = null
 let preparingClose = false
 let closeApproved = false
 let quitRequested = false
+let awaitingServerExit = false
+let restartRequested = false
 let rendererReady = false
 let workspaceBusy = false
 
@@ -89,10 +91,12 @@ function waitForServer(origin, child, timeoutMs = 15000) {
     tryOnce()
   })
 }
-function startPackagedServer() {
+let lastRestart = 0
+function startPackagedServer(reusePort = 0) {
   if (serverPromise) return serverPromise
   serverPromise = (async () => {
-    const port = await getAvailablePort()
+    const port = reusePort || await getAvailablePort()
+    let ready = false
     const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..')
     const serverScript = app.isPackaged ? path.join(resources, 'server.mjs') : path.join(__dirname, 'server.mjs')
     const masterKey = resolveDesktopMasterKey(app.getPath('userData'))
@@ -100,7 +104,7 @@ function startPackagedServer() {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', STUDIO_MODE: 'desktop', STUDIO_OFFLINE: offline ? '1' : '0', PORT: String(port),
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
         CONFIG_PATH: path.join(app.getPath('userData'), 'image-studio.config.json'),
-        USER_DATA_DIR: app.getPath('userData'),
+        USER_DATA_DIR: app.getPath('userData'), DATA_DIR: app.getPath('userData'),
         BUILD_INFO_PATH: path.join(resources, 'build-info.json'),
         ...(masterKey ? { IMAGE_STUDIO_MASTER_KEY: masterKey } : {}),
         ALLOWED_ORIGINS: '',
@@ -117,10 +121,30 @@ function startPackagedServer() {
       if (serverProcess !== child) return
       serverProcess = null
       serverPromise = null
-      if (!app.isQuitting) dialog.showErrorBox('本地服务已退出', `请重新打开窗口。退出状态：${code ?? signal}`)
+      if (app.isQuitting || !ready) return
+      if (Date.now() - lastRestart < 60_000) {
+        dialog.showErrorBox('本地服务反复退出', `已暂停自动恢复。请保存项目并重启应用。退出状态：${code ?? signal}`)
+        return
+      }
+      lastRestart = Date.now()
+      startPackagedServer(port).then(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:recovered')
+      }).catch(() => dialog.showErrorBox('服务恢复失败', '请保存项目并重启应用。已提交的任务不会自动重做。'))
     })
     const origin = `http://127.0.0.1:${port}`
-    await waitForServer(origin, child)
+    if (reusePort) {
+      // Require the replacement child itself to confirm its listener before reconnecting.
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('恢复超时')), 15000)
+        child.once('message', message => {
+          clearTimeout(timer)
+          if (message?.readyPort === port) resolve()
+          else reject(new Error('恢复端口错误'))
+        })
+        child.once('exit', () => { clearTimeout(timer); reject(new Error('恢复失败')) })
+      })
+    } else await waitForServer(origin, child)
+    ready = true
     return origin
   })().catch((error) => { stopServer(); throw error })
   return serverPromise
@@ -203,16 +227,54 @@ ipcMain.handle('projects:close-ready', async (event, ok) => {
   assertSender(event)
   if (!preparingClose) return
   preparingClose = false
-  if (!ok) { quitRequested = false; return }
+  if (!ok) { quitRequested = false; restartRequested = false; return }
   await projects.flush()
   closeApproved = true
   if (quitRequested) app.quit()
   else mainWindow.close()
 })
+ipcMain.handle('studio:native', async (event, action, id) => {
+  assertSender(event)
+  const engine = await import(pathToFileURL(path.join(__dirname, 'lib/native-engine.mjs')).href)
+  if (action === 'hardware') return engine.hardware()
+  if (workspaceBusy || fileExports.busy) throw new Error('请等待任务和导出结束。')
+  const root = app.getPath('userData')
+  if (action === 'remove') {
+    const profile = path.join(root, 'local-model.json')
+    if (fs.existsSync(profile) && JSON.parse(fs.readFileSync(profile, 'utf8')).model === id) throw new Error('请先停用当前模型')
+    const confirm = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['取消', '移除'], defaultId: 0, cancelId: 0,
+      message: '仅移除 Studio 托管的模型副本？原始文件不变。', detail: String(id) })
+    if (confirm.response !== 1) return ''
+    await engine.removeModel(root, id)
+    return '已移除托管模型副本。'
+  }
+  if (!['engine', 'install'].includes(action)) throw new Error('未知引擎操作')
+  const pick = await dialog.showOpenDialog(mainWindow, { properties: ['openFile'],
+    title: action === 'engine' ? '选择可信的 sd-cli 可执行文件' : '导入自有 SD / SDXL 模型',
+    ...(action === 'install' ? { filters: [{ name: '模型权重', extensions: ['safetensors'] }] } : {}) })
+  if (pick.canceled) return ''
+  const file = pick.filePaths[0]
+  if (action === 'engine') {
+    const accepted = await engine.registerEngine(root, file, async sha => {
+      const choice = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['取消', '信任此引擎'], defaultId: 0, cancelId: 0,
+        message: '此程序将以你的身份执行。请先核对程序来源和发布方摘要。', detail: `${file}\nSHA-256: ${sha}` })
+      return choice.response === 1
+    })
+    return accepted ? '已记录引擎与 SHA-256 摘要。' : ''
+  }
+  const installed = await engine.installModel(root, file)
+  return `已校验并导入：${installed.slice(0, -65)}。请重新检测模型。`
+})
 ipcMain.handle('studio:local', async (event, action) => {
   assertSender(event)
   const root = app.getPath('userData')
   if (action === 'directory') return shell.openPath(root)
+  if (action === 'restart' && !workspaceBusy && !fileExports.busy) {
+    quitRequested = true
+    restartRequested = true
+    prepareClose()
+    return '正在保存项目…'
+  }
   if (workspaceBusy || fileExports.busy) throw new Error('请等待任务和导出结束。')
   if (action === 'backup') {
     const selection = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] })
@@ -261,7 +323,24 @@ app.on('before-quit', (event) => {
     prepareClose()
     return
   }
+  if (awaitingServerExit) { event.preventDefault(); return }
   app.isQuitting = true
+  const child = serverProcess
+  if (child?.connected && child.send) {
+    // Windows SIGTERM is not a graceful notification. Keep the single-instance
+    // lock until the child has stopped writing and released the device.
+    event.preventDefault()
+    awaitingServerExit = true
+    const timer = setTimeout(() => child.kill('SIGKILL'), 35_000)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      awaitingServerExit = false
+      app.quit()
+    })
+    child.send('studio:shutdown', error => { if (error) child.kill('SIGTERM') })
+    return
+  }
+  if (restartRequested) app.relaunch()
   stopServer()
 })
 if (!app.requestSingleInstanceLock()) {

@@ -18,6 +18,10 @@ export function canonicalModel(model = '', customModels = []) {
 }
 
 export function getModelCapabilities(model = '', customModels = []) {
+  if (model === 'studio-byom') return {
+    id: model, label: '自有推理 · 文生图', known: true, customSize: false, transparent: false,
+    sizes: [...BASE_SIZES, 'auto'], qualities: ['auto','low','medium','high'], defaultQuality: 'auto', limits: CUSTOM_LIMITS,
+  }
   return resolveModelCapabilities(model, customModels)
 }
 

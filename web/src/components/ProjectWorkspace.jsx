@@ -2,6 +2,7 @@ import { deflateKnownServerBlobs } from '../assetIdentity.mjs'
 import CloudJobs from './workflow/CloudJobs.jsx'
 import { mergeCloudJob } from '../jobRecovery.mjs'
 import {countInterrupted} from '../recoverySummary.mjs'
+import { isLocalOnly } from '../api.js'
 import ServiceCenter from './workflow/ServiceCenter.jsx'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import App from '../App.jsx'
@@ -123,7 +124,8 @@ export default function ProjectWorkspace() {
   const isSaasMode = authInfo?.studioMode === 'saas'
   const activeWs = authInfo?.activeWorkspace || null
   const effectiveMemberRole = activeWs?.memberRole || authInfo?.user?.role || 'owner'
-  const isViewerOnly = isWebTeamMode && effectiveMemberRole === 'viewer'
+  const expired = isSaasMode && activeWs?.id === authInfo?.period?.workspaceId && authInfo?.period?.status === 'read_only'
+  const isViewerOnly = isWebTeamMode && (effectiveMemberRole === 'viewer' || expired)
   const isPlatformSuperadmin = !isWebTeamMode || Boolean(authInfo?.user?.isPlatformSuperadmin) || (authInfo?.studioMode === 'web' && authInfo?.user?.role === 'owner')
   const canCustomBrand = isPlatformSuperadmin || (Boolean(activeWs?.whiteLabelEnabled) && ['owner', 'admin'].includes(effectiveMemberRole))
 
@@ -216,8 +218,16 @@ export default function ProjectWorkspace() {
   }, [])
 
   useEffect(() => {
+    const recovered = () => {
+      setError('本地服务已恢复。请在任务列表核对中断结果，不会自动重复提交。')
+      refreshTodaySummary()
+    }
+    window.addEventListener('studio:recovered', recovered)
     window.addEventListener('studio:model-changed', refreshTodaySummary)
-    return () => window.removeEventListener('studio:model-changed', refreshTodaySummary)
+    return () => {
+      window.removeEventListener('studio:recovered', recovered)
+      window.removeEventListener('studio:model-changed', refreshTodaySummary)
+    }
   }, [refreshTodaySummary])
 
   const recordBlobPointers = useCallback((pointers) => {
@@ -723,6 +733,7 @@ export default function ProjectWorkspace() {
       if (!res?.ok || disposed) return
       const pulse = await res.json().catch(() => null)
       if (!pulse || disposed) return
+      if (pulse.period) setAuthInfo(prev => prev?.activeWorkspace?.id === pulse.period.workspaceId ? { ...prev, period: pulse.period } : prev)
 
       if (!initialBuildIdRef.current && pulse.appBuildId) {
         initialBuildIdRef.current = pulse.appBuildId
@@ -783,7 +794,7 @@ export default function ProjectWorkspace() {
 
     // Layer 3: Native Electron Desktop Release Check (0 code-signing cert required)
     if (typeof window !== 'undefined' && window.desktopBridge) {
-      apiFetch('/api/admin/releases').then((r) => (r.ok ? r.json() : null)).then(async (relData) => {
+      isLocalOnly().then(local => local ? null : apiFetch('/api/admin/releases')).then((r) => (r?.ok ? r.json() : null)).then(async (relData) => {
         if (disposed || !relData?.releases?.length) return
         const vRes = await apiFetch('/api/system/version').catch(() => null)
         const vJson = vRes?.ok ? await vRes.json() : null
@@ -1055,7 +1066,7 @@ export default function ProjectWorkspace() {
 
         {!error && (
           <span className="project-save-status compact-save" role="status" title={status}>
-            {isViewerOnly ? '只读审阅' : status === '保存中…' ? '同步中' : ''}
+            {expired ? '订阅到期 · 可导出' : isViewerOnly ? '只读审阅' : status === '保存中…' ? '同步中' : ''}
           </span>
         )}
         {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
@@ -1126,7 +1137,7 @@ export default function ProjectWorkspace() {
                   </div>
 
                   {isWebTeamMode && project && <button onClick={() => { close(); exportCloudSnapshot() }}>导出已保存项目（JSON）</button>}
-                  {project && !isViewerOnly && (
+                  {project && (!isViewerOnly || expired) && (
                     <button onClick={() => { close(); setJobsOpen(true) }}><span>{isWebTeamMode ? '云端任务' : '本机任务'}</span><kbd>找回 / 停止</kbd></button>
                   )}
                   <button onClick={()=>{close();setDownloadHubOpen(true)}}>
@@ -1216,7 +1227,7 @@ export default function ProjectWorkspace() {
       )}
       {interrupted>0 && recoveryDetails && <div className="project-recovery-details"><strong>上次任务未收到完整结果</strong><p>成功结果已保留，不会自动重新发起请求。请在主体清单或队列查看中断项，确认后手动继续。云端可能仍已处理或计费。</p><button onClick={()=>setRecoveryDetails(false)}>收起说明</button></div>}
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
-      {jobsOpen && project && <CloudJobs key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
+      {jobsOpen && project && <CloudJobs local={!isWebTeamMode} key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
         onSettled={refreshTodaySummary} onClose={() => setJobsOpen(false)} />}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
         {lite ? (

@@ -344,7 +344,7 @@ export function createGuardianController(options = {}) {
         job.logs.push(`已验证 ${cleanTarget}，运行版本 ${probe.version}。`)
       } catch (error) {
         job.logs.push(error.message)
-        job.status = 'failed'
+        // Keep the job non-terminal until rollback and post-rollback probes finish.
         job.stage = switched ? 'unverified' : job.stage === 'checkpointing' ? 'preflight_failed' : 'switch_failed'
         if (switched) {
           state.badDigests[cleanTarget] = { failedAt: new Date().toISOString(), reason: error.message }
@@ -369,6 +369,7 @@ export function createGuardianController(options = {}) {
           await checkpoint(true).catch(() => job.logs.push('无法提前解除维护，请人工确认。'))
         }
       } finally {
+        if (job.status === 'running') job.status = 'failed'
         job.finishedAt = new Date().toISOString()
         const entry = { at: job.finishedAt, action, from: previous, to: cleanTarget, outcome: job.status, stage: job.stage, verifiedVersion: job.verifiedVersion }
         const degraded = ['rollback_unverified','rollback_failed','unverified','switch_failed'].includes(job.stage)

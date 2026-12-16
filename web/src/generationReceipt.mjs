@@ -26,7 +26,7 @@ export function estimateGeneration(pricing, requests, localRates = {}) {
     })),
     rateOverrides: web ? pricing.retailRates : localRates,
   })
-  if (pricing?.localModelId) return { ...estimate, totalMicros: 0, label: '自有推理 · 不扣平台算力', max: 0 }
+  if (pricing?.localModelId) return { ...estimate, totalMicros: 0, singlePeakMicros: 0, label: '自有推理 · 不扣平台算力', max: 0 }
   const max = pricing?.billingSource === 'byok' ? 0 : estimate.totalMicros
   const label = !web ? '' : !requests.length ? '本地处理 · 不扣算力'
     : pricing.billingSource === 'byok' ? '自备密钥 · 不扣平台算力'

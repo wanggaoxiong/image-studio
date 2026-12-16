@@ -2416,7 +2416,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
   }, [])
 
   useEffect(() => {
-    if (!serviceMeta?.requiresSetup || didAutoOpenSettings) {
+    if (serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings) {
       return
     }
     setConfigNotice('可配置云端模型，也可关闭此窗口，前往系统菜单 → 服务管理中心设置本机模型。')
@@ -4499,7 +4499,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
                   <span className="popover-heading">当前画图模型</span>
                   <div style={{ padding: '4px 10px 6px' }}>
                     <strong style={{ display: 'block', fontSize: 13 }}>{serviceMeta?.model || '平台高速模型池'}</strong>
-                    <small>{serviceMeta?.localModelId ? '自有推理 · 文生图 · 不扣平台算力' : serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
+                    <small>{serviceMeta?.offline ? '纯本地 · 请在系统 → 服务管理中心选择引擎' : serviceMeta?.localModelId ? '自有推理 · 文生图 · 不扣平台算力' : serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
                   </div>
                   {serviceMeta?.allowSessionByok !== false && (
                     <>

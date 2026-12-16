@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { readJob } from '../../api.js'
 import WorkflowModal from './WorkflowModal.jsx'
 
-export default function CloudJobs({ projectId, busy, onRestore, onClose, onSettled }) {
+export default function CloudJobs({ local = false, projectId, busy, onRestore, onClose, onSettled }) {
   const [jobs, setJobs] = useState(null)
   const [legacy, setLegacy] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -47,9 +47,10 @@ export default function CloudJobs({ projectId, busy, onRestore, onClose, onSettl
       await refresh()
     } catch (error) { setNotice(error.message) } finally { setActing(false) }
   }
-  return <WorkflowModal label="云端任务" busy={acting} onClose={onClose}>
+  const title = local ? '本机任务' : '云端任务'
+  return <WorkflowModal label={title} busy={acting} onClose={onClose}>
     <section className="workflow-dialog cloud-jobs">
-      <header><h2>本项目 · 云端任务</h2><button disabled={acting} onClick={onClose}>关闭</button></header>
+      <header><h2>本项目 · {title}</h2><button disabled={acting} onClick={onClose}>关闭</button></header>
       <div className="workflow-toolbar">
         {[false, true].map(old => <button key={String(old)} disabled={acting || legacy === old} onClick={() => {
           setOffset(0); setJobs(null); setNotice(''); setLegacy(old)

@@ -31,3 +31,12 @@ Node 服务包无需 npm 安装。在独立目录设置 `DATA_DIR` 和 `CONFIG_P
 按照 operations.md 部署。数据库 v9 追加订阅订单表；没有新订单的存量空间保持原行为。运营驾驶舱中使用真实唯一订单号开通/续期，重复同一订单不延长；与充值、兑换码、套餐等级分开。宽限期后云端创作只读，仍能读取、导出项目及停止任务，不删除作品。订阅目前由管理员确认，并非自动续扣。
 
 桌面基础功能默认不限制。可选 `STUDIO_REQUIRE_PRO_BATCH=1` 仅控制桌面 BYOM 多张请求。配置 `STUDIO_LICENSE_PUBLIC_KEY` 为受信任的 Ed25519 PEM 公钥，在数据目录放 `studio-license.json`，包含 `payload`（JSON 文本，字段 product=image-studio、subject、edition=pro 或 enterprise、expiresAt=ISO 时间或 null 代表永久）及 `signature`（发行方对 payload 原始 UTF-8 字节签名后的 Base64）。签发系统、可信时间及公钥分发由发行方负责，不在客户端持有私钥。无效或过期不影响单张生成和项目导出。
+
+## 1.8 桌面原生引擎
+
+1. 准备由你信任的 stable-diffusion.cpp `sd-cli`（Windows 为 `sd-cli.exe`）及其依赖。需支持 `--prompt-file`、`--seed`、`--steps`、`-W/-H` 和 `-o`；仅 CPU 模式还需 `--backend cpu`。不附带引擎或模型，不自动下载权重。
+2. 在桌面服务中心选择「原生推理」，检测硬件，选择引擎并对照发行方摘要确认。系统检测到 GPU 不代表引擎编译时已启用该后端。默认由引擎选择设备；可强制 CPU。仅使用有授权的、包含所需组件的 SD 或 SDXL 单文件 `.safetensors`。暂不处理分体权重、LoRA 或任意自定义工作流。
+3. 导入会在数据目录 `native-models` 创建校验后的独立副本；检测并选中后启用。引擎及模型在每次推理前校验 SHA-256。文生图按张串行启动，生成结束释放引擎。停止中断当前托管进程，不杀其他程序。先停用再移除副本；不会删除原始权重。模型图片与提示词可能保存在项目、日志或引擎输出中。
+4. 健康检查应包括真实文生图、取消、并发排队、断网和可用内存验证。`npm run verify:native` 是 macOS/Linux 隔离 Electron 验收，使用合成权重和测试进程，不证明真实模型、GPU 或画质已验证。运行前安装桌面、Web 与 tests/e2e 依赖并构建前端。
+
+桌面服务异常退出后会尝试在原端口恢复一次，60 秒内重复异常则暂停恢复并提示。已提交任务不会在重启后自动重复生成；可在系统菜单中查看本机任务。

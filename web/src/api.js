@@ -2,6 +2,7 @@ import { followJob } from './jobRecovery.mjs'
 const ACCESS_STORAGE_KEY = 'image-studio-access-token'
 let sessionPromise = null
 let memorySessionByok = null
+if (typeof window !== 'undefined') window.addEventListener?.('studio:recovered', () => { sessionPromise = null })
 
 function readAccessToken() {
   try {
@@ -90,6 +91,7 @@ export function getSessionToken() {
       throw new Error(payload?.error || '本地会话初始化失败，请重新打开应用。')
     }
     sessionMeta = {
+      offline: Boolean(payload.offline),
       studioMode: payload.studioMode || 'desktop',
       preferAsyncJobs: Boolean(payload.studioMode === 'saas' || (typeof window !== 'undefined' && window.location.protocol === 'https:')),
     }
@@ -113,6 +115,8 @@ export async function unlockStudioAccess(rawToken) {
     throw error
   }
 }
+
+export async function isLocalOnly() { await getSessionToken(); return Boolean(sessionMeta.offline) }
 
 export async function apiFetch(url, options = {}) {
   const token = await getSessionToken()

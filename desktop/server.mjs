@@ -369,7 +369,7 @@ async function saveStoredConfig(nextConfig) {
 
 async function getRuntimeConfig() {
   const customModels = getCustomModels()
-  const stored = await readStoredConfig()
+  const stored = offline || localModels.current ? null : await readStoredConfig()
   const activeStoredProfile =
     stored?.profiles?.find((profile) => profile.id === stored.activeProfileId) ||
     stored?.profiles?.[0] ||
@@ -836,9 +836,11 @@ function hasPublicProxyHeaders(headers) {
 
 function formatConfigPayload(runtimeConfig, extra = {}, webAuth = null) {
   const local = localModels.current
-  if (local) return { ...extra, studioMode, provider: local.kind, model: local.model, capabilityModel: 'studio-byom',
+  if (local) return { ...extra, studioMode, provider: local.kind, model: local.kind === 'native' ? local.model.slice(0, -65) : local.model, capabilityModel: 'studio-byom',
     source: 'local-model', localModelId: local.id, activeProfileId: local.id, activeProfileName: '自有推理 · 不扣平台算力',
     profiles: [], customModels: [], canEdit: false, allowSessionByok: false, requiresSetup: false, hasApiKey: false }
+  if (offline) return { ...extra, studioMode, provider: 'offline', model: '请选择本机模型', source: 'offline',
+    offline: true, canEdit: false, requiresSetup: true, profiles: [], customModels: [], allowSessionByok: false, hasApiKey: false }
   const webUser = webAuth?.user || null
   const activeWs = webAuth?.activeWorkspace || null
   const isPlatformKeyManager = !isAuthMode || Boolean(webUser?.isPlatformSuperadmin)
@@ -921,12 +923,12 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
     if (!local || body.localModelId !== local.id || body.sessionConnection) {
       throw Object.assign(new Error('推理来源已改变，请刷新工作台后确认。'), { status: 409 })
     }
-    if (!isAuthMode && Number(body.n) > 1 && process.env.STUDIO_REQUIRE_PRO_BATCH === '1' &&
+    if (!isAuthMode && Number.parseInt(String(body.n), 10) > 1 && process.env.STUDIO_REQUIRE_PRO_BATCH === '1' &&
         desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY).status !== 'active') {
       throw Object.assign(new Error('本机批量推理需有效专业版授权，单张生成与项目导出不受影响。'), { status: 403 })
     }
     if (request?.url?.split('?')[0] === '/api/images/compare') throw Object.assign(new Error('本机引擎不支持跨模型对比'), { status: 400 })
-    return { effectiveConfig: { provider: local.kind, model: local.model, local, capabilityModel: 'studio-byom' },
+    return { effectiveConfig: { provider: local.kind, model: local.kind === 'native' ? local.model.slice(0, -65) : local.model, local, capabilityModel: 'studio-byom' },
       billingSource: 'local', keyTrack: 'byom', deductWorkspaceWallet: false, workspaceId, workspaceName,
       userId: webAuth?.user?.id || 'local', username, clientDevice, userQuotaMicros: 0 }
   }
@@ -1047,7 +1049,7 @@ let activeRunningJobs = 0
 const pendingJobWaiters = []
 
 function acquireJobSlot(jobId, priority = 10) {
-  if (activeRunningJobs < maxConcurrentJobs) {
+  if (activeRunningJobs < (localModels.current?.kind === 'native' ? 1 : maxConcurrentJobs)) {
     activeRunningJobs += 1
     return Promise.resolve(true)
   }
@@ -1229,7 +1231,7 @@ async function executeProviderWithPoolFailover({
 
   if (keyTrack === 'byom') {
     if (mode !== 'generate') throw Object.assign(new Error('当前本机引擎仅支持文生图'), { status: 400 })
-    const result = await generateLocal(effectiveConfig.local, providerPayload, signal, stage)
+    const result = await generateLocal(effectiveConfig.local, providerPayload, signal, stage, dataDir)
     return { ...result, gatewayId: 'byom', gatewayName: effectiveConfig.provider, failoverAttempts: 0 }
   }
   // Only platform_pool / local uses the platform's multi-source failover pool; BYOK strictly calls the customer's own endpoint!
@@ -1641,7 +1643,7 @@ async function handleRequest(request, response) {
       }
       const webAuth = isAuthMode ? authRbac.authenticateRequest(request) : null
       sendJson(response, 200, {
-        token: sessionToken,
+        token: sessionToken, offline,
         studioMode,
         accessProtected: Boolean(studioAccessToken),
         ownerInitialized: isAuthMode ? authRbac.hasOwnerInitialized() : true,
@@ -1681,6 +1683,7 @@ async function handleRequest(request, response) {
         user: webAuth?.user || (isAuthMode ? null : { id: 'local', username: 'local', displayName: '本机工作台', role: 'owner', isPlatformSuperadmin: true, status: 'active', monthlyQuotaMicros: 0 }),
         activeWorkspace: activeWs,
         workspaces: webAuth?.user ? authRbac.listUserWorkspaces(webAuth.user.id) : [],
+        period: isSaasMode && activeWs ? { workspaceId: activeWs.id, ...subscription(studioDb.coreDb, activeWs.id) } : null,
         allowByok: activeWs ? activeWs.allowPersonalByok : settings.allowByok,
         brandSettings: effectiveBrand,
         otpSelfSignupEnabled: isSaasMode,
@@ -1966,6 +1969,7 @@ async function handleRequest(request, response) {
       sendJson(response, 200, {
         ok: true,
         appBuildId: vPayload.appBuildId,
+        period: isSaasMode && webAuth?.activeWorkspace ? { workspaceId: webAuth.activeWorkspace.id, ...subscription(studioDb.coreDb, webAuth.activeWorkspace.id) } : null,
         version: vPayload.version,
         channel: vPayload.channel,
         brandHash: vPayload.brandHash,
@@ -2167,7 +2171,7 @@ async function handleRequest(request, response) {
       }
     }
 
-    if (localModels.current && request.method === 'POST' &&
+    if ((localModels.current || offline) && request.method === 'POST' &&
       (requestPathname.startsWith('/api/config') || ['/api/layers/plan', '/api/audio/transcribe', '/api/images/compare'].includes(requestPathname))) {
       throw Object.assign(new Error('自有推理模式已停用外部连接，请先在服务管理中心切换来源。'), { status: 409 })
     }
@@ -3007,7 +3011,7 @@ async function handleRequest(request, response) {
         sendJson(response, 200, { studioMode, offline, license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
-          running: activeRunningJobs, limit: maxConcurrentJobs, summary, bootRecovery,
+          running: activeRunningJobs, limit: localModels.current?.kind === 'native' ? 1 : maxConcurrentJobs, summary, bootRecovery,
           warnings: [...deployment.errors, ...deployment.warnings] }); return
       }
 
@@ -3045,6 +3049,7 @@ async function handleRequest(request, response) {
       }
 
       if (requestPathname === '/api/admin/otp-settings/test' && request.method === 'POST') {
+        if (offline) throw Object.assign(new Error('纯本地模式禁止投递'), { status: 403 })
         const body = await parseJsonBody(request)
         const brandName = studioDb.getSystemSettings()?.brandSettings?.brandName || 'Image Studio'
         const result = await authRbac.probeOtpChannel({
@@ -3448,12 +3453,14 @@ function shutdownCleanly() {
   lifecycle.shutdown()
 }
 if (process.send) process.on('disconnect', shutdownCleanly)
+if (process.send) process.on('message', message => { if (message === 'studio:shutdown') shutdownCleanly() })
 process.on('SIGTERM', shutdownCleanly)
 process.on('SIGINT', shutdownCleanly)
 
 server.listen(port, host, () => {
   studioDb.recordBusinessEvent({ eventName: 'service_start' })
   const actualPort = server.address().port
+  if (process.connected && process.send) process.send({ readyPort: actualPort }, () => {})
   console.log(`Image Studio desktop server ready on http://${host}:${actualPort}`)
   if (host === '0.0.0.0' || host === '::') {
     for (const lanUrl of listLocalLanUrls(actualPort)) {

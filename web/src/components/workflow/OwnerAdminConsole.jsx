@@ -69,6 +69,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
   const [redemptionCodes, setRedemptionCodes] = useState([])
   const [flaggedShares, setFlaggedShares] = useState([])
   const [codeDraft, setCodeDraft] = useState({ planTier: 'pro', creditsPoints: '1000', creditBucket: 'topup', count: '1', note: '' })
+  const [serviceOpen, setServiceOpen] = useState(false)
   const [grantDraft, setGrantDraft] = useState({ workspaceId: '', points: '500', bucket: 'topup', planTier: '', note: '续费/充值入账' })
   const [gwDraft, setGwDraft] = useState({
     name: '',
@@ -866,7 +867,6 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     }
   }
 
-  const [serviceOpen, setServiceOpen] = useState(false)
   const consoleInner = (
     <section className={`workflow-dialog admin-console-dialog ${standalonePage ? 'ops-standalone-console' : 'td-fixed-console'}`}>
       <header className="td-modal-header">

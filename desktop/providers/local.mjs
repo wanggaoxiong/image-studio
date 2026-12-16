@@ -1,3 +1,4 @@
+import { installedModels, runNative } from '../lib/native-engine.mjs'
 import { enterpriseGateway } from './enterprise.mjs'
 import { runComfy } from './comfy.mjs'
 import fs from 'node:fs'
@@ -8,6 +9,7 @@ import { normalizeProviderImages } from './index.mjs'
 function invalid(message) { throw Object.assign(new Error(message), { status: 400 }) }
 export function localProfile(input) {
   const kind = input?.kind
+  if (kind === 'native') return { kind, model: String(input.model || ''), cpu: input.cpu === true }
   if (!['images', 'comfy'].includes(kind)) invalid('不支持此本地引擎')
   const port = Number(input.port)
   if (!Number.isInteger(port) || port < 1024 || port > 65535) invalid('请输入 1024–65535 的服务端口')
@@ -35,7 +37,7 @@ export function createLocalModels({ dataDir, studioMode, host, locked }) {
         return { ok: true }
       }
       const draft = localProfile(input)
-      const available = await listLocalModels(draft)
+      const available = draft.kind === 'native' ? await installedModels(dataDir) : await listLocalModels(draft)
       if (input.action === 'probe') return { available }
       if (input.action !== 'enable' || !available.includes(draft.model)) invalid('模型不在推理服务的可用列表中')
       const next = { ...draft, id: randomUUID() }
@@ -78,9 +80,10 @@ export async function listLocalModels(profile) {
   const response = await localRequest(profile, '/v1/models')
   return (response.data || []).map(item => item.id).filter(id => typeof id === 'string').slice(0, 1000)
 }
-export async function generateLocal(profile, payload, signal, stage) {
+export async function generateLocal(profile, payload, signal, stage, root) {
   signal.throwIfAborted()
   const size = payload.size === 'auto' ? '1024x1024' : payload.size
+  if (profile.kind === 'native') return runNative(root, profile, { ...payload, size }, signal, stage)
   if (profile.kind === 'comfy') return runComfy(localRequest, profile, { ...payload, size }, signal, stage)
   const response = await localRequest(profile, '/v1/images/generations', {
     body: { model: profile.model, size, n: payload.n, prompt: payload.prompt, response_format: 'b64_json' },
