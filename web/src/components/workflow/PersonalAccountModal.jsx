@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { formatCreditsFromMicros } from '../../../shared/finops-estimator.mjs'
+import { billingDescription } from '../../generationReceipt.mjs'
 
 const PERSONAL_PLAN_NAMES = {
   seed: 'Starter 个人体验版',
@@ -167,7 +168,7 @@ export default function PersonalAccountModal({
 
   return (
     <WorkflowModal label="我的账户、套餐与算力账单" onClose={onClose}>
-      <section className="workflow-dialog personal-account-dialog" style={{ width: 'min(620px, 100%)', padding: 20 }}>
+      <section className="workflow-dialog personal-account-dialog">
         <header className="td-modal-header">
           <div>
             <h2>我的会员与算力包</h2>
@@ -204,13 +205,13 @@ export default function PersonalAccountModal({
 
           {subTab === 'overview' && (
             <>
-              <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }}>
+              <div className="td-kpi-row cols-2">
                 <div className="td-kpi-box">
                   <span>当前会员版本</span>
                   <strong>{PERSONAL_PLAN_NAMES[wallet.planTier] || 'Starter 体验版'}</strong>
                   <small className="workflow-muted">{isProOrAbove ? '✓ 已解锁多模型盲测 / 4K / 白标审稿' : '基础创作 · 升级 Pro 解锁全系旗舰能力'}</small>
                 </div>
-                <div className="td-kpi-box">
+                <div className="td-kpi-box is-primary">
                   <span>可用总算力</span>
                   <strong>⚡ {formatCreditsFromMicros(wallet.creditBalanceMicros)}</strong>
                   <small className="workflow-muted">累计已消费 {formatCreditsFromMicros(wallet.totalConsumedMicros)}</small>
@@ -218,17 +219,22 @@ export default function PersonalAccountModal({
               </div>
 
               <div className="td-card">
-                <strong>算力三桶余额明细（系统自动按「体验赠送 → 月度订阅 → 永久充值」顺序智能抵扣）</strong>
-                <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(136px, 1fr))', marginTop: 8 }}>
-                  <div className="td-kpi-box">
+                <div className="td-card-head">
+                  <div>
+                    <strong>算力三桶余额明细</strong>
+                    <p>按「体验赠送 → 月度订阅 → 永久充值」顺序自动抵扣</p>
+                  </div>
+                </div>
+                <div className="td-kpi-row cols-3">
+                  <div className={`td-kpi-box ${(wallet.promoCreditsMicros || 0) <= 0 ? 'is-zero' : ''}`}>
                     <span>① 体验赠送桶</span>
                     <strong>{formatCreditsFromMicros(wallet.promoCreditsMicros, '点')}</strong>
                   </div>
-                  <div className="td-kpi-box">
+                  <div className={`td-kpi-box ${(wallet.monthlyCreditsMicros || 0) <= 0 ? 'is-zero' : ''}`}>
                     <span>② 月度套餐桶</span>
                     <strong>{formatCreditsFromMicros(wallet.monthlyCreditsMicros, '点')}</strong>
                   </div>
-                  <div className="td-kpi-box">
+                  <div className={`td-kpi-box ${(wallet.topupCreditsMicros || 0) <= 0 ? 'is-zero' : ''}`}>
                     <span>③ 永久充值桶</span>
                     <strong>{formatCreditsFromMicros(wallet.topupCreditsMicros, '点')}</strong>
                   </div>
@@ -335,13 +341,13 @@ export default function PersonalAccountModal({
                     <div key={tx.id} className="td-list-row">
                       <span>
                         <strong>{tx.title}</strong>
-                        <small className="workflow-muted" style={{ display: 'block' }}>
+                        <small className="workflow-muted td-meta-time" style={{ display: 'block' }}>
                           {tx.createdAt?.slice(0, 16).replace('T', ' ')} · 入账至「{BUCKET_LABELS[tx.bucket] || tx.bucket}」
                         </small>
                       </span>
-                      <span style={{ textAlign: 'right' }}>
-                        <strong>+{formatCreditsFromMicros(tx.deltaMicros)}</strong>
-                        <small className="workflow-muted" style={{ display: 'block' }}>结余 {formatCreditsFromMicros(tx.balanceAfterMicros)}</small>
+                      <span className="td-list-row-right">
+                        <span className="td-amount-in">+{formatCreditsFromMicros(tx.deltaMicros)}</span>
+                        <small className="workflow-muted td-meta-time" style={{ display: 'block' }}>结余 {formatCreditsFromMicros(tx.balanceAfterMicros)}</small>
                       </span>
                     </div>
                   ))}
@@ -357,23 +363,20 @@ export default function PersonalAccountModal({
                 <p className="workflow-muted">暂无生成消费记录。</p>
               ) : (
                 <div className="td-list" style={{ marginTop: 8 }}>
-                  {ledger.usageRecords.map((rec) => (
-                    <div key={rec.id} className="td-list-row">
-                      <span>
-                        <strong>{rec.model}</strong> · {rec.workflow === 'edit' ? '精修改图' : '文生图'} ({rec.imageCount}张 · {rec.size})
-                        <small className="workflow-muted" style={{ display: 'block' }}>
-                          {rec.createdAt?.slice(0, 19).replace('T', ' ')}
-                          {rec.billingSource === 'byok' ? ' · 自有密钥 (免扣算力)' : ''}
-                          {rec.status === 'released' ? ' · 失败已全额退回' : ''}
-                        </small>
-                      </span>
-                      <strong>
-                        {rec.status === 'released' || rec.billingSource === 'byok'
-                          ? '0 算力点'
-                          : `-${formatCreditsFromMicros(rec.chargedMicros)}`}
-                      </strong>
-                    </div>
-                  ))}
+                  {ledger.usageRecords.map((rec) => {
+                    const { quantity, amount, charged } = billingDescription(rec)
+                    return (
+                      <div key={rec.id} className="td-list-row">
+                        <span>
+                          <strong>{rec.model}</strong> · {rec.workflow === 'generate' ? '文生图' : '精修改图'} ({quantity} · {rec.size})
+                          <small className="workflow-muted td-meta-time" style={{ display: 'block' }}>
+                            {rec.createdAt?.slice(0, 19).replace('T', ' ')}
+                          </small>
+                        </span>
+                        <span className={charged ? 'td-amount-out' : 'td-amount-zero'}>{amount}</span>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>

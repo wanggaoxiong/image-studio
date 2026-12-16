@@ -1,3 +1,4 @@
+import { artworkLayers, assertDeliverable, editableLayers, toggleApproval, visibleLayers } from './artwork.mjs'
 import {createPortal} from 'react-dom'
 import ToolbarMenu from './components/workflow/ToolbarMenu.jsx'
 import WorkflowModal from './components/workflow/WorkflowModal.jsx'
@@ -21,7 +22,7 @@ import CompareArenaModal from './components/workflow/CompareArenaModal.jsx'
 import ShareDialog from './components/workflow/ShareDialog.jsx'
 import { PeakApprovalModal } from './components/workflow/TodayStatusStrip.jsx'
 import useCanvasUndo from './components/workflow/useCanvasUndo.js'
-import {createQueueControl,defaultDelivery,latestSubjectResults,recipeSettings,resultSource} from './workflow.mjs'
+import {createQueueControl,defaultDelivery,latestSubjectResults,recipeSettings,resultSource,baseSource,exportName} from './workflow.mjs'
 import { copyImageBlobSafely, renderDelivery } from './imageDelivery.js'
 import ImageDimensions from './components/workflow/ImageDimensions.jsx'
 import {exportSettings} from '../shared/export-settings.mjs'
@@ -30,7 +31,7 @@ import OutputSettings from './components/OutputSettings.jsx'
 import { apiFetch, executeCloudflareSafeImageJob, getSessionToken, setSessionByokConnection, clearSessionByokConnection, getSessionByokSummary } from './api.js'
 import { BASE_SIZES, MODEL_IDS, canonicalModel, getModelCapabilities, fitDimensions, validateSize, outputCompatibilityErrors } from '../shared/model-capabilities.mjs'
 import { PROVIDERS } from '../shared/provider-registry.mjs'
-import { estimateTaskCost } from '../shared/finops-estimator.mjs'
+import { confirmedCharges, describeDelivery, estimateGeneration, prepareHistoryResults, requestQuote } from './generationReceipt.mjs'
 import {
   buildCleanPlateErasePrompt,
   buildInSceneTextPrompt,
@@ -40,7 +41,7 @@ import {
   IN_SCENE_TEXT_MATERIALS,
   parseSmartImprintInput,
 } from '../shared/layered-canvas.mjs'
-import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory, toggleEntryStarred } from '../shared/version-lifecycle.mjs'
+import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory } from '../shared/version-lifecycle.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
 
 const baseSizeOptions = BASE_SIZES
@@ -395,6 +396,13 @@ function getSuggestedSizeStateForImage(item, model) {
 function getPreservedSizeValueForItem(item) {
   const normalized = getDefaultCustomSizeForItem(item)
   return formatSizeValue(normalized.width, normalized.height)
+}
+
+function refineSizeForImage(dimensions, model) {
+  const next = getSuggestedSizeStateForImage(dimensions, model)
+  if (next.value !== customSizeOptionValue) return next.value
+  const { width, height } = normalizeCustomSizeDraft(next.customDraft, dimensions)
+  return formatSizeValue(width, height)
 }
 
 function inferBestSizeOption(width, height, candidateOptions = baseSizeOptions) {
@@ -2151,7 +2159,7 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -2190,7 +2198,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth <= 1080,
   )
   const [sidebarUserPinned, setSidebarUserPinned] = useState(false)
-  const [lastGeneralRunKey, setLastGeneralRunKey] = useState('__general__')
+  const [lastGeneralRunKey, setLastGeneralRunKey] = useState(() => Object.keys(initialWorkspace.subjectRuns || {}).filter(key => key.startsWith('__run_')).at(-1) || '__general__')
   const [industryScene, setIndustryScene] = useState(() => initialWorkspace.industryScene ?? 'general')
   const [selectedPromptReference, setSelectedPromptReference] = useState(() => initialWorkspace.selectedPromptReference ?? '')
   const [processingScope, setProcessingScope] = useState(() => initialWorkspace.processingScope ?? 'whole')
@@ -2225,6 +2233,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
   const [trash,setTrash] = useState(() => initialWorkspace.trash || [])
   const [delivery,setDelivery] = useState(() => ({...defaultDelivery,...initialWorkspace.delivery}))
   const [exportPreferences,setExportPreferences] = useState(()=>exportSettings(initialWorkspace.exportPreferences,Boolean(window.desktopBridge?.exports)))
+  const [approving, setApproving] = useState(false)
   const [exportBusy,setExportBusy] = useState(false)
   const [workflowDialog,setWorkflowDialog] = useState(null)
   const [focusedSubject,setFocusedSubject] = useState(null)
@@ -2271,6 +2280,8 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
 
 
   const capabilityModel = effectiveConnection?.capabilityModel || effectiveConnection?.model
+  const activePricing = pricing && sessionByokMeta ? { ...pricing, billingSource: 'byok' } : pricing
+  const priceModel = { model: serviceMeta?.model, capabilityModel }
   const workflowMeta = getWorkflowMeta(workflow)
   const mode = workflowMeta.mode
   const sizeOptions = useMemo(() => getSizeOptionsForModel(capabilityModel), [capabilityModel])
@@ -2309,7 +2320,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     prevDurableRef.current = durableWorkspaceDeps
     onWorkspaceChange?.(workspaceSnapshot, { silent: !isDurableChange })
   }, [workspaceSnapshot, durableWorkspaceDeps, onWorkspaceChange])
-  useEffect(() => { onBusyChange?.(isRunning || subjectDetectionBusy || assetBusy || exportBusy) }, [isRunning, subjectDetectionBusy, assetBusy, exportBusy, onBusyChange])
+  useEffect(() => { onBusyChange?.(isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
 
   // Adaptive Web App layout: auto-collapse left sidebar in Refine/History mode or compact desktop windows,
   // auto-expand when returning to Compare mode on standard wide screens, plus Cmd/Ctrl+B manual toggle.
@@ -3329,7 +3340,8 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     let payload
     try {
       payload = await executeCloudflareSafeImageJob('edit', {
-        idempotencyKey: attemptId,
+        projectId, idempotencyKey: attemptId,
+        ...requestQuote(activePricing, { ...priceModel, size: chosenSize, quality, n: requestedCount }),
         workflow: workflowValue,
         prompt: finalPrompt,
         size: chosenSize,
@@ -3349,72 +3361,70 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     } catch (editErr) {
       if (!options.skipBatchFileUpdate) updateItemStatus(item.id, '失败')
       throw editErr
+    } finally {
+      onGenerationSettled?.()
     }
 
-    const images = payload.images || []
-    if (!images.length) {
-      if (!options.skipBatchFileUpdate) updateItemStatus(item.id, '失败')
-      throw new Error('服务返回中未包含图片结果')
-    }
-
-    await options.onStage?.('保存结果')
+    try { await options.onStage?.('保存结果') } catch { /* Keep the delivered pixels for the final checkpoint. */ }
     const resultCreatedAt = new Date()
     const batchId = options.batchId || crypto.randomUUID()
-    const results = await Promise.all(
-      images.map(async (generated, index) => {
-        const generatedSource = generated?.dataUrl || generated?.url
-        if (!generatedSource) {
-          throw new Error('服务返回中未包含图片结果')
-        }
+    const response = await prepareHistoryResults(payload, requestedCount, async (generated, index) => {
+      const generatedSource = generated?.dataUrl || generated?.url
+      if (!generatedSource) {
+        throw new Error('服务返回中未包含图片结果')
+      }
 
-        let outputDataUrl =
-          fusionMode === 'pixel-lock' && shouldUseMask
-            ? await mergeMaskedResult(
-                item.preview,
-                await sourceToDataUrl(generatedSource),
-                maskState.maskDataUrl,
-              )
-            : await sourceToDataUrl(generatedSource)
-        const actualDimensions = await getImageDimensions(outputDataUrl)
-        return {
-          id: crypto.randomUUID(),
-          parentResultId: options.parentResultId || item.parentResultId || '',
-          attemptId, subjectNumber: options.subjectNumber || null, subjectName: options.subjectName || '',
-          parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:chosenSize,quality,n:requestedCount,background:backgroundValue,promptMode:promptModeValue,fusionMode,industryScene},
-          batchId,
-          taskGroupId,
-          batchIndex: options.subjectIndex || index + 1,
-          batchCount: options.subjectCount || images.length,
-          sourceId: options.sourceId || item.id,
-          type: 'edit',
-          workflow: workflowValue,
-          prompt: finalPrompt,
-          createdAt: resultCreatedAt,
-          beforeUrl: item.preview,
-          afterUrl: outputDataUrl,
-          filename: buildHistoryFilename(item.name, workflowValue, resultCreatedAt, index + 1),
-          revisedPrompt: generated.revisedPrompt || '',
-          usedMask: Boolean(shouldUseMask),
-          requestMaskUrl: shouldUseMask ? maskState.maskDataUrl : undefined,
-          usedOriginalReference: Boolean(rootReference?.url && rootReference.url !== item.preview),
-          processingScope: options.processingScope || 'whole',
-          subjectId: options.subjectId || '',
-          subjectLabel: options.subjectLabel || '',
-          background: backgroundValue || 'auto',
-          rootOriginalUrl: rootSource.url || item.preview,
-          rootOriginalName: rootSource.name || item.name,
-          rootOriginalType: rootSource.type || item.type,
-          inputImages: normalizedEditImages.map((image, imageIndex) => ({
-            id: imageIndex === 0 ? item.id : `${item.id}-reference-${imageIndex}`,
-            url: image.dataUrl,
-            name: image.name || `参考图片 ${imageIndex + 1}`,
-            role: imageIndex === 0 ? 'main' : 'reference',
-          })),
-          width: actualDimensions.width,
-          height: actualDimensions.height,
-        }
-      }),
-    )
+      const outputDataUrl =
+        fusionMode === 'pixel-lock' && shouldUseMask
+          ? await mergeMaskedResult(
+              item.preview,
+              await sourceToDataUrl(generatedSource),
+              maskState.maskDataUrl,
+            )
+          : await sourceToDataUrl(generatedSource)
+      const actualDimensions = await getImageDimensions(outputDataUrl)
+      return {
+        id: crypto.randomUUID(),
+        parentResultId: options.parentResultId || item.parentResultId || '',
+        attemptId, subjectNumber: options.subjectNumber || null, subjectName: options.subjectName || '',
+        parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:chosenSize,quality,n:requestedCount,background:backgroundValue,promptMode:promptModeValue,fusionMode,industryScene},
+        batchId,
+        taskGroupId,
+        batchIndex: options.subjectIndex || index + 1,
+        batchCount: options.subjectCount || 1,
+        sourceId: options.sourceId || item.id,
+        type: 'edit',
+        workflow: workflowValue,
+        prompt: finalPrompt,
+        createdAt: resultCreatedAt,
+        beforeUrl: item.preview,
+        afterUrl: outputDataUrl,
+        filename: buildHistoryFilename(item.name, workflowValue, resultCreatedAt, index + 1),
+        revisedPrompt: generated.revisedPrompt || '',
+        usedMask: Boolean(shouldUseMask),
+        requestMaskUrl: shouldUseMask ? maskState.maskDataUrl : undefined,
+        usedOriginalReference: Boolean(rootReference?.url && rootReference.url !== item.preview),
+        processingScope: options.processingScope || 'whole',
+        subjectId: options.subjectId || '',
+        subjectLabel: options.subjectLabel || '',
+        background: backgroundValue || 'auto',
+        rootOriginalUrl: rootSource.url || item.preview,
+        rootOriginalName: rootSource.name || item.name,
+        rootOriginalType: rootSource.type || item.type,
+        inputImages: normalizedEditImages.map((image, imageIndex) => ({
+          id: imageIndex === 0 ? item.id : `${item.id}-reference-${imageIndex}`,
+          url: image.dataUrl,
+          name: image.name || `参考图片 ${imageIndex + 1}`,
+          role: imageIndex === 0 ? 'main' : 'reference',
+        })),
+        width: actualDimensions.width,
+        height: actualDimensions.height,
+      }
+    }).catch(error => {
+      if (!options.skipBatchFileUpdate) updateItemStatus(item.id, '失败')
+      throw error
+    })
+    const { results, receipt } = response
 
     setHistory((current) => limitHistoryEntries([...results, ...current]))
     setActiveResultId(results[0]?.id ?? null)
@@ -3424,7 +3434,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
           entry.id === item.id
             ? {
                 ...entry,
-                status: '已完成',
+                status: receipt.partial ? '部分完成' : '已完成',
                 updatedAt: resultCreatedAt,
               }
             : entry,
@@ -3434,12 +3444,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     if (options.initialLayers?.length && results[0]?.id) {
       setLayersMap((curr) => ({ ...curr, [results[0].id]: options.initialLayers }))
     }
-    onGenerationSettled?.()
-    return {
-      actualCount: results.length,
-      results,
-      requestedCount,
-    }
+    return response
   }
 
   const runGenerate = async (onStage, attemptId = crypto.randomUUID()) => {
@@ -3470,39 +3475,31 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
 
     await onStage?.('请求处理中')
     const payload = await executeCloudflareSafeImageJob('generate', {
-      idempotencyKey: attemptId,
+      projectId, idempotencyKey: attemptId,
+      ...requestQuote(activePricing, { ...priceModel, size: resolvedSizeValue, quality, n: resultCount }),
       prompt: effectivePrompt,
       size: resolvedSizeValue,
       quality,
       n: resultCount,
       background: normalizedBackground,
-    }, { onStage })
+    }, { onStage }).finally(() => onGenerationSettled?.())
 
-    const images = payload.images || []
-    if (!images.length) {
-      throw new Error('服务返回中未包含生成图片')
-    }
-
-    await onStage?.('保存结果')
+    try { await onStage?.('保存结果') } catch { /* Keep the delivered pixels for the final checkpoint. */ }
     const createdAt = new Date()
     const batchId = crypto.randomUUID()
-    const created = await Promise.all(images.map(async (image, index) => ({
-      id: crypto.randomUUID(),
-      attemptId,
-      batchId,
-      taskGroupId: batchId,
-      batchIndex: index + 1,
-      batchCount: images.length,
-      type: 'generate',
-      workflow,
-      prompt: effectivePrompt,
-      createdAt,
-      afterUrl: await sourceToDataUrl(image.dataUrl || image.url),
-      parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:resolvedSizeValue,quality,n:resultCount,background:normalizedBackground,promptMode,layeredPosterMode,industryScene},
-      filename: buildHistoryFilename('text-to-image', workflow, createdAt, index + 1),
-      revisedPrompt: image.revisedPrompt || '',
-      background: normalizedBackground || 'auto',
-    })))
+    const response = await prepareHistoryResults(payload, resultCount, async (image, index) => {
+      const afterUrl = await sourceToDataUrl(image.dataUrl || image.url)
+      const dimensions = await getImageDimensions(afterUrl)
+      return {
+        id: crypto.randomUUID(), attemptId, batchId, taskGroupId: batchId,
+        type: 'generate', workflow, prompt: effectivePrompt, createdAt, afterUrl, ...dimensions,
+        parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:resolvedSizeValue,quality,n:resultCount,background:normalizedBackground,promptMode,layeredPosterMode,industryScene},
+        filename: buildHistoryFilename('text-to-image', workflow, createdAt, index + 1),
+        revisedPrompt: image.revisedPrompt || '',
+        background: normalizedBackground || 'auto',
+      }
+    })
+    const created = response.results
 
     if (plannedLayers?.length) {
       setLayersMap((curr) => {
@@ -3514,12 +3511,11 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
 
     addHistoryEntries(created)
     setActiveResultId(created[0]?.id ?? null)
-    onGenerationSettled?.()
-    return {
-      actualCount: created.length,
-      requestedCount: resultCount,
-    }
+    return response
   }
+
+  const usesLocalCrop = (region) => workflow === 'cutout' && activeSubjectState.hasAlpha &&
+    normalizedBackground === 'transparent' && supportsTransparentBackground(capabilityModel) && !region.instruction?.trim()
 
   const runMultiSubjectTask = async (regions = selectedSubjectRegions) => {
     if (!activeItem) {
@@ -3532,8 +3528,6 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     const taskGroupId = subjectRunsRef.current[subjectRunKey]?.taskGroupId || historyRef.current.find(item=>item.subjectId && regions.some(region=>region.id===item.subjectId) && item.workflow===workflow)?.taskGroupId || crypto.randomUUID()
     const createdAt = new Date()
     const subjectCount = regions.length
-    const canUseLocalTransparentCrop =
-      workflow === 'cutout' && activeSubjectState.hasAlpha && normalizedBackground === 'transparent' && supportsTransparentBackground(capabilityModel)
     const runKey = subjectRunKey
     const outcomes = await runSubjectTasks({
       regions,
@@ -3560,7 +3554,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
           rootOriginalType: activeItem.type,
         }
         const previousResult=historyRef.current.find(entry=>entry.taskGroupId===taskGroupId && entry.subjectId===region.id)
-        if (canUseLocalTransparentCrop && !region.instruction?.trim()) {
+        if (usesLocalCrop(region)) {
           await onStage('保存结果')
           const output = crop.dataUrl
           const dimensions = await getImageDimensions(output)
@@ -3589,20 +3583,20 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
             subjectIndex: region.label, subjectCount, processingScope: 'subjects',
             subjectId: region.id, subjectLabel: `主体 ${region.label}`, sizeOverride: resolvedSizeValue,
           })
-          return {resultIds:response.results.map(entry=>entry.id)}
+          return response
         }
       },
     })
-    const failures = Object.values(outcomes).filter((result) => result.status === 'failed')
+    const failures = Object.values(outcomes).filter((result) => ['failed', 'interrupted'].includes(result.status))
     const completed = Object.values(outcomes).filter(result=>result.status==='succeeded').length
     const stopped = Object.values(outcomes).filter(result=>result.status==='stopped').length
     const finalRuns={...subjectRunsRef.current,[runKey]:{...subjectRunsRef.current[runKey],finishedAt:Date.now()}}
     subjectRunsRef.current=finalRuns;setSubjectRuns(finalRuns)
     await checkpoint({subjectRuns:finalRuns})
     if (failures.length) {
-      setRequestError(`主体 ${failures.map((result) => result.label).join('、')} 处理失败。可点击“仅选择失败主体”后再次开始；展开“查看失败原因”了解详情。`)
+      setRequestError(failures.some(x => x.status === 'interrupted') ? '请先在「系统 → 云端任务」核对中断项，不要重复提交。' : `主体 ${failures.map((result) => result.label).join('、')} 处理失败。可点击“仅选择失败主体”后再次开始；展开“查看失败原因”了解详情。`)
     }
-    return { completed, failed: failures.length, stopped }
+    return { completed, failed: failures.length, stopped, charges: confirmedCharges(outcomes) }
   }
 
   const makeRunQueueUpdater = (runKey) => async ({outcomes,...progress}) => {
@@ -3612,30 +3606,41 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
   }
   const updateGeneralQueue = makeRunQueueUpdater('__general__')
 
-  const handleRun = async (subjectIds = null, peakConfirmed = false) => {
+  const preservedSizes = useMemo(() => shouldUsePerItemPreservedCutoutSize
+    ? new Map(runnableItems.map(item => [item.id, getPreservedSizeValueForItem(item)]))
+    : null, [shouldUsePerItemPreservedCutoutSize, runnableItems])
+  const estimateRun = regions => {
+    const base = { ...priceModel, size: resolvedSizeValue, quality }
+    const requests = mode === 'generate'
+      ? [{ ...base, n: resultCount }]
+      : isMultiSubjectScope
+        ? regions.filter(region => !usesLocalCrop(region)).map(() => ({ ...base, n: 1 }))
+        : runnableItems.map(item => ({
+            ...base, size: preservedSizes?.get(item.id) || resolvedSizeValue, n: workflow === 'redesign' ? resultCount : 1,
+          }))
+    return estimateGeneration(activePricing, requests, rateOverrides)
+  }
+  const visibleEstimate = estimateRun(selectedSubjectRegions)
+  const handleRun = async (subjectIds = null, approved = null) => {
     if(runLock.current || isRunning || readOnly)return
     const regionsToRun=Array.isArray(subjectIds)?activeSubjectState.regions.filter(region=>subjectIds.includes(region.id)):selectedSubjectRegions
     if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError('请先完成当前连接设置。'); return }
     if (outputValidationError) { setRequestError(outputValidationError); return }
 
-    // Pre-flight Single-Request Peak (`Maximum`) FinOps Gate (prod-council Redline #2)
-    if (!peakConfirmed) {
-      const plannedRequests = mode === 'generate'
-        ? [{ model: capabilityModel, size: resolvedSizeValue, quality, count: resultCount }]
-        : isMultiSubjectScope
-          ? regionsToRun.map(() => ({ model: capabilityModel, size: resolvedSizeValue, quality, count: 1 }))
-          : runnableItems.map((it) => ({
-              model: capabilityModel,
-              size: shouldUsePerItemPreservedCutoutSize ? getPreservedSizeValueForItem(it) : resolvedSizeValue,
-              quality,
-              count: workflow === 'redesign' ? resultCount : 1,
-            }))
-      const estimate = estimateTaskCost({ requests: plannedRequests, rateOverrides })
-      // Only pause for interactive Peak Confirmation on high-tier 4K / multi-image bursts (>= $0.45 single request)
-      if (estimate.singlePeakMicros >= 450_000) {
-        setPeakConfirmState({ estimate, subjectIds })
-        return
-      }
+    const estimate = estimateRun(regionsToRun)
+    if (!estimate) {
+      onGenerationSettled?.()
+      setRequestError('尚未获取报价，已刷新。请核对算力后再提交。')
+      return
+    }
+    // A pending confirmation cannot silently authorize a rate increase.
+    if (approved && (estimate.max > approved.max || estimate.singlePeakMicros > approved.singlePeakMicros)) {
+      setRequestError('算力报价已变更，请核对最新价格后重新提交。')
+      return
+    }
+    if (!approved && activePricing?.billingSource !== 'byok' && estimate.singlePeakMicros >= 450_000) {
+      setPeakConfirmState({ estimate, subjectIds })
+      return
     }
 
     const currentRunKey = `__run_${Date.now().toString(36)}`
@@ -3654,31 +3659,30 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       await checkpoint({ taskStatus: 'running' })
       if (mode === 'generate') {
         setGlobalStatus('正在生成新图')
-        let actualCount=0,requestedCount=0
-        const results=await runSubjectTasks({regions:[{id:crypto.randomUUID(),label:'文生图'}],control:queueControl.current,onUpdate:updateCurrentRunQueue,processSubject:async(region,index,onStage,attemptId)=>{const response=await runGenerate(onStage,attemptId);actualCount=response.actualCount;requestedCount=response.requestedCount}})
-        const failed=Object.values(results).find(item=>item.status==='failed');if(failed)throw new Error(failed.error)
-        const stopped=Object.values(results).some(item=>item.status==='stopped')
-        if (stopped && actualCount === 0) {
+        const results = await runSubjectTasks({
+          regions: [{ id: crypto.randomUUID(), label: '文生图' }],
+          control: queueControl.current, onUpdate: updateCurrentRunQueue,
+          processSubject: (_, index, onStage, attemptId) => runGenerate(onStage, attemptId),
+        })
+        const [task] = Object.values(results)
+        if (['failed', 'interrupted'].includes(task.status)) throw new Error(task.error)
+        if (task.status === 'stopped') {
           finalNotice = { tone: 'warn', text: '已停止本次生成任务' }
           setGlobalStatus('已停止')
           return
         }
-        const generatedSuffix =
-          requestedCount > 1
-            ? ` · 返回 ${actualCount}/${requestedCount} 张结果`
-            : actualCount > 1
-              ? ` · 共 ${actualCount} 张`
-              : ''
-        setGlobalStatus(`文生图完成${generatedSuffix}`)
-        finalNotice = { tone: 'ok', text: actualCount > 1 ? `✓ 生成成功（共 ${actualCount} 张）` : '✓ 生成成功' }
+        const { receipt } = task
+        const text = `${receipt.partial ? '部分完成' : '✓ 生成成功'} · ${describeDelivery(receipt)}`
+        setGlobalStatus(text)
+        finalNotice = { tone: receipt.partial ? 'warn' : 'ok', text }
         setMobilePane('stage')
         return
       }
 
       if (isMultiSubjectScope) {
         setGlobalStatus(`准备处理 ${selectedSubjectRegions.length} 个主体`)
-        const { completed, failed, stopped } = await runMultiSubjectTask(regionsToRun)
-        setGlobalStatus(`多主体处理完成 ${completed}/${regionsToRun.length}${failed ? ` · 失败 ${failed}` : ''}${stopped ? ` · 未提交 ${stopped}` : ''}`)
+        const { completed, failed, stopped, charges } = await runMultiSubjectTask(regionsToRun)
+        setGlobalStatus(`多主体处理完成 ${completed}/${regionsToRun.length}${failed ? ` · 失败 ${failed}` : ''}${stopped ? ` · 已停止 ${stopped}` : ''}`)
         if (failed === 0 && stopped === 0) {
           finalNotice = { tone: 'ok', text: `✓ 全部 ${completed} 个主体处理成功` }
         } else if (completed > 0) {
@@ -3688,6 +3692,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
         } else {
           finalNotice = { tone: 'warn', text: '已停止处理任务' }
         }
+        finalNotice.text += charges
         setMobilePane('stage')
         return
       }
@@ -3701,26 +3706,22 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
 
       const taskGroupId = crypto.randomUUID()
       setGlobalStatus(`正在处理 ${runnableItems.length} 张图片`)
-      let totalResultCount = 0
-      let totalRequestedResultCount = 0
       const wholeOutcomes=await runSubjectTasks({
         regions:runnableItems.map(item=>({...item,label:item.name})),concurrency:2,control:queueControl.current,onUpdate:updateCurrentRunQueue,
-        processSubject:async(item,index,onStage,attemptId)=>{
-          const {actualCount,requestedCount}=await runSingleEdit(item,{attemptId,taskGroupId,onStage,usePerItemPreservedSize:shouldUsePerItemPreservedCutoutSize,
-            additionalReferenceImages:workflow==='redesign' && referenceItems.length?referenceItems.map(reference=>({url:reference.preview,name:reference.name,type:reference.type})):undefined})
-          totalResultCount+=actualCount;totalRequestedResultCount+=requestedCount
-        }
+        processSubject:(item,index,onStage,attemptId)=>runSingleEdit(item,{attemptId,taskGroupId,onStage,usePerItemPreservedSize:shouldUsePerItemPreservedCutoutSize,
+          additionalReferenceImages:workflow==='redesign' && referenceItems.length?referenceItems.map(reference=>({url:reference.preview,name:reference.name,type:reference.type})):undefined})
       })
-      const wholeFailures=Object.values(wholeOutcomes).filter(item=>item.status==='failed')
+      const wholeFailures=Object.values(wholeOutcomes).filter(item=>['failed','interrupted'].includes(item.status))
       const wholeStopped=Object.values(wholeOutcomes).filter(item=>item.status==='stopped').length
       if(wholeFailures.length)setRequestError(wholeFailures.map(item=>`${item.label}：${item.error}`).join('\n'))
       const wholeCompleted=Object.values(wholeOutcomes).filter(item=>item.status==='succeeded').length
-      const suffix =
-        workflow === 'redesign' && totalRequestedResultCount > runnableItems.length
-          ? ` · 返回 ${totalResultCount}/${totalRequestedResultCount} 张结果`
-          : ''
-      setGlobalStatus(`已完成 ${wholeCompleted}/${runnableItems.length} 张图片${suffix}${wholeFailures.length?` · 失败 ${wholeFailures.length}`:''}`)
-      if (wholeFailures.length === 0 && wholeStopped === 0) {
+      const single = runnableItems.length === 1 ? Object.values(wholeOutcomes)[0]?.receipt : null
+      setGlobalStatus(`已完成 ${wholeCompleted}/${runnableItems.length} 张图片${wholeFailures.length?` · 失败 ${wholeFailures.length}`:''}`)
+      if (single) {
+        const text = `${single.partial ? '部分完成' : '✓ 图片处理成功'} · ${describeDelivery(single)}`
+        setGlobalStatus(text)
+        finalNotice = { tone: single.partial ? 'warn' : 'ok', text }
+      } else if (wholeFailures.length === 0 && wholeStopped === 0) {
         finalNotice = {
           tone: 'ok',
           text: wholeCompleted > 1 ? `✓ 处理成功（已完成 ${wholeCompleted} 张）` : '✓ 图片处理成功',
@@ -3738,6 +3739,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       } else {
         finalNotice = { tone: 'warn', text: '已停止本次任务' }
       }
+      if (!single) finalNotice.text += confirmedCharges(wholeOutcomes)
     } catch (error) {
       setRequestError(error.message)
       setGlobalStatus('执行失败')
@@ -3771,20 +3773,22 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     return [current]
   }
 
-  const handleDownloadSelected = async ({ format = 'original', includeLayers = true } = {}) => {
-    const current = getCurrentDownloadItem()
+  const handleDownloadSelected = async ({ format = 'original', includeLayers = true, item } = {}) => {
+    const current = item || getCurrentDownloadItem()
     if (!current?.afterUrl) {
       return
     }
     try {
       setDownloadBusy(true)
-      const activeLayers = includeLayers ? (layersMap[current.id] || []) : []
+      assertDeliverable(current)
+      const source = includeLayers ? resultSource(current) : baseSource(current)
+      const activeLayers = includeLayers ? artworkLayers(current, layersMap) : []
       const hasVisibleLayers = activeLayers.some((l) => l && l.visible !== false && String(l.text || '').trim())
-      if (!hasVisibleLayers && format === 'original') {
-        await downloadBinaryFile(resultSource(current), current.filename)
+      if (!hasVisibleLayers && format === 'original' && source.startsWith('data:image/png;base64,')) {
+        await downloadBinaryFile(source, `${(current.filename || 'studio').replace(/\.[^.]+$/, '')}.png`)
       } else {
         const rendered = await renderDelivery(
-          resultSource(current),
+          source,
           { enabled: false },
           { overlayLayers: activeLayers, format: format === 'original' ? 'png' : format, quality: 92 },
         )
@@ -3804,7 +3808,8 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     if (!current?.afterUrl) return
     try {
       setDownloadBusy(true)
-      const activeLayers = layersMap[current.id] || []
+      assertDeliverable(current)
+      const activeLayers = artworkLayers(current, layersMap)
       const rendered = await renderDelivery(
         resultSource(current),
         { enabled: false },
@@ -3835,11 +3840,15 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
       const resultFolder = zip.folder('results')
       const sourceFolder = zip.folder('source-images')
       const manifest = []
-
-      for (const item of list) {
-        resultFolder.file(item.filename, await sourceToBlob(resultSource(item)))
+      const used = new Set()
+      for (const [index, item] of list.entries()) {
+        assertDeliverable(item)
+        const filename = exportName('{名称}', item, projectName, index, used, 'png')
+        const layers = artworkLayers(item, layersMap)
+        const rendered = await renderDelivery(resultSource(item), {}, { overlayLayers: layers, format: item.finalSnapshot ? 'original' : 'png' })
+        resultFolder.file(filename, rendered.blob)
         if (item.beforeUrl && sourceFolder) {
-          sourceFolder.file(`source-${item.filename}`, await sourceToBlob(item.beforeUrl))
+          sourceFolder.file(`source-${filename}`, (await renderDelivery(item.beforeUrl, {}, { format: 'png' })).blob)
         }
         manifest.push({
           id: item.id,
@@ -3850,7 +3859,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
             item.createdAt instanceof Date
               ? item.createdAt.toISOString()
               : item.createdAt,
-          filename: item.filename,
+          filename, approvedAt: item.finalSnapshot?.createdAt, compositedTextLayers: visibleLayers(item.finalSnapshot?.layers || layers).length,
           revisedPrompt: item.revisedPrompt || '',
           usedMask: Boolean(item.usedMask),
           background: item.background || 'auto',
@@ -3917,9 +3926,19 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     return true
   }
 
-  const handleToggleStarResult = (id) => {
-    if (isRunning || readOnly) return
-    setHistory((curr) => toggleEntryStarred(curr, id))
+  const handleToggleStarResult = async (id) => {
+    if (isRunning || readOnly || approving) return
+    const item = historyRef.current.find(x => x.id === id)
+    if (!item) return
+    setApproving(true); onBusyChange?.(true)
+    try {
+      const approved = await toggleApproval(item, layersMap)
+      if (historyRef.current.find(x => x.id === id) !== item) throw new Error('版本已变化，请重新定稿。')
+      setHistory(curr => curr.map(x => x.id === id ? approved : x))
+      await checkpoint({})
+      setGlobalStatus(approved.starred ? '定稿已保存 · 按快照交付' : '已恢复可编辑版本')
+    } catch (error) { setRequestError(error.message) }
+    finally { setApproving(false) }
   }
   const handleArchiveIntermediates = () => {
     if (isRunning || readOnly) return
@@ -3953,15 +3972,16 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     const existingBatch = historyRef.current.filter((item) => item.batchId === batchId)
     if (!existingBatch.length) {
       const now = new Date()
-      const createdEntries = await Promise.all(
+      const prepared = await Promise.allSettled(
         succeeded.map(async (item, idx) => {
           const sid = item.slotId || `${item.profileId}_${idx}`
-          const dims = await getImageDimensions(item.image.dataUrl)
+          const dims = item.image.width && item.image.height ? item.image : await getImageDimensions(item.image.dataUrl)
           const totalScore = computeSlotTotal(sid)
           const isWinner = Boolean(winnerSlotId && sid === winnerSlotId)
           return {
             id: crypto.randomUUID(),
             arenaSlotId: sid,
+            jobId: item.jobId || '',
             batchId,
             taskGroupId: batchId,
             batchIndex: idx + 1,
@@ -3973,6 +3993,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
             beforeUrl: usedInputImage && activeItem?.preview ? activeItem.preview : '',
             afterUrl: item.image.dataUrl,
             starred: isWinner,
+            finalSnapshot: isWinner ? { version: 1, afterUrl: item.image.dataUrl, layers: [], createdAt: now.toISOString() } : undefined,
             versionName: `${item.model}${totalScore !== null ? ` · ${totalScore}/15分` : ''}`,
             parameters: {
               model: item.model,
@@ -3992,8 +4013,11 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
           }
         }),
       )
-      addHistoryEntries(createdEntries)
-      onGenerationSettled?.()
+      const createdEntries = prepared.filter(entry => entry.status === 'fulfilled').map(entry => entry.value)
+      if (createdEntries.length) addHistoryEntries(createdEntries)
+      if (createdEntries.length !== succeeded.length) {
+        setRequestError(`对比结果已交付 ${succeeded.length} 张，本机仅保存 ${createdEntries.length} 张，请核对原任务。`)
+      }
       if (focusOnStage) {
         const chosen = createdEntries.find((e) => e.arenaSlotId === (primarySlotId || winnerSlotId)) || createdEntries[0]
         if (chosen) {
@@ -4018,6 +4042,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
         return {
           ...entry,
           starred: isWinner,
+          finalSnapshot: isWinner ? entry.finalSnapshot || { version: 1, afterUrl: entry.afterUrl, layers: [], createdAt: new Date().toISOString() } : undefined,
           versionName: `${entry.parameters?.model || '对比候选'}${totalScore !== null ? ` · ${totalScore}/15分` : ''}`,
           parameters: {
             ...(entry.parameters || {}),
@@ -4228,12 +4253,18 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
     })
   }
 
+  const refineInput = activeHistory?.afterUrl ? activeHistory : activeItem
+  const refinePreviewSize = useMemo(() => activeWorkspaceTab === 'refine' && refineInput?.width && refineInput?.height
+    ? refineSizeForImage({ width: refineInput.width, height: refineInput.height }, capabilityModel)
+    : '', [activeWorkspaceTab, refineInput?.width, refineInput?.height, capabilityModel])
+  const refineEstimate = size => estimateGeneration(activePricing, [{ ...priceModel, size, quality, n: 1 }], rateOverrides)
+
   const handleRefineFromResult = async (options = {}) => {
     if (runLock.current || isRunning || readOnly) return
     const targetSource = activeHistory?.afterUrl
       ? {
           id: activeHistory.id,
-          url: activeHistory.afterUrl,
+          url: resultSource(activeHistory),
           filename: activeHistory.filename,
           width: activeHistory.width,
           height: activeHistory.height,
@@ -4309,14 +4340,18 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
         throw new Error('选区为空，请先在图像上涂抹、框选或点选修改区域。')
       }
 
-      const nextRefineSizeState = getSuggestedSizeStateForImage(dims, capabilityModel)
-      const lockedRefineSize =
-        nextRefineSizeState.value === customSizeOptionValue
-          ? formatSizeValue(
-              normalizeCustomSizeDraft(nextRefineSizeState.customDraft, dims).width,
-              normalizeCustomSizeDraft(nextRefineSizeState.customDraft, dims).height,
-            )
-          : nextRefineSizeState.value
+      const lockedRefineSize = refineSizeForImage(dims, capabilityModel)
+      const estimate = refineEstimate(lockedRefineSize)
+      if (!estimate) {
+        onGenerationSettled?.()
+        throw new Error('尚未获取报价，请核对算力后再提交。')
+      }
+      // Older history may lack dimensions: show the actual price before any paid request.
+      if (activePricing && estimate.max > 0 && (!refinePreviewSize || estimate.singlePeakMicros >= 450_000) &&
+          !window.confirm(`本次精修 ${lockedRefineSize}，${estimate.label}。继续提交？`)) {
+        setGlobalStatus('未提交精修')
+        return
+      }
 
       const refineSizeError = validateSize(capabilityModel, lockedRefineSize)
       if (refineSizeError) throw new Error(refineSizeError)
@@ -4358,7 +4393,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
             )
 
       const chosenFusion = maskEntry.fusionMode || (targetSource.isAiGenerated ? 'model-full' : 'pixel-lock')
-      const initialLayers = activeHistory?.id && layersMap[activeHistory.id] ? [...layersMap[activeHistory.id]] : undefined
+      const initialLayers = artworkLayers(activeHistory, layersMap)
 
       const extraRefs = referenceItems.map((ref) => ({ url: ref.preview, name: ref.name, type: ref.type }))
 
@@ -4374,7 +4409,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
         control: queueControl.current,
         onUpdate: makeRunQueueUpdater(refineRunKey),
         processSubject: async (item, _idx, onStage, attemptId) => {
-          await runSingleEdit(item, {
+          return runSingleEdit(item, {
             attemptId,
             skipBatchFileUpdate: true,
             fusionMode: chosenFusion,
@@ -4400,17 +4435,21 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
           })
         },
       })
-      const failed = Object.values(refinement).find((item) => item.status === 'failed')
+      const failed = Object.values(refinement).find((item) => ['failed', 'interrupted'].includes(item.status))
       if (failed) throw new Error(failed.error)
+      if (Object.values(refinement).some(item => item.status === 'stopped')) {
+        setGlobalStatus('精修已停止')
+        return
+      }
       setRefineInstruction('')
       setGlobalStatus(options.eraseTextToLayer ? '已无痕消除选区内容' : options.imprintText ? '材质融合印字完成' : '精修已完成')
       setCompletionNotice({
         tone: 'ok',
-        text: options.eraseTextToLayer
+        text: (options.eraseTextToLayer
           ? '✓ 已无痕消除选区文字并还原底纹；如需压上高清矢量字，点左上「+ 文字」即可。'
           : options.imprintText
             ? `✓ 已在载体表面融合印制「${parsedTargetForMask}」，已存入版本历史。`
-            : '✓ 局部精修完成，已记入版本演进链。',
+            : '✓ 局部精修完成，已记入版本演进链。') + confirmedCharges(refinement),
       })
       setActiveWorkspaceTab('compare')
     } catch (error) {
@@ -4677,16 +4716,18 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                   onDetect={detectActiveSubjects}
                   regions={activeSubjectState.regions}
                   focused={focusedSubject} onFocus={focusSubject} onEditStart={canvasUndo.begin} onEditEnd={canvasUndo.end}
-                  inventory={<SubjectInventory regions={activeSubjectState.regions} outcomes={subjectOutcomes} imageUrl={activeItem.preview} onChange={updateActiveSubjectRegions} focused={focusedSubject} onFocus={focusSubject} busy={isRunning || subjectDetectionBusy} results={history.filter(item=>item.workflow===workflow)} onView={viewResult} onDownload={item=>downloadBinaryFile(resultSource(item),item.filename).catch(error=>setRequestError(error.message))} onRetry={id=>handleRun([id])}/>}
+                  inventory={<SubjectInventory regions={activeSubjectState.regions} outcomes={subjectOutcomes} imageUrl={activeItem.preview} onChange={updateActiveSubjectRegions} focused={focusedSubject} onFocus={focusSubject} busy={isRunning || subjectDetectionBusy} results={history.filter(item=>item.workflow===workflow)} onView={viewResult} onDownload={item=>handleDownloadSelected({ item })} onRetry={id=>handleRun([id])} quoteFor={region=>activePricing ? estimateRun([region])?.label || '刷新报价' : ''}/>}
                 />
               ) : null}
 
-              {!isMultiSubjectScope && <QueuePanel run={subjectRuns[lastGeneralRunKey] || subjectRuns.__general__} regions={[]} running={isRunning} control={queueControl} state={queueState}/> }
+              {!isMultiSubjectScope && <QueuePanel run={subjectRuns[lastGeneralRunKey] || subjectRuns.__general__} regions={[]} onRetry={!readOnly && !isRunning && (mode==='generate' || runnableItems.length === 1) ? () => {
+                    if (window.confirm(`按当前工作台设置重新提交？这是新请求，${visibleEstimate?.label || '供应商可能计费'}。`)) handleRun()
+                  } : null} running={isRunning} control={queueControl} state={queueState}/> }
               {isMultiSubjectScope && <QueuePanel run={activeSubjectRun} regions={activeSubjectState.regions} running={isRunning} control={queueControl} state={queueState}/>}
               {subjectProgress ? (
                 <div className="subject-progress">
                   <strong>本轮主体任务 {subjectProgress.completed + subjectProgress.failed}/{subjectProgress.total}</strong>
-                  <span>完成 {subjectProgress.completed} · 处理中 {subjectProgress.running} · 失败 {subjectProgress.failed}{subjectProgress.stopped ? ` · 未提交 ${subjectProgress.stopped}` : ''}{subjectProgress.interrupted ? ` · 中断 ${subjectProgress.interrupted}` : ''}</span>
+                  <span>完成 {subjectProgress.completed} · 处理中 {subjectProgress.running} · 失败 {subjectProgress.failed}{subjectProgress.stopped ? ` · 已停止 ${subjectProgress.stopped}` : ''}{subjectProgress.interrupted ? ` · 中断 ${subjectProgress.interrupted}` : ''}</span>
                   <progress max={subjectProgress.total} value={subjectProgress.completed + subjectProgress.failed} />
                 </div>
               ) : null}
@@ -4927,6 +4968,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                           : isMultiSubjectScope
                             ? `处理 ${selectedSubjectRegions.length} 个主体`
                             : '开始处理图片'}
+                    {!isRunning && !readOnly && activePricing && canRun && ` · ${visibleEstimate?.label || '刷新报价'}`}
                   </button>
                 )}
               </div>
@@ -4941,7 +4983,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
               onConfirm={() => {
                 const pendingIds = peakConfirmState.subjectIds
                 setPeakConfirmState(null)
-                handleRun(pendingIds, true)
+                handleRun(pendingIds, peakConfirmState.estimate)
               }}
             />
           )}
@@ -4952,7 +4994,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
               after={resultSource(activeBatchResult)}
               activeEntry={activeBatchResult}
               historyCandidates={history.filter((h) => h.id !== activeBatchResult?.id && h.afterUrl)}
-              overlayLayers={activeBatchResult ? (layersMap[activeBatchResult.id] || []) : []}
+              overlayLayers={artworkLayers(activeBatchResult, layersMap)}
               isStarred={Boolean(activeBatchResult && getEntryLifecycleState(activeBatchResult) === 'starred')}
               onToggleStar={!readOnly && activeBatchResult ? () => handleToggleStarResult(activeBatchResult.id) : null}
               onDownload={activeBatchResult ? () => handleDownloadSelected({ format: 'original', includeLayers: true }) : null}
@@ -4961,9 +5003,9 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
             />
           )}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} layersMap={layersMap} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
-          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
-          {workflowDialog==='arena' && <CompareArenaModal profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
-          {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={activeBatchResult ? (layersMap[activeBatchResult.id] || []) : []} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly || approving} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
+          {workflowDialog==='arena' && <CompareArenaModal projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={artworkLayers(activeBatchResult, layersMap)} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
             <section className="panel stage-panel">
@@ -4995,11 +5037,11 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                     )}
                     <button className="workbar-inspect-btn" disabled={!activeBatchResult?.afterUrl} onClick={()=>setWorkflowDialog('inspect')}>验收查看</button>
                     {currentDownloadItem?.afterUrl && (
-                      <button type="button" onClick={() => setWorkflowDialog('share')}>分享审稿</button>
+                      <button type="button" disabled={!!activeBatchResult?.archived} onClick={() => setWorkflowDialog('share')}>分享审稿</button>
                     )}
                     <ToolbarMenu label="导出 ⌄" className="export-menu" disabled={!history.length}>
                       {close => {
-                        const activeLayers = currentDownloadItem ? (layersMap[currentDownloadItem.id] || []) : []
+                        const activeLayers = editableLayers(currentDownloadItem, layersMap)
                         const hasTextLayers = activeLayers.some((l) => l && l.visible !== false && String(l.text || '').trim())
                         const hasBeforeSource = Boolean(compareBeforeUrl || currentDownloadItem?.beforeUrl)
                         return (
@@ -5140,7 +5182,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                               style={{ marginRight: 8 }}
                               onClick={() => handleToggleStarResult(activeBatchResult.id)}
                             >
-                              {getEntryLifecycleState(activeBatchResult) === 'starred' ? '★ 已定稿' : '☆ 设为定稿'}
+                              {getEntryLifecycleState(activeBatchResult) === 'starred' ? '★ 取消定稿' : '☆ 设为定稿'}
                             </button>
                           )}
                           {activeHistory ? formatTime(activeHistory.createdAt) : '等待生成'}
@@ -5174,7 +5216,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                                     })
                                   }
                                 />
-                                {!readOnly && (
+                                {!readOnly && !activeBatchResult.finalSnapshot && (
                                   <LayeredPosterOverlay
                                     imageUrl={resultSource(activeBatchResult)}
                                     width={activeBatchResult.width || 1024}
@@ -5182,7 +5224,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                                     layers={layersMap[activeBatchResult.id] || []}
                                     promptHint={activeHistory?.prompt || prompt}
                                     brandName={brandLogo?.brandName || projectName}
-                                    busy={isRunning}
+                                    busy={isRunning || approving}
                                     onChange={(nextLayers) => setLayersMap((curr) => ({ ...curr, [activeBatchResult.id]: nextLayers }))}
                                     onOpenMaterialImprint={() => {
                                       setRefineDefaultIntent('imprint_text')
@@ -5288,7 +5330,8 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                 (activeHistory?.afterUrl || activeItem?.preview) ? (
                   <div className="refine-studio-wrap">
                     <StudioMaskCanvas
-                      imageUrl={activeHistory?.afterUrl || activeItem?.preview}
+                      quoteLabel={activePricing && refinePreviewSize ? refineEstimate(refinePreviewSize)?.label || '刷新报价' : ''}
+                      imageUrl={resultSource(activeHistory) || activeItem?.preview}
                       imageName={activeHistory?.filename || activeItem?.name || '精修画布'}
                       sourceKind={activeHistory?.type === 'generate' || !compareBeforeUrl ? 'ai' : 'photo'}
                       disabled={isRunning || readOnly}
@@ -5414,7 +5457,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                                   >
                                     {cell.entry?.afterUrl ? (
                                       <>
-                                        <img alt={cell.entry.filename} src={cell.entry.afterUrl} />
+                                        <img alt={cell.entry.filename} src={resultSource(cell.entry)} />
                                         {cell.overflow ? (
                                           <span className="history-thumb-overflow">
                                             +{cell.overflow}
@@ -5427,7 +5470,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                               </div>
                             ) : (
                               <div className="history-thumb">
-                                <img alt={leadItem.filename} src={leadItem.afterUrl} />
+                                <img alt={leadItem.filename} src={resultSource(leadItem)} />
                               </div>
                             )}
                             <div className="history-meta compact-row">
@@ -5439,6 +5482,9 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, initialWorksp
                               </strong>
                               <span>{formatTime(leadItem.createdAt)}</span>
                             </div>
+                            {leadItem.requestReceipt?.partial && (
+                              <small className="workflow-muted">{describeDelivery(leadItem.requestReceipt)}</small>
+                            )}
                           </button>
                           <button
                             className="toolbar-link danger history-delete-btn"

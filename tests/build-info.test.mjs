@@ -15,7 +15,11 @@ test('collectBuildInfo captures repository metadata and Image Studio brand ident
   assert.equal(info.productName, 'Image Studio')
   assert.equal(info.version, pkg.version)
   assert.equal(info.repository, 'wanggaoxiong/image-studio')
-  assert.match(info.gitCommitSha, /^[a-f0-9]{40}$/)
+  if (fs.existsSync(path.join(root, '.git')) || process.env.BUILD_GIT_COMMIT_SHA || process.env.GITHUB_SHA) {
+    assert.match(info.gitCommitSha, /^[a-f0-9]{40}$/)
+  } else {
+    assert.equal(info.gitCommitSha, '', 'source bundles must not invent a Git revision')
+  }
   assert.equal(info.gitShortSha, info.gitCommitSha.slice(0, 7))
   assert.ok(Number.isFinite(Date.parse(info.buildTime)))
 })

@@ -10,6 +10,16 @@ services:
       - "${BIND_HOST:-127.0.0.1}:${PORT:-8798}:8798"
     environment:
       STUDIO_MODE: "${STUDIO_MODE:-web}"
+      STUDIO_STRICT_DEPLOY: "${STUDIO_STRICT_DEPLOY:-0}"
+      MAX_CONCURRENT_JOBS: "${MAX_CONCURRENT_JOBS:-6}"
+      OTP_WEBHOOK_URL: "${OTP_WEBHOOK_URL:-}"
+      OTP_WEBHOOK_BEARER: "${OTP_WEBHOOK_BEARER:-}"
+      PAYMENT_WEBHOOK_SECRET: "${PAYMENT_WEBHOOK_SECRET:-}"
+      R2_ENDPOINT: "${R2_ENDPOINT:-}"
+      R2_BUCKET: "${R2_BUCKET:-}"
+      R2_REGION: "${R2_REGION:-auto}"
+      R2_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:-}"
+      R2_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:-}"
       HOST: "0.0.0.0"
       PORT: "8798"
       DATA_DIR: "/data"
@@ -41,7 +51,14 @@ services:
     container_name: image-studio-guardian
     restart: unless-stopped
     command: ["node", "deploy/guardian-sidecar.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8799/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     environment:
+      GUARDIAN_UPGRADES_ENABLED: "0"
+      GUARDIAN_INITIAL_IMAGE: "${IMAGE_STUDIO_IMAGE:-image-studio:local}"
       GUARDIAN_HOST: "0.0.0.0"
       GUARDIAN_PORT: "8799"
       GUARDIAN_TARGET_URL: "http://image-studio:8798"

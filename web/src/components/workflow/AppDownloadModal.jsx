@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import JSZip from 'jszip'
+import { version as bundledVersion } from '../../../package.json'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { copyTextSafely } from '../../clipboard.mjs'
-import { encodePngBuffersToIco, getDefaultBrandLogoUrl } from '../../../shared/brand-logo.mjs'
+import { encodePngBuffersToIco, resolveEffectiveBrandAssets } from '../../../shared/brand-logo.mjs'
 import { detectBrowserEnvironment, getBrowserInstallGuide } from '../../../shared/browser-install-guide.mjs'
 import { renderQrCodeSvg } from '../../../shared/qr-svg.mjs'
 
@@ -74,8 +75,9 @@ export default function AppDownloadModal({
     if (Array.isArray(installedDevices)) setServerDevices(installedDevices)
   }, [installedDevices])
 
-  const brandName = brandLogo?.brandName?.trim() || 'Image Studio'
-  const appIconUrl = brandLogo?.darkSvgDataUrl || brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', 'dark')
+  const resolvedBrand = resolveEffectiveBrandAssets(brandLogo, 'dark')
+  const brandName = resolvedBrand.brandName
+  const appIconUrl = resolvedBrand.logoUrl
   const isChromiumDesktop = (env.browser === 'chrome' || env.browser === 'edge') && env.os !== 'ios' && env.os !== 'android'
   const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.desktopBridge)
 
@@ -104,7 +106,7 @@ export default function AppDownloadModal({
   }, [])
 
   const currentBrandHash = versionInfo?.brandHash || 'default'
-  const currentVersion = versionInfo?.version || '1.5.0'
+  const currentVersion = versionInfo?.version || bundledVersion
 
   const installedOnThisOs =
     relatedInstalled ||

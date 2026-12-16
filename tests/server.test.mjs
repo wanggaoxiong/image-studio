@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { samplePngBase64 } from './fixtures/sample-png.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, readFile, symlink } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -37,7 +38,7 @@ test('isolated API integration (no real cloud requests)', async (t) => {
     for await (const chunk of req) body += chunk
     upstreamCalls.push({ url: req.url, headers: req.headers, body })
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ data: [{ b64_json: 'ZmFrZQ==' }] }))
+    res.end(JSON.stringify({ data: [{ b64_json: samplePngBase64 }] }))
   })
   upstream.listen(0, '127.0.0.1')
   await once(upstream, 'listening')
@@ -256,7 +257,7 @@ test('Ubuntu/Container topology: ALLOWED_HOSTS, access token gate, locked server
     for await (const chunk of req) body += chunk
     upstreamCalls.push({ url: req.url, headers: req.headers, body })
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ data: [{ b64_json: 'ZmFrZQ==' }] }))
+    res.end(JSON.stringify({ data: [{ b64_json: samplePngBase64 }] }))
   })
   upstream.listen(0, '127.0.0.1')
   await once(upstream, 'listening')

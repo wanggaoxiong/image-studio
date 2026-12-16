@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { samplePngBase64 } from './fixtures/sample-png.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -144,7 +145,7 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
     }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
-      data: [{ b64_json: Buffer.from('primary-png').toString('base64') }],
+      data: [{ b64_json: samplePngBase64 }],
       usage: { cost_usd: 0.04 },
     }))
   })
@@ -154,7 +155,7 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
     backupHits += 1
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
-      data: [{ b64_json: Buffer.from('backup-rescued-png').toString('base64') }],
+      data: [{ b64_json: samplePngBase64 }],
       usage: { cost_usd: 0.04 },
     }))
   })

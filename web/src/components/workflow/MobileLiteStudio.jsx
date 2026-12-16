@@ -1,8 +1,11 @@
-import React, { useRef, useState } from 'react'
+import { artworkLayers, mobileWorkspace, toggleApproval } from '../../artwork.mjs'
+import { resultSource } from '../../workflow.mjs'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 import LayeredPosterOverlay from './LayeredPosterOverlay.jsx'
 import ShareDialog from './ShareDialog.jsx'
-import { executeCloudflareSafeImageJob } from '../../api.js'
+import { executeCloudflareSafeImageJob, getSessionByokSummary } from '../../api.js'
+import { describeDelivery, estimateGeneration, prepareHistoryResults, requestQuote } from '../../generationReceipt.mjs'
 import { industrySceneOptions } from '../../../shared/industry-scenes.mjs'
 import { buildInSceneTextPrompt, IN_SCENE_TEXT_MATERIALS, parseSmartImprintInput } from '../../../shared/layered-canvas.mjs'
 
@@ -37,23 +40,34 @@ export default function MobileLiteStudio({
   projectId = '',
   projectName = '未命名项目',
   brandLogo = null,
+  pricing = null,
   initialWorkspace = {},
   readOnly = false,
   onWorkspaceChange,
+  onBusyChange,
+  onCheckpoint,
   onSwitchToProDesktop,
   onOpenAccount,
   onGenerationSettled,
 }) {
   const brandName = brandLogo?.brandName?.trim() || 'Image Studio'
   const [history, setHistory] = useState(() => Array.isArray(initialWorkspace?.history) ? initialWorkspace.history : [])
-  const [activeIdx, setActiveIdx] = useState(0)
+  const [activeIdx, setActiveIdx] = useState(() => Math.max(0, history.findIndex(x => x.id === initialWorkspace.activeResultId)))
+  const [layersMap, setLayersMap] = useState(() => initialWorkspace.layersMap || {})
+  const [batchFiles, setBatchFiles] = useState(() => initialWorkspace.batchFiles || [])
   const [sourcePhoto, setSourcePhoto] = useState(() => {
-    const firstFile = Array.isArray(initialWorkspace?.batchFiles) ? initialWorkspace.batchFiles[0] : null
-    return firstFile?.preview ? { name: firstFile.name || 'photo.png', dataUrl: firstFile.preview } : null
+    if (initialWorkspace.workflow === 'generate') return null
+    const file = batchFiles.find(x => x.id === initialWorkspace.activeImageId) || batchFiles[0]
+    return file?.preview ? { ...file, dataUrl: file.preview } : null
   })
-  const [prompt, setPrompt] = useState(() => initialWorkspace?.prompt || '')
-  const [sceneId, setSceneId] = useState('ecommerce')
-  const [size, setSize] = useState('1024x1024')
+  const [prompt, setPrompt] = useState(() => initialWorkspace.prompt || '')
+  const [sceneId, setSceneId] = useState(() => initialWorkspace.industryScene || 'ecommerce')
+  const [sizeOption, setSize] = useState(() => initialWorkspace.size || '1024x1024')
+  const size = sizeOption === '__custom__' ? `${initialWorkspace.customSizeDraft?.width}x${initialWorkspace.customSizeDraft?.height}` : sizeOption
+  const activePricing = pricing && getSessionByokSummary() ? { ...pricing, billingSource: 'byok' } : pricing
+  const quality = initialWorkspace.quality || 'auto'
+  const background = initialWorkspace.background || 'opaque'
+  const estimate = estimateGeneration(activePricing, [{ size, quality, n: 1 }])
   const [presetSheetOpen, setPresetSheetOpen] = useState(false)
   const [holdingOriginal, setHoldingOriginal] = useState(false)
   const [touchMaskMode, setTouchMaskMode] = useState(false)
@@ -67,16 +81,27 @@ export default function MobileLiteStudio({
   const [notice, setNotice] = useState(null)
 
   const fileInputRef = useRef(null)
+  const stageImage = useRef(null)
   const maskCanvasRef = useRef(null)
   const drawingRef = useRef(false)
 
   const activeEntry = history[activeIdx] || null
+  const activeLayers = artworkLayers(activeEntry, layersMap)
+  const draft = useMemo(() => mobileWorkspace(initialWorkspace, {
+    history, activeEntry, prompt, size: sizeOption, sceneId, layersMap, sourcePhoto, batchFiles,
+  }), [initialWorkspace, history, activeEntry, prompt, sizeOption, sceneId, layersMap, sourcePhoto, batchFiles])
+  const previousDraft = useRef(draft)
+  useEffect(() => {
+    if (previousDraft.current === draft || readOnly) return
+    previousDraft.current = draft
+    onWorkspaceChange?.(draft)
+  }, [draft, readOnly, onWorkspaceChange])
   const displayUrl = holdingOriginal && (activeEntry?.beforeUrl || sourcePhoto?.dataUrl)
     ? (activeEntry?.beforeUrl || sourcePhoto?.dataUrl)
-    : (activeEntry?.afterUrl || sourcePhoto?.dataUrl || '')
+    : (resultSource(activeEntry) || sourcePhoto?.dataUrl || '')
 
   const activeScene = industrySceneOptions.find((s) => s.value === sceneId) || industrySceneOptions[0]
-  const activeAspectLabel = MOBILE_ASPECTS.find(([v]) => v === size)?.[1] || '1:1'
+  const activeAspectLabel = MOBILE_ASPECTS.find(([v]) => v === size)?.[1] || size
   const voice = useVoiceDictation({
     disabled: busy || readOnly,
     onInsert: (txt) => setPrompt((prev) => (prev ? `${prev} ${txt}` : txt)),
@@ -85,17 +110,24 @@ export default function MobileLiteStudio({
   async function handlePickPhoto(e) {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file) return
+    if (!file || readOnly || busy) return
+    onBusyChange?.(true); setBusy(true)
     try {
       const dataUrl = await readFileAsDataUrl(file)
-      setSourcePhoto({ name: file.name || 'mobile-photo.png', dataUrl })
+      const image = new Image()
+      image.src = dataUrl
+      await image.decode()
+      const fileEntry = { id: crypto.randomUUID(), name: file.name || 'mobile-photo.png', preview: dataUrl,
+        type: file.type || 'image/png', width: image.naturalWidth, height: image.naturalHeight, status: '待处理', assetRole: 'original' }
+      setBatchFiles(list => [fileEntry, ...list]); setActiveIdx(-1)
+      setSourcePhoto({ ...fileEntry, dataUrl })
       setTouchMaskMode(false)
       setHasTouchStrokes(false)
       setNotice({ tone: 'ok', text: '✓ 已载入实拍图，底部输入想法即可锁真品改场景' })
       setTimeout(() => setNotice(null), 3200)
     } catch (err) {
       setNotice({ tone: 'error', text: err.message })
-    }
+    } finally { onBusyChange?.(false); setBusy(false) }
   }
 
   function clearMaskCanvas() {
@@ -114,7 +146,7 @@ export default function MobileLiteStudio({
     const ctx = c.getContext('2d')
     ctx.fillStyle = 'rgba(239, 68, 68, 0.58)'
     ctx.beginPath()
-    ctx.arc(x, y, 26, 0, Math.PI * 2)
+    ctx.arc(x, y, 18 * c.width / rect.width, 0, Math.PI * 2)
     ctx.fill()
     setHasTouchStrokes(true)
   }
@@ -141,21 +173,27 @@ export default function MobileLiteStudio({
   }
 
   function handleUpdateActiveLayers(nextLayers) {
-    if (!activeEntry) return
-    const nextHistory = history.map((item, idx) => (idx === activeIdx ? { ...item, overlayLayers: nextLayers } : item))
-    setHistory(nextHistory)
-    onWorkspaceChange?.({
-      ...initialWorkspace,
-      schemaVersion: 1,
-      prompt,
-      history: nextHistory,
-    })
+    if (!activeEntry || readOnly || busy || activeEntry.finalSnapshot) return
+    setLayersMap(prev => ({ ...prev, [activeEntry.id]: nextLayers }))
+  }
+
+  async function approve() {
+    if (!activeEntry || readOnly || busy) return
+    onBusyChange?.(true); setBusy(true)
+    try {
+      const approved = await toggleApproval(activeEntry, layersMap)
+      const next = history.map(x => x.id === approved.id ? approved : x)
+      setHistory(next); setTextOverlayOpen(false)
+      await onCheckpoint?.({ ...draft, history: next })
+      setNotice({ tone: 'ok', text: approved.starred ? '定稿已保存，分享将使用此快照。' : '已恢复可编辑版本。' })
+    } catch (err) { setNotice({ tone: 'error', text: err.message }) }
+    finally { setBusy(false); onBusyChange?.(false) }
   }
 
   async function handleSubmit(e) {
     e?.preventDefault()
     if (busy || readOnly) return
-    const effectiveBaseUrl = touchMaskMode ? (activeEntry?.afterUrl || sourcePhoto?.dataUrl) : sourcePhoto?.dataUrl
+    const effectiveBaseUrl = touchMaskMode ? (resultSource(activeEntry) || sourcePhoto?.dataUrl) : sourcePhoto?.dataUrl
     const isEdit = Boolean(effectiveBaseUrl)
     const fallbackGuidance = isEdit ? activeScene?.guidance?.redesign : activeScene?.guidance?.generate
     const baseComposed = prompt.trim() || fallbackGuidance || '高级商业静物摄影，柔和自然侧逆光，主体细节真实锐利'
@@ -175,6 +213,7 @@ export default function MobileLiteStudio({
         })
       : baseComposed
 
+    onBusyChange?.(true)
     setBusy(true)
     setNotice(null)
     setStageHint(isEdit ? (effectiveImprintRaw ? '正在融合印字…' : '正在锁真品精修…') : '正在生成…')
@@ -187,57 +226,61 @@ export default function MobileLiteStudio({
               ? composedPrompt
               : `${composedPrompt}。严禁改变商品主体原始包装文字、Logo与几何比例。`,
             size,
-            quality: 'auto',
+            quality, background,
             n: 1,
-            image: { name: 'mobile-input.png', type: 'image/png', dataUrl: effectiveBaseUrl },
-            images: [{ name: 'mobile-input.png', type: 'image/png', dataUrl: effectiveBaseUrl }],
+            images: [{ name: touchMaskMode && activeEntry ? activeEntry.filename : sourcePhoto?.name,
+              type: effectiveBaseUrl.match(/^data:([^;]+)/)?.[1] || 'image/png', dataUrl: effectiveBaseUrl }],
             ...(maskDataUrl ? { mask: { name: 'mobile-mask.png', type: 'image/png', dataUrl: maskDataUrl } } : {}),
           }
         : {
             idempotencyKey: crypto.randomUUID(),
             prompt: composedPrompt,
             size,
-            quality: 'auto',
+            quality, background,
             n: 1,
           }
 
-      const result = await executeCloudflareSafeImageJob(isEdit ? 'edit' : 'generate', payload, {
+      await onCheckpoint?.(draft)
+      const result = await executeCloudflareSafeImageJob(isEdit ? 'edit' : 'generate', {
+        ...payload, projectId, ...requestQuote(activePricing, payload),
+      }, {
         onStage: (s) => setStageHint(s),
       })
-      const img = result?.images?.[0]
-      const outUrl = img?.dataUrl || img?.url
-      if (!outUrl) throw new Error('未返回有效图片')
-
-      const newEntry = {
-        id: crypto.randomUUID(),
-        type: isEdit ? 'edit' : 'generate',
-        workflow: isEdit ? 'redesign' : 'generate',
-        prompt: composedPrompt,
-        createdAt: new Date().toISOString(),
-        beforeUrl: effectiveBaseUrl || '',
-        afterUrl: outUrl,
-        filename: `mobile-${Date.now()}.png`,
-        width: Number(size.split('x')[0]) || 1024,
-        height: Number(size.split('x')[1]) || 1024,
-      }
-      const nextHistory = [newEntry, ...history]
+      const { results, receipt } = await prepareHistoryResults(result, 1, async img => {
+        const image = new Image()
+        image.src = img.dataUrl || img.url
+        await image.decode()
+        return {
+          id: crypto.randomUUID(), attemptId: payload.idempotencyKey,
+          parameters: { size, quality, background, n: 1, model: activePricing?.model },
+          sourceId: isEdit ? sourcePhoto?.id : undefined,
+          parentResultId: touchMaskMode ? activeEntry?.id : undefined,
+          type: isEdit ? 'edit' : 'generate',
+          workflow: payload.workflow || 'generate', prompt: payload.prompt,
+          createdAt: new Date().toISOString(), beforeUrl: effectiveBaseUrl || '',
+          afterUrl: image.src, filename: `mobile-${Date.now()}.png`,
+          width: image.naturalWidth, height: image.naturalHeight,
+        }
+      })
+      const nextHistory = [...results, ...history]
       setHistory(nextHistory)
       setActiveIdx(0)
       setTouchMaskMode(false)
       clearMaskCanvas()
-      onWorkspaceChange?.({
-        ...initialWorkspace,
-        schemaVersion: 1,
-        prompt: composedPrompt,
-        history: nextHistory,
-      })
-      onGenerationSettled?.()
-      setNotice({ tone: 'ok', text: '✓ 生成成功' })
+      try {
+        await onCheckpoint?.({ ...draft, activeResultId: results[0].id, history: nextHistory })
+      } catch (error) {
+        setNotice({ tone: 'error', text: `${describeDelivery(receipt)}，项目保存失败，请重试保存而非重新生成。` })
+        return
+      }
+      setNotice({ tone: 'ok', text: `✓ ${describeDelivery(receipt)}` })
       setTimeout(() => setNotice((curr) => (curr?.tone === 'ok' ? null : curr)), 4000)
     } catch (err) {
-      setNotice({ tone: 'error', text: `执行失败：${err.message || '请稍后重试'}` })
+      setNotice({ tone: err.code === 'CANCELLED' ? 'warn' : 'error', text: err.message || '执行失败，请稍后重试' })
     } finally {
+      onGenerationSettled?.()
       setBusy(false)
+      onBusyChange?.(false)
       setStageHint('')
     }
   }
@@ -275,17 +318,17 @@ export default function MobileLiteStudio({
         ) : (
           <div className="mobile-canvas-frame">
             <div className="mobile-img-container">
-              <img src={displayUrl} alt={projectName} className="mobile-stage-img" />
-              {!touchMaskMode && !holdingOriginal && activeEntry && (textOverlayOpen || (activeEntry.overlayLayers?.length > 0)) && (
+              <img ref={stageImage} src={displayUrl} alt={projectName} className="mobile-stage-img" />
+              {!touchMaskMode && !holdingOriginal && activeEntry && !activeEntry.finalSnapshot && (textOverlayOpen || activeLayers.length > 0) && (
                 <LayeredPosterOverlay
                   imageUrl={displayUrl}
                   width={activeEntry.width || 1024}
                   height={activeEntry.height || 1024}
-                  layers={activeEntry.overlayLayers || []}
+                  layers={activeLayers}
                   promptHint={activeEntry.prompt || prompt}
                   brandName={brandName}
                   compactMobile
-                  busy={busy}
+                  busy={busy || readOnly}
                   onChange={handleUpdateActiveLayers}
                   onOpenMaterialImprint={() => {
                     setTextOverlayOpen(false)
@@ -297,8 +340,8 @@ export default function MobileLiteStudio({
               {touchMaskMode && (
                 <canvas
                   ref={maskCanvasRef}
-                  width={512}
-                  height={512}
+                  width={stageImage.current?.naturalWidth || activeEntry?.width || sourcePhoto?.width || 1024}
+                  height={stageImage.current?.naturalHeight || activeEntry?.height || sourcePhoto?.height || 1024}
                   className="mobile-touch-mask-canvas"
                   onPointerDown={(e) => { drawingRef.current = true; paintTouchPoint(e.clientX, e.clientY) }}
                   onPointerMove={(e) => { if (drawingRef.current) paintTouchPoint(e.clientX, e.clientY) }}
@@ -321,6 +364,11 @@ export default function MobileLiteStudio({
                 </button>
               )}
               {!readOnly && activeEntry && !touchMaskMode && (
+                <button type="button" disabled={busy || activeEntry.archived} aria-pressed={!!activeEntry.starred} onClick={approve}>
+                  {activeEntry.starred ? '★ 取消定稿' : '☆ 定稿'}
+                </button>
+              )}
+              {!readOnly && activeEntry && !activeEntry.finalSnapshot && !touchMaskMode && (
                 <button
                   type="button"
                   aria-pressed={textOverlayOpen}
@@ -345,10 +393,10 @@ export default function MobileLiteStudio({
               {touchMaskMode && hasTouchStrokes && (
                 <button type="button" onClick={clearMaskCanvas}>清空</button>
               )}
-              <button type="button" className="mobile-share-chip" onClick={() => setShareOpen(true)}>
+              <button type="button" disabled={!!activeEntry?.archived} className="mobile-share-chip" onClick={() => setShareOpen(true)}>
                 分享审稿
               </button>
-              {history.length > 1 && !touchMaskMode && (
+              {(history.length > 1 || (activeIdx < 0 && history.length > 0)) && !touchMaskMode && (
                 <div className="mobile-ver-stepper">
                   <button type="button" aria-label="上一张结果" onClick={() => setActiveIdx((i) => (i - 1 + history.length) % history.length)}>◀</button>
                   <span>{activeIdx + 1}/{history.length}</span>
@@ -472,7 +520,7 @@ export default function MobileLiteStudio({
                   <button
                     type="button"
                     className="mobile-ghost-tool active-tag"
-                    onClick={() => { setSourcePhoto(null); setTouchMaskMode(false) }}
+                    onClick={() => { setSourcePhoto(null); setActiveIdx(0); setTouchMaskMode(false) }}
                   >
                     垫图 ×
                   </button>
@@ -480,7 +528,11 @@ export default function MobileLiteStudio({
               </div>
 
               <div className="mobile-composer-right">
-                {stageHint && <span className="mobile-stage-hint">{stageHint}</span>}
+                {(stageHint || activePricing) && (
+                  <span className={stageHint ? 'mobile-stage-hint' : 'mobile-price-hint'}>
+                    {stageHint || (activePricing?.billingSource === 'byok' ? '自备密钥' : estimate?.label || '刷新报价')}
+                  </span>
+                )}
                 <button
                   type="button"
                   className={`mobile-mic-btn ${voice.recording ? 'recording' : ''}`}
@@ -517,8 +569,8 @@ export default function MobileLiteStudio({
           projectName={projectName}
           brandName={brandName}
           beforeUrl={activeEntry?.beforeUrl || sourcePhoto?.dataUrl || ''}
-          afterUrl={displayUrl}
-          overlayLayers={activeEntry?.overlayLayers || []}
+          afterUrl={resultSource(activeEntry) || sourcePhoto?.dataUrl}
+          overlayLayers={activeLayers}
           width={activeEntry?.width || 1024}
           height={activeEntry?.height || 1024}
           onClose={() => setShareOpen(false)}

@@ -74,7 +74,7 @@
 - 并排展示单张耗时、预估/实际成本、分辨率与视觉细节；支持**盲测模式（Blind Mode）**隐藏模型名以客观评审，并可一键将胜出结果送入主工作台继续精修或交付。
 
 ### 2.4 FinOps 成本账本与安全/存储治理
-- **FinOps 账本**：优先捕获上游 API 返回的 `usage`（token / 图像计费维度），无 `usage` 时基于能力表单价估算；生成前展示事前估价，单笔超出阈值时弹出峰值确认告警。
+- **FinOps 账本**：平台零售价与供应商成本独立。上游返回金额时记录金额，只返回 token 时按用量折算，否则按目录估算；不把估值当供应商发票。平台客户以确认的报价和实际交付张数结算。
 - **桌面密钥安全**：通过 Electron `safeStorage`（macOS Keychain / Windows DPAPI）加密存储本机 API Key，提供明文配置平滑迁移路径。
 - **资产垃圾回收（Asset GC）**：定期识别并安全清理「彻底删除项目」或无任何版本引用的孤儿哈希图片，防止磁盘无限膨胀。
 - **确定性参数化 SVG 品牌 Logo 工具**：内置确定性参数化 SVG 品牌标识生成器与多尺寸（PNG / ICO / ICNS / Web Favicon）一键导出，不消耗外部生图额度。
@@ -85,10 +85,10 @@
 
 ### 3.1 Monorepo 与单一多架构 OCI 镜像（Ubuntu VM / Docker Compose / ACA）
 - 演进为 Monorepo 结构（`packages/shared`、`apps/desktop`、`apps/web`、`apps/server`、`infra/`），构建单一多架构容器镜像（`linux/amd64` + `linux/arm64`）发布至 GHCR（`ghcr.io/wanggaoxiong/image-studio`）。
-- 通过存储与数据库驱动抽象，同一镜像无缝适配三种部署形态：
+- 部署范围与后续目标：
   1. **Ubuntu VM 自建（零云锁死）**：Docker Compose + SQLite（WAL 模式）+ Litestream 增量备份至对象存储或本地快照 + Caddy/Nginx 自动 HTTPS。
-  2. **标准 Docker Compose 团队环境**：支持外接 PostgreSQL / S3 兼容存储。
-  3. **Azure Container Apps (ACA)**：PostgreSQL Flexible Server + Azure Blob Storage + Managed Identity 无密连接，按需弹性伸缩。
+  2. **标准 Docker Compose 团队环境**：当前为 SQLite 单写，支持外接 S3 兼容对象存储。
+  3. **Azure Container Apps (ACA) 目标方案，未完成数据库适配**：PostgreSQL Flexible Server + Azure Blob Storage + Managed Identity 无密连接，按需弹性伸缩。
 
 ### 3.2 RBAC 权限与双轨密钥体系（含 SSRF 防护）
 - **RBAC 角色**：`Owner`（仅站长本人，独占管理端与版本发布控制）、`Member`（团队创作与项目管理）、`Viewer`（只读评审与分享查看）。
@@ -103,7 +103,7 @@
   - 接收 Owner 管理端触发或定时检查新版本，拉取目标 digest 并滚动切换容器。
   - 切换后执行多轮 `/api/health` 与数据库只读探活；若探活超时或连续失败，**自动回滚**至上一个已知健康 digest。
   - 将失败镜像写入 **`bad_digest` 隔离清单**，避免循环拉取导致重启风暴。
-  - **Rollback-Safe 数据库迁移规范**：所有 Schema 变更遵循「只增不毁（Expand-and-Contract）」原则，禁止在单次发布中直接 DROP 列/表，确保回滚到前一版本镜像时数据读写完全兼容。
+  - **Rollback-Safe 数据库迁移规范**：所有 Schema 变更遵循「只增不毁（Expand-and-Contract）」原则，禁止在单次发布中直接 DROP 列/表，但旧应用不一定能读新回执，降级前必须核对运行手册。
 
 ### 3.4 仅 Owner 可见的管理端（Admin Console）
 - 严格基于服务端 `Owner` 角色鉴权，非 Owner 隐藏入口并拒绝 API 访问。
@@ -129,16 +129,19 @@
 - **企业团队客户（`Team` 团队版 / `Enterprise` 旗舰版）**：空间管理员拥有成员角色与月度配额分配、24h 免密邀请短链、双层信封加密（`MASTER_KEK → Tenant_DEK`）企业共享 BYOK、OIDC 单点登录与 UTF-8 CSV 财务对账单导出；离职成员删除时企业共享资产自动保权归属空间 Owner。
 - **严格机密与源码防漏出（Fail-Closed）**：非平台超管调用 `/api/system/version` 与 `/api/finops/rates` 时自动剥离源码包文件名、各平台编译脚本、内网拓扑与上游批发单价，前端对外部客户彻底隐藏源码编译与底价校准入口。
 
-### 4.2 整数/一位小数「算力点（Credits）」与三桶瀑布流钱包
+### 4.2 按交付张数结算与三桶算力钱包（1.5.1）
 - **统一直观计量**：`100 算力点 = $1.00 USD`（底层保持整数 `micros` 零浮点误差存储）。
 - **三桶顺序抵扣与逆序退费保护**：
   1. **扣费顺序**：优先抵扣 `① 体验赠送桶 (promo)` → 次优先 `② 月度订阅桶 (monthly)` → 最后动用永不过期的 `③ 永久充值桶 (topup)`。
-  2. **结算差额逆序退回**：实测结算低于预冻金额时，优先把差额退回客户的 `永久充值桶`，绝不侵占客户真金白银充值的额度；上游失败或内容安全拦截时 100% 原路退回对应算力桶。
+  2. **结算差额逆序退回**：未交付部分优先退回永久充值桶，再退月度、赠送桶。无有效图片时释放整笔预留。预留与实扣在账单及今日汇总中分开。
+- **报价边界**：`web/shared/finops-estimator.mjs` 统一计算单价，先取整到 micros 再乘张数，点数显示最多四位小数。`expectedMaxTotalMicros` 即使价格版本未变也生效；旧调用方缺少报价时使用服务端预留上限。横评同时校验各路及总额。既有 `status: succeeded` 配合 `delivery.partial` 标记部分交付，避免旧客户端把已成功项再次提交。
+- **结果边界**：`desktop/lib/deliverable-images.mjs` 在模型调用与故障切换结束后逐项处理，按原顺序保留前 N 张有效 PNG。校验签名、块 CRC、完整压缩流、尺寸及扫描行；远端地址先经已有出站校验下载，失败不拖累其他图片。每张不超过 48 MiB、16,777,216 像素，最多检查前 20 个候选。非 PNG 的自定义上游需先适配；本地 JPEG/WebP 导出不受影响。
+- **一致性边界**：`desktop/lib/generation-service.mjs` 统一文生图、编辑、精修和多模型对比。同步平台请求与异步任务均有持久化记录。`db-core.mjs` 在同一 SQLite 事务中保存结果、终态、扣费和分桶差额。新账 `requested_image_count` / `returned_image_count` / `image_count` / `billable_image_count` 分别代表请求、返回条目、有效交付、平台计费数。未收到上游回执的返回数为未知。业务事件和请求日志不是结算依据。
 
 ### 4.3 Foundry Guard 协同、多源 `429` 自动故障切换与全链路 Trace 审计
 - **Foundry Guard 原生请求头透传**：每次上游调用自动注入 `X-Trace-Id`、`X-Workspace-Id`、`X-Studio-User-Id`、`X-Studio-Model`，与 Foundry Guard 网关无缝协同并发限流与归因。
 - **多源模型网关池抗 `429`**：主节点返回 `HTTP 429` 或 `5xx`/网络超时时，自动将该节点置入短暂冷却期并毫秒级切往下一健康备份节点；遇到 Azure Foundry 原生内容安全拦截（`content_filter` / `ResponsibleAIPolicyViolation`）则立即终止重试、全额退费并写入合规审计日志。
-- **Cloudflare 零端口暴露与无状态弹性扩容**：支持 `Cloudflare Tunnel` + 三域名隔离（`app` / `s` / `ops`）+ `Cloudflare R2` 外部化图片对象存储 + 纯 Node `docker-socket-proxy` 容器热升级回滚，单台 Ubuntu VM 起步即可平滑横向扩展至多机负载均衡。
+- **Cloudflare 零端口暴露与素材复制**：支持 `Cloudflare Tunnel` + 三域名隔离（`app` / `s` / `ops`）+ `Cloudflare R2` 外部化图片对象存储 + 纯 Node `docker-socket-proxy` 容器热升级回滚，当前支持单机单写；多机接管需另行实现共享数据库和任务租约。
 
 ### 4.4 超管邮件/短信验证码（OTP）热配置中心与全端极简去框体验
 - **免重启多通道 OTP 热配置（`/ops → 认证与验证码`）**：内置零依赖原生签名适配器（邮件支持 `Resend` / `SendGrid` / `HTTPS Webhook`；短信支持 `阿里云短信 HMAC-SHA1` / `腾讯云短信 TC3-HMAC-SHA256` / `Twilio` / `HTTPS Webhook`），密钥经 `sealSecret` AES-256-GCM 加密入库、前端 100% 掩码。

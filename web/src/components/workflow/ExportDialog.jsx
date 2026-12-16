@@ -1,3 +1,4 @@
+import { artworkLayers, assertDeliverable, visibleLayers } from '../../artwork.mjs'
 import WorkflowModal from './WorkflowModal.jsx'
 import React,{useEffect,useMemo,useState} from 'react'
 import JSZip from 'jszip'
@@ -44,6 +45,7 @@ export default function ExportDialog({history,active,layersMap={},projectName,pr
     try {
       if(delivery.enabled)validateDelivery(delivery)
       const chosen=history.filter(item=>selection.has(item.id));if(!chosen.length)throw new Error('请选择至少一张结果。')
+      chosen.forEach(assertDeliverable)
       if(destination==='files'){
         session=await window.desktopBridge.exports.begin(projectName)
         if(session.canceled){setStatus('已取消选择保存位置，未写入文件。');return}
@@ -51,7 +53,7 @@ export default function ExportDialog({history,active,layersMap={},projectName,pr
       const zip=destination==='zip'?new JSZip():null,used=new Set(),records=[]
       for(const [index,item] of chosen.entries()){
         setStatus(`正在编码导出 ${index+1}/${chosen.length}…`)
-        const itemLayers=includeTextLayers?(layersMap[item.id] || []):[]
+        const itemLayers=includeTextLayers?artworkLayers(item,layersMap):[]
         const rendered=await renderDelivery(resultSource(item),delivery,{overlayLayers:itemLayers,format,quality}),blob=rendered.blob
         const extension=await imageExtension(blob)
         const transparency=extension==='jpg'?false:alphaBounds(rendered.canvas.getContext('2d'),rendered.width,rendered.height).transparent
@@ -59,7 +61,7 @@ export default function ExportDialog({history,active,layersMap={},projectName,pr
         if(zip)zip.file(filename,blob)
         else await window.desktopBridge.exports.write(session.id,filename,new Uint8Array(await blob.arrayBuffer()))
         filesWritten++
-        records.push(cleanExportRecord({filename,resultId:item.id,taskGroupId:item.taskGroupId,subjectId:item.subjectId,subjectNumber:item.subjectNumber,subjectName:item.subjectName,parentResultId:item.parentResultId,attemptId:item.attemptId,prompt:item.prompt,revisedPrompt:item.revisedPrompt,parameters:item.parameters || {background:item.background},delivery:delivery.enabled?{...rendered.options}:{enabled:false},compositedTextLayers:itemLayers.length,containsTransparentPixels:transparency,width:rendered.width,height:rendered.height,format:extension,bytes:blob.size,createdAt:item.createdAt}))
+        records.push(cleanExportRecord({filename,resultId:item.id,taskGroupId:item.taskGroupId,subjectId:item.subjectId,subjectNumber:item.subjectNumber,subjectName:item.subjectName,parentResultId:item.parentResultId,attemptId:item.attemptId,prompt:item.prompt,revisedPrompt:item.revisedPrompt,parameters:item.parameters || {background:item.background},delivery:delivery.enabled?{...rendered.options}:{enabled:false},approvedAt:item.finalSnapshot?.createdAt,compositedTextLayers:visibleLayers(item.finalSnapshot?.layers || itemLayers).length,containsTransparentPixels:transparency,width:rendered.width,height:rendered.height,format:extension,bytes:blob.size,createdAt:item.createdAt}))
       }
       if(manifest){
         const text=JSON.stringify({schemaVersion:1,project:projectName,exportedAt:new Date().toISOString(),note:'用于追溯参数；生成具有随机性，不保证像素级复现。',items:records},null,2)
@@ -79,12 +81,12 @@ export default function ExportDialog({history,active,layersMap={},projectName,pr
     } finally {setBusy(false);onBusyChange?.(false)}
   }
   return <WorkflowModal label="批量交付与规格导出" onClose={onClose} busy={busy}><section className="workflow-dialog export-dialog">
-    <header className="td-modal-header"><div><h2>批量交付与规格导出 <small>已选 {selection.size} 张</small></h2><p>支持多选成片、合成画布排版字、转换 PNG / WebP / JPG 格式及统一留白尺寸。</p></div><button type="button" className="td-close-btn" aria-label="关闭" disabled={busy} onClick={onClose}>×</button></header>
+    <header className="td-modal-header"><div><h2>批量交付与规格导出 <small>已选 {selection.size} 张</small></h2><p>定稿按快照交付，关闭文字合成仅影响未定稿作品。归档预览不能作为原图导出。</p></div><button type="button" className="td-close-btn" aria-label="关闭" disabled={busy} onClick={onClose}>×</button></header>
     <div className="export-body"><section className="export-selection" aria-label="选择交付结果">
-      <div className="workflow-toolbar"><button disabled={busy} onClick={()=>{setSelection(new Set(items.map(x=>x.id)));setPreviewId(items[0]?.id)}}>全选（{items.length}）</button><button disabled={busy || !active} onClick={()=>{const chosen=latestSubjectResults(history.filter(x=>(x.taskGroupId || x.batchId || x.id)===(active.taskGroupId || active.batchId || active.id)));setSelection(new Set(chosen.map(x=>x.id)));setPreviewId(chosen[0]?.id)}}>选当前组</button><button disabled={busy} onClick={()=>setSelection(new Set())}>清空</button><label className="td-checkbox-inline"><input disabled={busy} type="checkbox" checked={allAttempts} onChange={e=>{setAllAttempts(e.target.checked);setSelection(new Set())}}/>含历史尝试</label></div>
-      <div className="export-grid">{items.map(item=><article key={item.id} className={`${selection.has(item.id)?'selected':''} ${preview?.id===item.id?'previewing':''}`}><label><input disabled={busy} type="checkbox" aria-label={`导出 ${item.subjectLabel || item.filename}`} checked={selection.has(item.id)} onChange={e=>{setSelection(current=>{const next=new Set(current);e.target.checked?next.add(item.id):next.delete(item.id);return next});if(e.target.checked)setPreviewId(item.id)}}/>选择</label><button disabled={busy} aria-label={`预览 ${item.subjectLabel || item.filename}`} onClick={()=>{setSelection(current=>new Set([...current,item.id]));setPreviewId(item.id)}}><img src={resultSource(item)} alt={item.subjectName || item.filename}/><span title={item.versionName || item.subjectName || item.filename}>{item.subjectLabel} {item.versionName || item.subjectName || item.filename}</span></button></article>)}</div>
+      <div className="workflow-toolbar"><button disabled={busy} onClick={()=>{setSelection(new Set(items.filter(x=>!x.archived).map(x=>x.id)));setPreviewId(items[0]?.id)}}>全选（{items.length}）</button><button disabled={busy || !active} onClick={()=>{const chosen=latestSubjectResults(history.filter(x=>(x.taskGroupId || x.batchId || x.id)===(active.taskGroupId || active.batchId || active.id)));setSelection(new Set(chosen.filter(x=>!x.archived).map(x=>x.id)));setPreviewId(chosen[0]?.id)}}>选当前组</button><button disabled={busy} onClick={()=>setSelection(new Set())}>清空</button><label className="td-checkbox-inline"><input disabled={busy} type="checkbox" checked={allAttempts} onChange={e=>{setAllAttempts(e.target.checked);setSelection(new Set())}}/>含历史尝试</label></div>
+      <div className="export-grid">{items.map(item=><article key={item.id} className={`${selection.has(item.id)?'selected':''} ${preview?.id===item.id?'previewing':''}`}><label><input disabled={busy} type="checkbox" aria-label={`导出 ${item.subjectLabel || item.filename}`} checked={selection.has(item.id)} onChange={e=>{setSelection(current=>{const next=new Set(current);e.target.checked?next.add(item.id):next.delete(item.id);return next});if(e.target.checked)setPreviewId(item.id)}}/>{item.archived?'已归档':'选择'}</label><button disabled={busy || item.archived} aria-label={`预览 ${item.subjectLabel || item.filename}`} onClick={()=>{setSelection(current=>new Set([...current,item.id]));setPreviewId(item.id)}}><img src={resultSource(item)} alt={item.subjectName || item.filename}/><span title={item.versionName || item.subjectName || item.filename}>{item.subjectLabel} {item.versionName || item.subjectName || item.filename}</span></button></article>)}</div>
     </section><section className="export-options" aria-label="交付设置与预览">
-      <DeliveryPreview item={preview} delivery={delivery} overlayLayers={includeTextLayers && preview?(layersMap[preview.id] || []):[]} format={format} quality={quality}/>
+      <DeliveryPreview item={preview} delivery={delivery} overlayLayers={includeTextLayers && preview?artworkLayers(preview,layersMap):[]} format={format} quality={quality}/>
       <div className="td-form-grid-2" style={{marginBottom:8}}>
         <label className="td-field">
           <span>输出图片格式</span>

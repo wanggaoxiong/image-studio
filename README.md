@@ -2,6 +2,24 @@
 
 独立的 Electron + React AI 图像生成、编辑与交付工作台，支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。三阶段架构演进蓝图见 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
 
+## 1.6.0 · SaaS 运维与恢复
+
+- **1.5.2**：系统菜单提供云端任务列表；丢回执只查单，未结算任务可以停止，重试需用户确认。
+- **1.5.3**：统一移动版与专业版的项目、排版和当前版本；星标定稿生成固定 PNG，审稿与导出复用同一快照。
+- **1.6.0**：持久任务结果按内容寻址存储；增加部署检查、可验证备份、升级前停写、版本匹配与回滚验证。仍为单写入实例，切换期间有维护窗口。
+
+[跨端操作与找回](docs/WORKFLOW_GUIDE.md) · [SaaS 升级与恢复手册](deploy/operations.md)。`npm run test:offline` 可在不监听端口的环境运行，`npm test` 包含真实本机 HTTP 测试。`npm run start:saas` 仅用于开发沙箱，不用于生产。
+
+## 1.5.1：按可交付图片结算
+
+平台池按提交时确认的单张报价和可取回的有效 PNG 张数结算。空结果不扣点；只交付部分时保留成功项、释放差额；超出订购数量的结果不交付、不加收。上游用量单独记录，不会变成额外扣款。自备密钥不扣平台算力，供应商仍可能计费。
+
+使用与升级说明见 [工作流指南](docs/WORKFLOW_GUIDE.md)。可在项目根目录运行以下离线回归，无需配置密钥或启动 HTTP 服务：
+
+```sh
+node --test tests/generation-settlement.test.mjs tests/generation-client.test.mjs
+```
+
 ## 快速开始
 
 开发需要 Node.js **22.12+**（建议 Node 24 LTS）及 npm。安装包用户不需要安装 Node。

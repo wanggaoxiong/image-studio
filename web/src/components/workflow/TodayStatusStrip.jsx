@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import ToolbarMenu from './ToolbarMenu.jsx'
 import { apiFetch } from '../../api.js'
-import { creditsToMicros, formatCreditsFromMicros, formatUsdFromMicros, MODEL_BASE_PRICE_MICROS, usdToMicros } from '../../../shared/finops-estimator.mjs'
+import { creditsToMicros, formatCreditsFromMicros, formatUsdFromMicros, microsToCredits, MODEL_BASE_PRICE_MICROS, usdToMicros } from '../../../shared/finops-estimator.mjs'
 
 const MODEL_FRIENDLY_NAMES = {
   'gpt-image-2.6': 'GPT-Image 2.6（新一代旗舰）',
@@ -42,10 +42,10 @@ export function RateCardModal({ onClose, onSaved }) {
         const explicitCredits = data.creditRateOverrides || {}
         const retMap = data.retailRates || eff
         for (const [k, v] of Object.entries(eff)) {
-          formatted[k] = ((Number(v) || 0) / 1_000_000).toFixed(3)
+          formatted[k] = String((Number(v) || 0) / 1_000_000)
           creditFormatted[k] = data.canViewUsd
-            ? (explicitCredits[k] !== undefined ? String(Math.round((Number(explicitCredits[k]) / 10_000) * 10) / 10) : '')
-            : String(Math.round(((Number(retMap[k]) || 0) / 10_000) * 10) / 10)
+            ? (explicitCredits[k] !== undefined ? String(microsToCredits(explicitCredits[k])) : '')
+            : String(microsToCredits(retMap[k]))
         }
         setRatesDraft(formatted)
         setCreditRatesDraft(creditFormatted)
@@ -94,7 +94,7 @@ export function RateCardModal({ onClose, onSaved }) {
     const reset = {}
     const resetCredits = {}
     for (const [k, v] of Object.entries(defaultRates)) {
-      reset[k] = ((Number(v) || 0) / 1_000_000).toFixed(3)
+      reset[k] = String((Number(v) || 0) / 1_000_000)
       resetCredits[k] = ''
     }
     setRatesDraft(reset)
@@ -119,7 +119,7 @@ export function RateCardModal({ onClose, onSaved }) {
         <div className="rate-card-grid">
           {Object.keys(ratesDraft).map((modelId) => {
             const wholesaleMicros = usdToMicros(ratesDraft[modelId] ?? '0.035')
-            const autoCredits = Math.round(((wholesaleMicros * retailMultiplier) / 10_000) * 10) / 10
+            const autoCredits = microsToCredits(wholesaleMicros * retailMultiplier)
             return (
               <div key={modelId} className="td-field rate-card-item">
                 <span>{MODEL_FRIENDLY_NAMES[modelId] || modelId}</span>
@@ -129,7 +129,7 @@ export function RateCardModal({ onClose, onSaved }) {
                       <em>$</em>
                       <input
                         type="number"
-                        step="0.001"
+                        step="0.000001"
                         min="0"
                         aria-label={`${modelId} 批发美元单价`}
                         disabled={!canEdit || busy}
@@ -143,14 +143,14 @@ export function RateCardModal({ onClose, onSaved }) {
                     <em>⚡</em>
                     <input
                       type="number"
-                      step="0.5"
+                      step="0.0001"
                       min="0"
                       aria-label={`${modelId} 客户算力点单价`}
                       disabled={!canEdit || busy}
                       placeholder={canViewUsd ? `自动 ${autoCredits}` : ''}
                       value={canViewUsd
                         ? (creditRatesDraft[modelId] ?? '')
-                        : (creditRatesDraft[modelId] ?? String(Math.round(((Number(retailRates[modelId]) || 0) / 10_000) * 10) / 10))}
+                        : (creditRatesDraft[modelId] ?? String(microsToCredits(retailRates[modelId])))}
                       onChange={(e) => setCreditRatesDraft((curr) => ({ ...curr, [modelId]: e.target.value }))}
                     />
                     <small>点/张</small>
@@ -224,6 +224,7 @@ export function TodayStatusBadge({ summary, canEditRateCard = false, onOpenRateC
               </small>
               <small>
                 今日已出图 {imageCount} 张（消耗 {formatCreditsFromMicros(todayMicros)}）
+                {summary?.reservedMicros > 0 && ` · 处理中预留 ${formatCreditsFromMicros(summary.reservedMicros)}`}
               </small>
             </div>
           ) : (
@@ -261,15 +262,16 @@ export default function TodayStatusStrip() {
 
 export function PeakApprovalModal({ estimate, showUsd = false, onConfirm, onCancel }) {
   if (!estimate) return null
-  const peakText = showUsd ? estimate.singlePeakFormatted : formatCreditsFromMicros(estimate.singlePeakMicros)
-  const totalText = showUsd ? estimate.totalFormatted : formatCreditsFromMicros(estimate.totalMicros)
+  const localUsd = showUsd && !estimate.label
+  const peakText = localUsd ? estimate.singlePeakFormatted : formatCreditsFromMicros(estimate.singlePeakMicros)
+  const totalText = localUsd ? estimate.totalFormatted : formatCreditsFromMicros(estimate.totalMicros)
   return (
     <WorkflowModal label="高消耗任务峰值确认" onClose={onCancel}>
       <section className="workflow-dialog rename-dialog">
         <header className="td-modal-header">
           <div>
             <h2>高消耗任务确认</h2>
-            <p>本次单笔峰值达 {peakText}（总预估 {totalText}，共 {estimate.imageCount} 张）。</p>
+            <p>本次单笔峰值达 {peakText}（{estimate.label ? '总上限' : '总预估'} {totalText}，共 {estimate.imageCount} 张）。</p>
           </div>
           <button type="button" className="td-close-btn" aria-label="关闭" onClick={onCancel}>×</button>
         </header>

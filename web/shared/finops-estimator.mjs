@@ -64,6 +64,24 @@ export function singleImageEstimateMicros({ model, capabilityModel, size = '1024
   return Math.round((base * qBps * rBps) / (10000 * 10000))
 }
 
+export function normalizeImageCount(value) {
+  const count = Number.parseInt(String(value ?? '1'), 10)
+  return Number.isFinite(count) ? Math.max(1, Math.min(10, count)) : 1
+}
+
+// The UI and server both round the unit price once, then multiply by whole images.
+// This is a retail ceiling, never a way for the client to set a lower rate.
+export function quoteImageRequest(request, { retailRates, ratesRevision, defaultRetailMicros } = {}) {
+  if (!retailRates || !Number.isSafeInteger(ratesRevision)) throw new Error('尚未获取算力报价，请刷新后再提交。')
+  const unitMicros = singleImageEstimateMicros({
+    ...request, rateOverrides: retailRates, customPricingMicros: defaultRetailMicros,
+  })
+  return {
+    expectedRatesRevision: ratesRevision,
+    expectedMaxTotalMicros: unitMicros * normalizeImageCount(request.n ?? request.count),
+  }
+}
+
 export function formatUsdFromMicros(micros) {
   const safe = Math.max(0, Math.round(Number(micros) || 0))
   const dollars = safe / USD_MICROS
@@ -79,9 +97,7 @@ export function usdToMicros(usd) {
 
 export function microsToCredits(micros) {
   const safe = Math.max(0, Number(micros) || 0)
-  const raw = safe / CREDIT_MICROS
-  const rounded = Math.round(raw * 10) / 10
-  return Number.isInteger(rounded) ? rounded : rounded
+  return Math.round(safe) / CREDIT_MICROS
 }
 
 export function creditsToMicros(credits) {
@@ -92,9 +108,7 @@ export function creditsToMicros(credits) {
 
 export function formatCreditsFromMicros(micros, unit = '算力点') {
   const credits = microsToCredits(micros)
-  const text = Number.isInteger(credits)
-    ? credits.toLocaleString('en-US')
-    : credits.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  const text = credits.toLocaleString('en-US', { maximumFractionDigits: 4 })
   return unit ? `${text} ${unit}` : text
 }
 
@@ -112,7 +126,7 @@ export function estimateTaskCost({
   monthlyBudgetMicros = 0,
 } = {}) {
   const normalizedRequests = requests.map((req) => {
-    const count = Math.max(1, Math.min(10, Number(req.count || req.n || 1)))
+    const count = normalizeImageCount(req.count ?? req.n)
     const unitMicros = singleImageEstimateMicros({ ...req, rateOverrides: req.rateOverrides || rateOverrides })
     const requestMicros = unitMicros * count
     return {
@@ -172,9 +186,11 @@ export function reconcileUsageCost({
   customPricingMicros = null,
   rateOverrides = null,
 } = {}) {
-  const safeCount = Math.max(1, Number(count) || 1)
+  const safeCount = Math.max(0, Number(count) || 0)
   if (upstreamUsage && typeof upstreamUsage === 'object') {
-    if (Number.isFinite(Number(upstreamUsage.cost_usd)) && Number(upstreamUsage.cost_usd) >= 0) {
+    const reported = upstreamUsage.cost_usd
+    if ((typeof reported === 'number' || (typeof reported === 'string' && reported.trim())) &&
+        Number.isFinite(Number(reported)) && Number(reported) >= 0) {
       const settledMicros = usdToMicros(Number(upstreamUsage.cost_usd))
       return {
         settledMicros,
@@ -184,12 +200,13 @@ export function reconcileUsageCost({
       }
     }
     const inputTokens = Number(upstreamUsage.input_tokens ?? upstreamUsage.prompt_tokens ?? 0)
-    const outputTokens = Number(upstreamUsage.output_tokens ?? upstreamUsage.completion_tokens ?? 0)
-    const totalTokens = Number(upstreamUsage.total_tokens ?? (inputTokens + outputTokens))
-    if (totalTokens > 0) {
+    const reportedOutput = upstreamUsage.output_tokens ?? upstreamUsage.completion_tokens
+    const totalTokens = Number(upstreamUsage.total_tokens ?? (inputTokens + Number(reportedOutput ?? 0)))
+    const outputTokens = Number(reportedOutput ?? Math.max(0, totalTokens - inputTokens))
+    if (totalTokens > 0 && [totalTokens, inputTokens, outputTokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
       // Standard multimodal image token billing ($5 / 1M input tokens, $40 / 1M output image tokens)
       const inMicros = Math.round(Math.max(0, inputTokens) * 5)
-      const outMicros = Math.round(Math.max(0, outputTokens || totalTokens) * 40)
+      const outMicros = Math.round(outputTokens * 40)
       const settledMicros = Math.max(1_000, inMicros + outMicros)
       return {
         settledMicros,

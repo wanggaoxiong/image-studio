@@ -63,7 +63,7 @@ export function parseDataImageUrl(dataUrl) {
 
 export function fingerprintDataImageUrl(str) {
   if (typeof str !== 'string' || !str.startsWith('data:image/')) return ''
-  return `${str.length}:${str.slice(0, 64)}:${str.slice(-64)}`
+  return sha256Hex(str)
 }
 
 /**
@@ -142,7 +142,7 @@ export function buildS3SigV4Headers({
  * Content-Addressable Multi-Tenant Blob Store:
  * - Strips multi-MB Base64 PNGs out of SQLite `core_oltp.db` into `/data/blobs/<tenant>/<sha256>.png`
  *   AND/OR replicates seamlessly to Cloudflare R2 / S3 (`R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`).
- * - Enables stateless multi-VM horizontal scaling with $0 Cloudflare R2 egress fees!
+ * - Replicates assets independently of the single-writer SQLite ledger.
  */
 export function createBlobStore({
   rootDir,
@@ -185,8 +185,8 @@ export function createBlobStore({
     const filename = `${hash}.${ext}`
     const localFile = resolveLocalPath(safeNs, filename)
 
-    if (!fs.existsSync(localFile)) {
-      const tmp = `${localFile}.${process.pid}.${Date.now()}.tmp`
+    if (!fs.existsSync(localFile) || sha256Hex(await fsp.readFile(localFile)) !== hash) {
+      const tmp = `${localFile}.${crypto.randomUUID()}.tmp`
       await fsp.writeFile(tmp, parsed.buffer, { mode: 0o600 })
       await fsp.rename(tmp, localFile)
     }
@@ -223,7 +223,8 @@ export function createBlobStore({
     const localFile = resolveLocalPath(info.namespace, info.filename)
     if (fs.existsSync(localFile)) {
       const buffer = await fsp.readFile(localFile)
-      return { buffer, mimeType: info.mimeType }
+      if (sha256Hex(buffer) === info.filename.slice(0, 64)) return { buffer, mimeType: info.mimeType }
+      if (!r2Configured) throw Object.assign(new Error('本地素材完整性校验失败，请从备份恢复。'), { status: 503 })
     }
 
     if (r2Configured) {
@@ -243,8 +244,9 @@ export function createBlobStore({
       })
       if (res.ok) {
         const buffer = Buffer.from(await res.arrayBuffer())
+        if (sha256Hex(buffer) !== info.filename.slice(0, 64)) throw Object.assign(new Error('对象存储素材完整性校验失败。'), { status: 503 })
         // Populate local read-through disk cache atomically
-        const tmp = `${localFile}.${process.pid}.${Date.now()}.tmp`
+        const tmp = `${localFile}.${crypto.randomUUID()}.tmp`
         await fsp.writeFile(tmp, buffer, { mode: 0o600 }).catch(() => {})
         await fsp.rename(tmp, localFile).catch(() => {})
         return { buffer, mimeType: info.mimeType }
@@ -303,7 +305,8 @@ export function createBlobStore({
     for (const [k, v] of Object.entries(workspaceObj)) {
       if (typeof v === 'string' && isBlobUri(v)) {
         const dataUrl = await resolveToDataUrl(v)
-        if (dataUrl && Array.isArray(pointerCollector)) {
+        if (!dataUrl) throw Object.assign(new Error('项目引用的素材缺失，已停止加载以保护原项目。'), { status: 503 })
+        if (Array.isArray(pointerCollector)) {
           pointerCollector.push({ fp: fingerprintDataImageUrl(dataUrl), blobUri: v })
         }
         out[k] = dataUrl
@@ -316,7 +319,29 @@ export function createBlobStore({
     return out
   }
 
+  // Only image fields are references. Never interpret arbitrary supplier text/usage as object keys.
+  async function loadReceipt(receipt) {
+    if (!receipt?.images) return receipt
+    const images = await Promise.all(receipt.images.map(async image => {
+      const dataUrl = await resolveToDataUrl(image.dataUrl)
+      if (!dataUrl) throw Object.assign(new Error('交付素材暂不可用，请联系管理员核对，不要重复提交。'), { status: 503 })
+      return { ...image, dataUrl }
+    }))
+    return { ...receipt, images }
+  }
+
+  async function storeReceipt(receipt, namespace) {
+    const images = await Promise.all(receipt.images.map(async image => {
+      const uri = await putDataUrl(image.dataUrl, namespace)
+      if (!parseBlobUri(uri)) throw new Error('成果未写入对象存储。')
+      return { ...image, dataUrl: uri }
+    }))
+    return { ...receipt, images }
+  }
+
   return {
+    loadReceipt,
+    storeReceipt,
     driver: r2Configured ? 'cloudflare-r2' : 'local-cas',
     r2Configured,
     putDataUrl,

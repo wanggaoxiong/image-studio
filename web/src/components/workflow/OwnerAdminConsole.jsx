@@ -149,7 +149,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
           seedCreditsUsd: ((ov.settings.seedTrialCreditsMicros ?? 300000) / 1_000_000).toFixed(2),
         })
       }
-      if (ov.guardian?.activeJob) setActiveJob(ov.guardian.activeJob)
+      if (ov.guardian?.activeJob || ov.guardian?.lastJob) setActiveJob(ov.guardian.activeJob || ov.guardian.lastJob)
       if (provRes.ok) {
         const pd = await provRes.json()
         setCustomModels(pd.customModels || [])
@@ -290,6 +290,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
   }
 
   function pollGuardianJob(jobId) {
+    const started = Date.now()
     clearInterval(pollTimer.current)
     pollTimer.current = setInterval(async () => {
       try {
@@ -303,8 +304,9 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
           }
         }
       } catch {
-        clearInterval(pollTimer.current)
+        // The app container may be restarting; keep checking the same transition.
       }
+      if (Date.now() - started > 360_000) { clearInterval(pollTimer.current); setNotice('升级结果未确认，请刷新核对。') }
     }, 1200)
   }
 
@@ -829,6 +831,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
     setTimeout(() => URL.revokeObjectURL(url), 400)
   }
 
+  const ops = overview?.operations
   const vInfo = overview?.versionInfo
   const ledgerSummary = cockpit?.business?.ledgerSummary || {}
   const customers = cockpit?.business?.customers || []
@@ -1431,6 +1434,13 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
 
           {tab === 'sre' && (
             <div className="td-section-stack">
+              {ops && <section className="td-card">
+                <strong>交付与恢复 · 最近 24 小时</strong>
+                <p>计费 {ops.billedImages} 张 · 部分交付 {ops.partial} 单 · 主动停止 {ops.stopped} 单 · 失败 {ops.failed} 单</p>
+                <p>当前预留 {ops.reservations} 笔 · 超过 15 分钟 {ops.staleReservations} 笔 · 待核对 {ops.needsReview} 笔</p>
+                {!!(ops.staleReservations || ops.needsReview) && <p className="td-error-note">请核对任务及账单，避免重复补单或直接改余额。</p>}
+                <small>上次启动处理中断任务 {ops.bootRecovery.recoveredJobs} 个，释放预留 {ops.bootRecovery.refundedLedgers} 笔 · SQLite v{ops.schema}</small>
+              </section>}
               {vmCap && (
                 <>
                   <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))' }}>
@@ -1992,18 +2002,25 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
                 </div>
               </div>
 
+              {ops && <section className="td-card">
+                <strong>部署自检 · {ops.deployment.ok ? '配置检查通过' : '需要处理'} · {ops.storage}</strong>
+                {ops.deployment.errors.map(message => <p className="td-error-note" key={message}>{message}</p>)}
+                {ops.deployment.warnings.map(message => <p key={message}>{message}</p>)}
+                <p>{ops.draining ? '维护中' : `运行或排队 ${ops.activeJobs} 个 · 预留 ${ops.reservations} 笔`}。升级前请单独备份数据库和素材。</p>
+              </section>}
               {overview?.guardianConfigured ? (
                 <div className="td-card">
-                  <strong>CI/CD 容器平滑升级与探活失败秒级回滚</strong>
+                  <strong>容器升级与健康检查回滚</strong>
+                  {overview.guardian?.manualReview && <p role="alert">上次切换中断或尚未验证，请先人工核对运行镜像和备份。自动升级已暂停。</p>}
                   <div className="td-inline-upgrade">
                     <input
                       type="text"
                       value={targetImageDraft}
                       onChange={(e) => setTargetImageDraft(e.target.value)}
-                      placeholder="输入目标镜像，如 ghcr.io/wanggaoxiong/image-studio:v1.5.1"
+                      placeholder="输入目标镜像，如 ghcr.io/wanggaoxiong/image-studio:v1.6.0"
                     />
                     <button type="button" className="primary-btn" disabled={busy || !targetImageDraft.trim()} onClick={() => triggerUpgrade(targetImageDraft)}>
-                      一键平滑升级
+                      检查并升级
                     </button>
                     <button type="button" className="secondary-btn" disabled={busy || !overview?.guardian?.prevDigest} onClick={triggerRollback}>
                       回滚上一健康版
@@ -2017,7 +2034,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
                 </div>
               ) : (
                 <div className="td-subtle-note">
-                  提示：在 Ubuntu VM 使用 <code>deploy/ubuntu-install.sh</code> 或 <code>docker compose -f deploy/docker-compose.cloudflare.yml up -d</code> 启动后，推送 GitHub Release 即由 GHCR + Guardian Sidecar 自动无损迭代升级，探活失败自动秒级回滚。
+                  未连接升级服务。请先核对部署配置并测试备份恢复；默认不自动升级。
                 </div>
               )}
 

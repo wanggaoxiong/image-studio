@@ -550,6 +550,28 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
         `)
       },
     },
+    {
+      version: 7,
+      name: 'delivery_evidence_and_job_errors',
+      up: (db) => {
+        // For new generations image_count is the delivered count read by existing reports.
+        // NULL requested_image_count means legacy evidence: never guess what was delivered.
+        for (const field of ['requested_image_count', 'returned_image_count', 'billable_image_count']) {
+          if (!hasColumn(db, 'usage_ledger', field)) db.exec(`ALTER TABLE usage_ledger ADD COLUMN ${field} INTEGER`)
+        }
+        if (!hasColumn(db, 'generation_jobs', 'error_code')) {
+          db.exec("ALTER TABLE generation_jobs ADD COLUMN error_code TEXT NOT NULL DEFAULT ''")
+        }
+      },
+    },
+    {
+      version: 8,
+      name: 'project_job_recovery',
+      up(db) {
+        db.exec(`ALTER TABLE generation_jobs ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
+          CREATE INDEX idx_jobs_project ON generation_jobs(user_id, workspace_id, project_id, created_at DESC, id DESC);`)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
@@ -681,8 +703,9 @@ export function normalizeStudioMode(rawMode = process.env.STUDIO_MODE) {
 }
 
 export function describeDeploymentTopology(env = process.env) {
-  const dbDriver = env.DATABASE_URL ? 'postgres' : 'sqlite-wal'
-  const assetDriver = env.ASSET_STORAGE || (env.AZURE_STORAGE_ACCOUNT ? 'azure-blob' : env.S3_BUCKET ? 's3' : 'local-disk')
+  const dbDriver = 'sqlite-wal'
+  const assetDriver = ['ENDPOINT', 'BUCKET', 'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY'].every(key => env[`R2_${key}`] || env[`S3_${key}`])
+    ? 'cloudflare-r2' : 'local-cas'
   const managedIdentity = env.AZURE_USE_MANAGED_IDENTITY === '1' || Boolean(env.IDENTITY_ENDPOINT)
   return {
     studioMode: normalizeStudioMode(env.STUDIO_MODE),
@@ -887,10 +910,10 @@ export function createStudioDatabases(dataDir, options = {}) {
   }
 
   function checkpointAll() {
-    coreDb.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    telemetryDb.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    const flushed = [coreDb, telemetryDb].map(db => db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get())
     const check = coreDb.prepare('PRAGMA quick_check').get()
-    const ok = check?.quick_check === 'ok'
+    const ok = flushed.every(result => result.busy === 0) && check?.quick_check === 'ok' &&
+      telemetryDb.prepare('PRAGMA quick_check').get()?.quick_check === 'ok'
     return { ok, quickCheck: check?.quick_check || 'unknown', at: new Date().toISOString() }
   }
 
@@ -969,6 +992,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     model = 'gpt-image-2.5-flare',
     workflow = 'generate',
     imageCount = 1,
+    trackDelivery = false,
     size = '1024x1024',
     quality = 'auto',
     reservedMicros = 0,
@@ -976,7 +1000,10 @@ export function createStudioDatabases(dataDir, options = {}) {
   }) {
     const idem = String(idempotencyKey || generateSortableId('idem')).trim()
     const existing = coreDb.prepare('SELECT * FROM usage_ledger WHERE idempotency_key = ?').get(idem)
-    if (existing) return existing
+    if (existing) {
+      if (trackDelivery) throw Object.assign(new Error('原请求已有账单，请核对原任务，未再次调用模型。'), { status: 409 })
+      return existing
+    }
 
     const settings = getSystemSettings()
     const now = new Date()
@@ -1114,13 +1141,14 @@ export function createStudioDatabases(dataDir, options = {}) {
         INSERT INTO usage_ledger (
           id, idempotency_key, trace_id, user_id, workspace_id, billing_source, key_track, retail_multiplier, wallet_deducted_micros,
           deducted_promo_micros, deducted_monthly_micros, deducted_topup_micros,
-          status, provider, model, workflow, image_count, size, quality,
+          status, provider, model, workflow, image_count, requested_image_count, size, quality,
           reserved_usd_micros, settled_usd_micros, upstream_cost_micros, cost_source, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, 0, 0, 'declared_estimate', ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'declared_estimate', ?)
       `).run(
         id, idem, traceId, userId, String(workspaceId || ''), billingSource, String(keyTrack || billingSource), safeMult, walletDeducted,
         deductedPromo, deductedMonthly, deductedTopup,
-        provider, model, workflow, Math.max(1, Number(imageCount) || 1),
+        provider, model, workflow, trackDelivery ? 0 : Math.max(1, Number(imageCount) || 1),
+        trackDelivery ? imageCount : null,
         size || '1024x1024', quality || 'auto', safeMicros, nowIso,
       )
       coreDb.exec('COMMIT')
@@ -1131,15 +1159,43 @@ export function createStudioDatabases(dataDir, options = {}) {
     }
   }
 
-  function settleLedger(ledgerId, { settledMicros = 0, upstreamCostMicros = null, gatewayId = '', costSource = 'declared_estimate', usageSummary = null } = {}) {
+  function settleLedger(ledgerId, {
+    settledMicros = 0, upstreamCostMicros = null, gatewayId = '', costSource = 'declared_estimate',
+    usageSummary = null, delivery = null, jobId = '', outcome = null,
+  } = {}) {
     const safeCostSource = costSource === 'verified_usage' ? 'verified_usage' : 'declared_estimate'
-    const safeMicros = Math.max(0, Math.round(Number(settledMicros) || 0))
+    if (!Number.isSafeInteger(settledMicros) || settledMicros < 0) throw new Error('结算金额无效。')
+    const safeMicros = settledMicros
     const nowIso = new Date().toISOString()
+    // Serialize the receipt (including inline PNGs) before taking the SQLite write lock.
+    const receiptJson = jobId ? JSON.stringify(outcome) : null
 
     coreDb.exec('BEGIN IMMEDIATE')
     try {
       const existing = coreDb.prepare("SELECT * FROM usage_ledger WHERE id = ? AND status = 'reserved'").get(ledgerId)
+      if (!existing && (jobId || delivery)) throw new Error('请求已结算或预留已释放。')
       if (existing) {
+        const platform = existing.billing_source === 'platform'
+        if (platform && safeMicros > existing.reserved_usd_micros) throw new Error('平台结算不得超过预留金额。')
+        if (existing.requested_image_count !== null) {
+          const { requestedCount, returnedCount, deliveredCount, billableCount } = delivery || {}
+          if (requestedCount !== existing.requested_image_count ||
+              !Number.isSafeInteger(returnedCount) || !Number.isSafeInteger(deliveredCount) ||
+              deliveredCount < 1 || deliveredCount > Math.min(requestedCount, returnedCount) ||
+              billableCount !== (platform && safeMicros > 0 ? deliveredCount : 0)) {
+            throw new Error('交付数量无效，不能结算。')
+          }
+          if (platform && safeMicros !== (existing.reserved_usd_micros / requestedCount) * deliveredCount) {
+            throw new Error('实扣与交付张数及预留单价不符。')
+          }
+          if ((platform && !jobId) || (jobId && (
+            outcome?.jobId !== jobId || outcome?.images?.length !== deliveredCount ||
+            outcome?.delivery?.deliveredCount !== deliveredCount || outcome?.cost?.micros !== safeMicros ||
+            outcome?.cost?.chargedMicros !== (platform ? safeMicros : 0)
+          ))) {
+            throw new Error('缺少可保存的交付结果。')
+          }
+        }
         const mult = Math.max(1.0, Number(existing.retail_multiplier) || 1.0)
         const resolvedUpstreamCost = existing.billing_source === 'platform'
           ? (upstreamCostMicros !== null && upstreamCostMicros !== undefined
@@ -1154,75 +1210,50 @@ export function createStudioDatabases(dataDir, options = {}) {
 
         if (existing.workspace_id && finalWalletDeducted > 0) {
           const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(existing.workspace_id)
-          if (ws) {
-            const buckets = normalizeWorkspaceBuckets(ws)
-            const delta = safeMicros - finalWalletDeducted
-            if (delta < 0) {
-              // Reverse-waterfall refund: protect permanent paid `topup` first, then `monthly`, then `promo`!
-              let refundRem = Math.abs(delta)
-              const refTopup = Math.min(finalTopup, refundRem)
-              refundRem -= refTopup
-              const refMonthly = Math.min(finalMonthly, refundRem)
-              refundRem -= refMonthly
-              const refPromo = Math.min(finalPromo, refundRem)
-              refundRem -= refPromo
+          if (!ws || safeMicros > finalWalletDeducted) throw new Error('钱包预留与账单不符，不能结算。')
+          const buckets = normalizeWorkspaceBuckets(ws)
+          const delta = safeMicros - finalWalletDeducted
+          if (delta < 0) {
+            // Reverse-waterfall refund: protect permanent paid `topup` first, then `monthly`, then `promo`!
+            let refundRem = Math.abs(delta)
+            const refTopup = Math.min(finalTopup, refundRem)
+            refundRem -= refTopup
+            const refMonthly = Math.min(finalMonthly, refundRem)
+            refundRem -= refMonthly
+            const refPromo = Math.min(finalPromo, refundRem)
 
-              finalTopup -= refTopup
-              finalMonthly -= refMonthly
-              finalPromo -= refPromo
-              finalWalletDeducted = finalPromo + finalMonthly + finalTopup
+            finalTopup -= refTopup
+            finalMonthly -= refMonthly
+            finalPromo -= refPromo
+            finalWalletDeducted = finalPromo + finalMonthly + finalTopup
 
-              const nextPromo = buckets.promo + refPromo
-              const nextMonthly = buckets.monthly + refMonthly
-              const nextTopup = buckets.topup + refTopup
-              const nextTotal = nextPromo + nextMonthly + nextTopup
-              coreDb.prepare(`
-                UPDATE workspaces
-                SET credit_balance_micros = ?,
-                    promo_credits_micros = ?,
-                    monthly_credits_micros = ?,
-                    topup_credits_micros = ?,
-                    total_consumed_micros = total_consumed_micros + ?,
-                    updated_at = ?
-                WHERE id = ?
-              `).run(nextTotal, nextPromo, nextMonthly, nextTopup, finalWalletDeducted, nowIso, existing.workspace_id)
-            } else if (delta > 0) {
-              const extra = deductWaterfallFromBuckets(buckets, delta)
-              finalPromo += extra.fromPromo
-              finalMonthly += extra.fromMonthly
-              finalTopup += extra.fromTopup
-              finalWalletDeducted += extra.deducted
-              coreDb.prepare(`
-                UPDATE workspaces
-                SET credit_balance_micros = ?,
-                    promo_credits_micros = ?,
-                    monthly_credits_micros = ?,
-                    topup_credits_micros = ?,
-                    total_consumed_micros = total_consumed_micros + ?,
-                    updated_at = ?
-                WHERE id = ?
-              `).run(
-                extra.nextBuckets.total,
-                extra.nextBuckets.promo,
-                extra.nextBuckets.monthly,
-                extra.nextBuckets.topup,
-                finalWalletDeducted,
-                nowIso,
-                existing.workspace_id,
-              )
-            } else {
-              coreDb.prepare(`
-                UPDATE workspaces
-                SET total_consumed_micros = total_consumed_micros + ?,
-                    updated_at = ?
-                WHERE id = ?
-              `).run(finalWalletDeducted, nowIso, existing.workspace_id)
-            }
+            const nextPromo = buckets.promo + refPromo
+            const nextMonthly = buckets.monthly + refMonthly
+            const nextTopup = buckets.topup + refTopup
+            const nextTotal = nextPromo + nextMonthly + nextTopup
+            coreDb.prepare(`
+              UPDATE workspaces
+              SET credit_balance_micros = ?,
+                  promo_credits_micros = ?,
+                  monthly_credits_micros = ?,
+                  topup_credits_micros = ?,
+                  total_consumed_micros = total_consumed_micros + ?,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(nextTotal, nextPromo, nextMonthly, nextTopup, finalWalletDeducted, nowIso, existing.workspace_id)
+          } else {
+            coreDb.prepare(`
+              UPDATE workspaces
+              SET total_consumed_micros = total_consumed_micros + ?,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(finalWalletDeducted, nowIso, existing.workspace_id)
           }
         }
         coreDb.prepare(`
           UPDATE usage_ledger
           SET status = 'settled',
+              image_count = ?, returned_image_count = ?, billable_image_count = ?,
               settled_usd_micros = ?,
               upstream_cost_micros = ?,
               wallet_deducted_micros = ?,
@@ -1235,6 +1266,7 @@ export function createStudioDatabases(dataDir, options = {}) {
               settled_at = ?
           WHERE id = ? AND status = 'reserved'
         `).run(
+          delivery?.deliveredCount ?? existing.image_count, delivery?.returnedCount ?? null, delivery?.billableCount ?? null,
           safeMicros,
           resolvedUpstreamCost,
           finalWalletDeducted,
@@ -1247,50 +1279,65 @@ export function createStudioDatabases(dataDir, options = {}) {
           nowIso,
           ledgerId,
         )
+        if (jobId) {
+          const stage = delivery.partial ? `部分完成 · 已交付 ${delivery.deliveredCount}/${delivery.requestedCount} 张` : '已完成'
+          const saved = coreDb.prepare(`
+            UPDATE generation_jobs SET status = 'succeeded', stage = ?, result_json = ?,
+              error_message = '', error_code = '', updated_at = ?, finished_at = ?
+            WHERE id = ? AND user_id = ? AND workspace_id = ? AND idempotency_key = ?
+              AND status IN ('queued','running')
+          `).run(stage, receiptJson, nowIso, nowIso, jobId, existing.user_id, existing.workspace_id, existing.idempotency_key)
+          if (saved.changes !== 1) throw new Error('交付结果未保存，任务与预留记录不匹配。')
+        }
       }
+      const settled = coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
       coreDb.exec('COMMIT')
+      return settled
     } catch (err) {
       coreDb.exec('ROLLBACK')
       throw err
     }
-    return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
   }
 
-  function releaseLedger(ledgerId, reason = 'upstream_failed') {
+  function releaseLedger(ledgerId, reason = 'upstream_failed', {
+    returnedCount = null, upstreamCostMicros = 0, costSource = 'declared_estimate', gatewayId = '', usageSummary = null,
+  } = {}) {
     const nowIso = new Date().toISOString()
-    coreDb.exec('BEGIN IMMEDIATE')
+    coreDb.exec('SAVEPOINT release_ledger')
     try {
       const existing = coreDb.prepare("SELECT * FROM usage_ledger WHERE id = ? AND status = 'reserved'").get(ledgerId)
       if (existing) {
         const refund = Number(existing.wallet_deducted_micros || 0)
         if (existing.workspace_id && refund > 0) {
           const ws = coreDb.prepare('SELECT * FROM workspaces WHERE id = ?').get(existing.workspace_id)
-          if (ws) {
-            const buckets = normalizeWorkspaceBuckets(ws)
-            const refPromo = Number(existing.deducted_promo_micros || 0)
-            const refMonthly = Number(existing.deducted_monthly_micros || 0)
-            const refTopup = Number(existing.deducted_topup_micros || 0)
-            const sumBuckets = refPromo + refMonthly + refTopup
-            const extraTopup = sumBuckets === refund ? 0 : Math.max(0, refund - sumBuckets)
-            const nextPromo = buckets.promo + refPromo
-            const nextMonthly = buckets.monthly + refMonthly
-            const nextTopup = buckets.topup + refTopup + extraTopup
-            coreDb.prepare(`
-              UPDATE workspaces
-              SET credit_balance_micros = ?,
-                  promo_credits_micros = ?,
-                  monthly_credits_micros = ?,
-                  topup_credits_micros = ?,
-                  updated_at = ?
-              WHERE id = ?
-            `).run(nextPromo + nextMonthly + nextTopup, nextPromo, nextMonthly, nextTopup, nowIso, existing.workspace_id)
-          }
+          if (!ws) throw new Error('找不到原钱包，预留待核对。')
+          const buckets = normalizeWorkspaceBuckets(ws)
+          const refPromo = Number(existing.deducted_promo_micros || 0)
+          const refMonthly = Number(existing.deducted_monthly_micros || 0)
+          const refTopup = Number(existing.deducted_topup_micros || 0)
+          const sumBuckets = refPromo + refMonthly + refTopup
+          const extraTopup = sumBuckets === refund ? 0 : Math.max(0, refund - sumBuckets)
+          const nextPromo = buckets.promo + refPromo
+          const nextMonthly = buckets.monthly + refMonthly
+          const nextTopup = buckets.topup + refTopup + extraTopup
+          coreDb.prepare(`
+            UPDATE workspaces
+            SET credit_balance_micros = ?,
+                promo_credits_micros = ?,
+                monthly_credits_micros = ?,
+                topup_credits_micros = ?,
+                updated_at = ?
+            WHERE id = ?
+          `).run(nextPromo + nextMonthly + nextTopup, nextPromo, nextMonthly, nextTopup, nowIso, existing.workspace_id)
         }
         coreDb.prepare(`
           UPDATE usage_ledger
           SET status = 'released',
+              image_count = CASE WHEN requested_image_count IS NULL THEN image_count ELSE 0 END,
+              returned_image_count = ?,
+              billable_image_count = CASE WHEN requested_image_count IS NULL THEN NULL ELSE 0 END,
               settled_usd_micros = 0,
-              upstream_cost_micros = 0,
+              upstream_cost_micros = ?, cost_source = ?, gateway_id = ?, usage_json = ?,
               wallet_deducted_micros = 0,
               deducted_promo_micros = 0,
               deducted_monthly_micros = 0,
@@ -1298,11 +1345,15 @@ export function createStudioDatabases(dataDir, options = {}) {
               release_reason = ?,
               settled_at = ?
           WHERE id = ? AND status = 'reserved'
-        `).run(String(reason || '').slice(0, 200), nowIso, ledgerId)
+        `).run(
+          returnedCount, existing.billing_source === 'platform' ? upstreamCostMicros : 0,
+          costSource === 'verified_usage' ? 'verified_usage' : 'declared_estimate',
+          gatewayId, JSON.stringify(usageSummary || {}), String(reason || '').slice(0, 200), nowIso, ledgerId,
+        )
       }
-      coreDb.exec('COMMIT')
+      coreDb.exec('RELEASE release_ledger')
     } catch (err) {
-      coreDb.exec('ROLLBACK')
+      coreDb.exec('ROLLBACK TO release_ledger; RELEASE release_ledger')
       throw err
     }
     return coreDb.prepare('SELECT * FROM usage_ledger WHERE id = ?').get(ledgerId)
@@ -1544,16 +1595,18 @@ export function createStudioDatabases(dataDir, options = {}) {
       SELECT
         COUNT(*) FILTER (WHERE status = 'settled') AS completedCount,
         COALESCE(SUM(CASE WHEN status = 'settled' THEN image_count ELSE 0 END), 0) AS imageCount,
-        COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS todayMicros,
-        COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE reserved_usd_micros END), 0) AS maxSinglePeakMicros
+        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source != 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS todayMicros,
+        COALESCE(SUM(CASE WHEN status = 'reserved' AND billing_source != 'byok' THEN reserved_usd_micros ELSE 0 END), 0) AS reservedMicros,
+        COALESCE(MAX(CASE WHEN status = 'settled' AND billing_source != 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS maxSinglePeakMicros
       FROM usage_ledger
       WHERE created_at >= ? ${extraWhere}
     `).get(...paramsDay)
 
     const monthRow = coreDb.prepare(`
-      SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS monthMicros
+      SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS monthMicros,
+        COALESCE(SUM(CASE WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS monthReservedMicros
       FROM usage_ledger
-      WHERE created_at >= ? ${extraWhere}
+      WHERE created_at >= ? AND billing_source != 'byok' ${extraWhere}
     `).get(...paramsMonth)
 
     const wsRow = workspaceId
@@ -1591,7 +1644,9 @@ export function createStudioDatabases(dataDir, options = {}) {
       completedCount: Number(dayRow?.completedCount || 0),
       imageCount: Number(dayRow?.imageCount || 0),
       todayMicros: Number(dayRow?.todayMicros || 0),
+      reservedMicros: Number(dayRow?.reservedMicros || 0),
       monthMicros: Number(monthRow?.monthMicros || 0),
+      monthReservedMicros: Number(monthRow?.monthReservedMicros || 0),
       maxSinglePeakMicros: Number(dayRow?.maxSinglePeakMicros || 0),
       dailyBudgetMicros: settings.dailyBudgetMicros,
       monthlyBudgetMicros: settings.monthlyBudgetMicros,
@@ -1644,7 +1699,7 @@ export function createStudioDatabases(dataDir, options = {}) {
         COALESCE(SUM(CASE WHEN status = 'settled' AND cost_source = 'verified_usage' THEN settled_usd_micros ELSE 0 END), 0) AS verifiedUsageMicros,
         COALESCE(SUM(CASE WHEN status = 'settled' AND cost_source = 'declared_estimate' THEN settled_usd_micros ELSE 0 END), 0) AS declaredEstimateMicros,
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS byokSettledMicros,
-        COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE reserved_usd_micros END), 0) AS maxSinglePeakMicros
+        COALESCE(MAX(CASE WHEN status = 'settled' THEN settled_usd_micros ELSE 0 END), 0) AS maxSinglePeakMicros
       FROM usage_ledger
       WHERE created_at >= ?
     `).get(sinceIso)
@@ -1678,6 +1733,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     const recentLedger = coreDb.prepare(`
       SELECT id, trace_id AS traceId, user_id AS userId, billing_source AS billingSource, status,
              provider, model, workflow, image_count AS imageCount, size, quality,
+             requested_image_count AS requestedCount, returned_image_count AS returnedCount, billable_image_count AS billableCount,
              settled_usd_micros AS settledMicros, cost_source AS costSource, created_at AS createdAt
       FROM usage_ledger
       ORDER BY created_at DESC
@@ -1715,7 +1771,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     const rows = workspaceId
       ? coreDb.prepare(`
           SELECT id, trace_id, user_id, workspace_id, billing_source, key_track, status, provider, model, workflow,
-                 image_count, size, quality, reserved_usd_micros, settled_usd_micros,
+                 image_count, requested_image_count, returned_image_count, billable_image_count, size, quality, reserved_usd_micros, settled_usd_micros,
                  cost_source, created_at, settled_at
           FROM usage_ledger
           WHERE created_at >= ? AND workspace_id = ?
@@ -1724,7 +1780,7 @@ export function createStudioDatabases(dataDir, options = {}) {
         `).all(sinceIso, workspaceId)
       : coreDb.prepare(`
           SELECT id, trace_id, user_id, workspace_id, billing_source, key_track, status, provider, model, workflow,
-                 image_count, size, quality, reserved_usd_micros, settled_usd_micros,
+                 image_count, requested_image_count, returned_image_count, billable_image_count, size, quality, reserved_usd_micros, settled_usd_micros,
                  cost_source, created_at, settled_at
           FROM usage_ledger
           WHERE created_at >= ?
@@ -1742,7 +1798,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       'Provider',
       '模型',
       '工作流',
-      '张数',
+      '交付张数(旧账为原值)',
       '尺寸',
       '质量',
       '成本核验类型',
@@ -1750,6 +1806,9 @@ export function createStudioDatabases(dataDir, options = {}) {
       '实结金额(USD)',
       '空间ID',
       '密钥轨道',
+      '请求张数',
+      '返回条目数',
+      '平台计费张数',
     ]
     const lines = [headers.join(',')]
     for (const r of rows) {
@@ -1771,11 +1830,14 @@ export function createStudioDatabases(dataDir, options = {}) {
         r.image_count,
         r.size,
         r.quality,
-        r.cost_source === 'verified_usage' ? '上游官方实测' : '目录标准估价',
-        ((Number(r.reserved_usd_micros) || 0) / 1_000_000).toFixed(4),
-        ((Number(r.settled_usd_micros) || 0) / 1_000_000).toFixed(4),
+        r.cost_source === 'verified_usage' ? '依据上游用量' : '目录标准估价',
+        ((Number(r.reserved_usd_micros) || 0) / 1_000_000).toFixed(6),
+        ((Number(r.settled_usd_micros) || 0) / 1_000_000).toFixed(6),
         r.workspace_id || '',
         r.key_track || 'default',
+        r.requested_image_count ?? '未知',
+        r.returned_image_count ?? '未知',
+        r.billable_image_count ?? '未知',
       ].map(escapeCsvCell).join(','))
     }
     return `\uFEFF${lines.join('\r\n')}\r\n`
@@ -1784,29 +1846,27 @@ export function createStudioDatabases(dataDir, options = {}) {
   // --- Persistent Stateless Async Job Queue & Crash Self-Healing ---
   function recoverInterruptedJobsOnBoot() {
     const nowIso = new Date().toISOString()
-    let recoveredJobs = 0
     let refundedLedgers = 0
-    coreDb.exec('BEGIN IMMEDIATE')
-    try {
-      recoveredJobs = Number(coreDb.prepare(`
-        UPDATE generation_jobs
-        SET status = 'failed',
-            stage = '服务重启中断',
-            error_message = '服务滚动升级或重启中断了在途请求，预冻结额度已自动全额退回，请重新提交。',
-            updated_at = ?,
-            finished_at = ?
-        WHERE status IN ('queued', 'running')
-      `).run(nowIso, nowIso).changes || 0)
-      coreDb.exec('COMMIT')
-    } catch {
-      coreDb.exec('ROLLBACK')
-    }
-
+    // Release first: a second interruption must never leave a completed-refund message
+    // on a wallet which is still frozen. A settled pre-v7 job needs reconciliation.
     const danglingLedgers = coreDb.prepare("SELECT id FROM usage_ledger WHERE status = 'reserved'").all()
     for (const row of danglingLedgers) {
-      releaseLedger(row.id, 'server_boot_auto_refund')
-      refundedLedgers += 1
+      if (releaseLedger(row.id, 'server_boot_auto_refund')?.status === 'released') refundedLedgers += 1
     }
+    const recoveredJobs = Number(coreDb.prepare(`
+      UPDATE generation_jobs AS j SET status = 'failed',
+        stage = CASE WHEN l.status = 'settled' THEN '结算待核对' ELSE '服务重启中断' END,
+        error_code = CASE WHEN l.status = 'settled' THEN 'RECONCILIATION_REQUIRED' ELSE 'INTERRUPTED' END,
+        error_message = CASE
+          WHEN l.status = 'settled' THEN '原任务已有结算记录，但结果未保存。请联系管理员核对，勿重复提交。'
+          WHEN l.status = 'released' THEN '服务重启中断了生成，平台预留已释放。'
+          ELSE '服务重启中断了排队任务，未发生平台结算。'
+        END, updated_at = ?, finished_at = ?
+      FROM (SELECT g.id AS job_id, u.status FROM generation_jobs g LEFT JOIN usage_ledger u
+        ON u.idempotency_key = g.idempotency_key AND u.user_id = g.user_id AND u.workspace_id = g.workspace_id
+        WHERE g.status IN ('queued', 'running')) AS l
+      WHERE j.id = l.job_id
+    `).run(nowIso, nowIso).changes)
     return { recoveredJobs, refundedLedgers }
   }
 
@@ -1816,6 +1876,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     try { result = row.result_json ? JSON.parse(row.result_json) : null } catch { result = null }
     return {
       jobId: row.id,
+      projectId: row.project_id || '',
       idempotencyKey: row.idempotency_key,
       userId: row.user_id,
       workspaceId: row.workspace_id || '',
@@ -1825,14 +1886,19 @@ export function createStudioDatabases(dataDir, options = {}) {
       stage: row.stage,
       result,
       error: row.error_message || '',
+      errorCode: row.error_code || '',
       createdAt: row.created_at,
       finishedAt: row.finished_at || null,
     }
   }
 
-  function createOrReusePersistentJob({ userId, workspaceId = '', idempotencyKey, mode = 'generate', priority = 10 }) {
+  function createOrReusePersistentJob({ userId, workspaceId = '', idempotencyKey, mode = 'generate', priority = 10, projectId = '' }) {
     const idem = String(idempotencyKey || generateSortableId('idem')).trim()
     const existing = coreDb.prepare('SELECT * FROM generation_jobs WHERE user_id = ? AND idempotency_key = ?').get(userId, idem)
+    if (typeof projectId !== 'string' || projectId.length > 160) throw Object.assign(new Error('项目编号无效'), { status: 400 })
+    if (existing && (existing.workspace_id !== workspaceId || existing.mode !== mode || existing.project_id !== projectId)) {
+      throw Object.assign(new Error('原任务所属空间或类型不同，未提交新任务。'), { status: 409 })
+    }
     if (existing) {
       return { job: mapJobRow(existing), created: false }
     }
@@ -1840,23 +1906,25 @@ export function createStudioDatabases(dataDir, options = {}) {
     const nowIso = new Date().toISOString()
     coreDb.prepare(`
       INSERT INTO generation_jobs (
-        id, idempotency_key, user_id, workspace_id, mode, priority, status, stage, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'queued', '排队调度中', ?, ?)
-    `).run(id, idem, userId, String(workspaceId || ''), mode, Number(priority) || 10, nowIso, nowIso)
+        id, idempotency_key, user_id, workspace_id, mode, priority, status, stage, created_at, updated_at, project_id
+      ) VALUES (?, ?, ?, ?, ?, ?, 'queued', '排队调度中', ?, ?, ?)
+    `).run(id, idem, userId, String(workspaceId || ''), mode, Number(priority) || 10, nowIso, nowIso, projectId)
     return { job: mapJobRow(coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(id)), created: true }
   }
 
-  function updatePersistentJob(jobId, { status, stage, result, error }) {
+  function updatePersistentJob(jobId, { status, stage, result, error, errorCode }) {
     const nowIso = new Date().toISOString()
     const isTerminal = status === 'succeeded' || status === 'failed'
     const row = coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(jobId)
     if (!row) return null
+    if (row.status === 'succeeded' || row.status === 'failed') return mapJobRow(row)
     coreDb.prepare(`
       UPDATE generation_jobs
       SET status = ?,
           stage = ?,
           result_json = ?,
           error_message = ?,
+          error_code = ?,
           updated_at = ?,
           finished_at = ?
       WHERE id = ?
@@ -1865,11 +1933,46 @@ export function createStudioDatabases(dataDir, options = {}) {
       stage || row.stage,
       result !== undefined ? JSON.stringify(result) : row.result_json,
       error !== undefined ? String(error || '').slice(0, 500) : row.error_message,
+      errorCode !== undefined ? String(errorCode || '').slice(0, 80) : row.error_code,
       nowIso,
       isTerminal ? nowIso : row.finished_at,
       jobId,
     )
     return mapJobRow(coreDb.prepare('SELECT * FROM generation_jobs WHERE id = ?').get(jobId))
+  }
+
+  // List only lightweight metadata. Never transfer result blobs until specifically requested.
+  function listPersistentJobs({ userId, workspaceId = '', projectId = '', key = '', offset = 0 }) {
+    const filter = key ? 'idempotency_key = ?' : 'project_id = ?'
+    return coreDb.prepare(`SELECT id, project_id, idempotency_key, mode, status, stage, error_code, created_at, finished_at
+      FROM generation_jobs WHERE user_id = ? AND workspace_id = ? AND ${filter}
+      ORDER BY created_at DESC, id DESC LIMIT 30 OFFSET ?`).all(userId, workspaceId, key || projectId,
+        Math.max(0, Math.floor(Number(offset) || 0))).map(row => ({
+          jobId: row.id, projectId: row.project_id, idempotencyKey: row.idempotency_key, mode: row.mode,
+          status: row.status, stage: row.stage, errorCode: row.error_code, createdAt: row.created_at, finishedAt: row.finished_at,
+        }))
+  }
+
+  function cancelPersistentJob(jobId, userId, workspaceId = '') {
+    coreDb.exec('BEGIN IMMEDIATE')
+    try {
+      const row = coreDb.prepare(`SELECT status, idempotency_key FROM generation_jobs
+        WHERE id = ? AND user_id = ? AND workspace_id = ?`).get(jobId, userId, workspaceId)
+      if (!row) throw Object.assign(new Error('未找到任务。'), { status: 404 })
+      if (['running', 'queued'].includes(row.status)) {
+        const ledger = coreDb.prepare(`SELECT id, status FROM usage_ledger
+          WHERE user_id = ? AND workspace_id = ? AND idempotency_key = ?`).get(userId, workspaceId, row.idempotency_key)
+        if (ledger?.status === 'settled') throw Object.assign(new Error('任务已结算，请先核对结果。'), { status: 409 })
+        if (ledger?.status === 'reserved') releaseLedger(ledger.id, 'CANCELLED')
+        updatePersistentJob(jobId, { status: 'failed', stage: '已停止', errorCode: 'CANCELLED',
+          error: '任务已停止，未扣平台算力。自备密钥的供应商可能已计费。' })
+      }
+      coreDb.exec('COMMIT')
+      return { stopped: row.status === 'queued' || row.status === 'running', previousStatus: row.status }
+    } catch (error) {
+      coreDb.exec('ROLLBACK')
+      throw error
+    }
   }
 
   function getPersistentJob(jobId, userId = '') {
@@ -2241,37 +2344,22 @@ export function createStudioDatabases(dataDir, options = {}) {
         `).all(workspaceId, safeLimit)
       : []
 
-    const usageRecords = workspaceId
-      ? (isWorkspaceAdmin
-          ? coreDb.prepare(`
-              SELECT l.id, l.trace_id AS traceId, l.user_id AS userId, COALESCE(u.display_name, u.username, l.user_id) AS memberName,
-                     l.billing_source AS billingSource, l.key_track AS keyTrack, l.status,
-                     l.model, l.workflow, l.image_count AS imageCount, l.size, l.quality,
-                     l.settled_usd_micros AS chargedMicros,
-                     l.deducted_promo_micros AS deductedPromoMicros,
-                     l.deducted_monthly_micros AS deductedMonthlyMicros,
-                     l.deducted_topup_micros AS deductedTopupMicros,
-                     l.created_at AS createdAt
-              FROM usage_ledger l
-              LEFT JOIN users u ON u.id = l.user_id
-              WHERE l.workspace_id = ?
-              ORDER BY l.created_at DESC LIMIT ?
-            `).all(workspaceId, safeLimit)
-          : coreDb.prepare(`
-              SELECT l.id, l.trace_id AS traceId, l.user_id AS userId, COALESCE(u.display_name, u.username, l.user_id) AS memberName,
-                     l.billing_source AS billingSource, l.key_track AS keyTrack, l.status,
-                     l.model, l.workflow, l.image_count AS imageCount, l.size, l.quality,
-                     l.settled_usd_micros AS chargedMicros,
-                     l.deducted_promo_micros AS deductedPromoMicros,
-                     l.deducted_monthly_micros AS deductedMonthlyMicros,
-                     l.deducted_topup_micros AS deductedTopupMicros,
-                     l.created_at AS createdAt
-              FROM usage_ledger l
-              LEFT JOIN users u ON u.id = l.user_id
-              WHERE l.workspace_id = ? AND l.user_id = ?
-              ORDER BY l.created_at DESC LIMIT ?
-            `).all(workspaceId, userId, safeLimit))
-      : []
+    const usageRecords = workspaceId ? coreDb.prepare(`
+      SELECT l.id, l.trace_id AS traceId, l.user_id AS userId, COALESCE(u.display_name, u.username, l.user_id) AS memberName,
+             l.billing_source AS billingSource, l.key_track AS keyTrack, l.status,
+             l.model, l.workflow, l.image_count AS imageCount, l.size, l.quality,
+             l.requested_image_count AS requestedCount, l.returned_image_count AS returnedCount,
+             CASE WHEN l.requested_image_count IS NOT NULL AND l.status != 'reserved' THEN l.image_count END AS deliveredCount,
+             l.billable_image_count AS billableCount, l.reserved_usd_micros AS reservedMicros,
+             CASE WHEN l.status = 'settled' THEN l.wallet_deducted_micros ELSE 0 END AS chargedMicros,
+             l.deducted_promo_micros AS deductedPromoMicros,
+             l.deducted_monthly_micros AS deductedMonthlyMicros,
+             l.deducted_topup_micros AS deductedTopupMicros,
+             l.created_at AS createdAt
+      FROM usage_ledger l LEFT JOIN users u ON u.id = l.user_id
+      WHERE l.workspace_id = ? ${isWorkspaceAdmin ? '' : 'AND l.user_id = ?'}
+      ORDER BY l.created_at DESC, l.rowid DESC LIMIT ?
+    `).all(workspaceId, ...(isWorkspaceAdmin ? [] : [userId]), safeLimit) : []
 
     return {
       wallet: {
@@ -2498,7 +2586,7 @@ export function createStudioDatabases(dataDir, options = {}) {
         String(promptExcerpt || '').replace(/\s+/g, ' ').trim().slice(0, 240),
         String(size || ''),
         String(quality || ''),
-        Math.max(1, Math.round(Number(imageCount) || 1)),
+        Math.max(0, Math.round(Number(imageCount) || 0)),
         Number(statusCode) || 200,
         String(statusCategory || 'ok'),
         String(errorCode || '').slice(0, 80),
@@ -2587,7 +2675,7 @@ export function createStudioDatabases(dataDir, options = {}) {
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN settled_usd_micros ELSE 0 END), 0) AS retail_consumed_micros,
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN (deducted_monthly_micros + deducted_topup_micros) ELSE 0 END), 0) AS paid_consumed_micros,
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN deducted_promo_micros ELSE 0 END), 0) AS promo_consumed_micros,
-        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN upstream_cost_micros ELSE 0 END), 0) AS upstream_cost_micros,
+        COALESCE(SUM(CASE WHEN billing_source = 'platform' THEN upstream_cost_micros ELSE 0 END), 0) AS upstream_cost_micros,
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS byok_volume_micros,
         MAX(created_at) AS last_call_at
       FROM usage_ledger
@@ -2668,7 +2756,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     const unattachedPlatform = coreDb.prepare(`
       SELECT
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN settled_usd_micros ELSE 0 END), 0) AS retail,
-        COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN upstream_cost_micros ELSE 0 END), 0) AS upstream
+        COALESCE(SUM(CASE WHEN billing_source = 'platform' THEN upstream_cost_micros ELSE 0 END), 0) AS upstream
       FROM usage_ledger
       WHERE workspace_id = ''
     `).get()
@@ -2685,7 +2773,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       SELECT
         COUNT(*) FILTER (WHERE status = 'queued') AS queuedJobs,
         COUNT(*) FILTER (WHERE status = 'running') AS runningJobs,
-        COUNT(*) FILTER (WHERE status = 'failed' AND created_at >= ?) AS failed24h
+        COUNT(*) FILTER (WHERE status = 'failed' AND error_code != 'CANCELLED' AND created_at >= ?) AS failed24h
       FROM generation_jobs
     `).get(new Date(Date.now() - 24 * 3600_000).toISOString())
 
@@ -2934,6 +3022,8 @@ export function createStudioDatabases(dataDir, options = {}) {
     createOrReusePersistentJob,
     updatePersistentJob,
     getPersistentJob,
+    listPersistentJobs,
+    cancelPersistentJob,
     issueRedemptionCodes,
     listRedemptionCodes,
     redeemActivationCode,

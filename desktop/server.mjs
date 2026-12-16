@@ -1,3 +1,4 @@
+import { deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
 import { createServer } from 'node:http'
 import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/promises'
 import os from 'node:os'
@@ -16,6 +17,7 @@ import { renderReadOnlyShareHtml, renderShareNotFoundHtml } from './lib/share-pa
 import { signGuardianRequest, verifyGuardianSignature } from './lib/guardian-hmac.mjs'
 import { buildPlatformScript } from './lib/build-scripts.mjs'
 import { renderStudioIconPngBuffer } from './lib/png-icon.mjs'
+import { createGenerationService } from './lib/generation-service.mjs'
 import { dataUrlToBuffer, executeProviderEdit, executeProviderGenerate, probeProviderConnection } from './providers/index.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -25,12 +27,12 @@ const sharedDir = existsSync(path.join(__dirname, 'shared/model-capabilities.mjs
   ? new URL('./shared/', import.meta.url)
   : new URL('../web/shared/', import.meta.url)
 
-const { getModelCapabilities, canonicalModel, validateImageOptions } = await import(new URL('model-capabilities.mjs', sharedDir).href)
+const { getModelCapabilities, canonicalModel, validateImageOptions, resolveComparisonOptions } = await import(new URL('model-capabilities.mjs', sharedDir).href)
 const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraParams } = await import(new URL('provider-registry.mjs', sharedDir).href)
-const { MODEL_BASE_PRICE_MICROS, estimateTaskCost, reconcileUsageCost, singleImageEstimateMicros } = await import(new URL('finops-estimator.mjs', sharedDir).href)
+const { estimateTaskCost } = await import(new URL('finops-estimator.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
 const { compileLayeredSceneSpec } = await import(new URL('layered-canvas.mjs', sharedDir).href)
-const { renderDefaultStudioMarkSvg } = await import(new URL('brand-logo.mjs', sharedDir).href)
+const { renderDefaultStudioMarkSvg, resolveBrandFaviconSvgString } = await import(new URL('brand-logo.mjs', sharedDir).href)
 
 const port = Number(process.env.PORT || 8798)
 const host = process.env.HOST || '127.0.0.1'
@@ -67,8 +69,13 @@ const trustCloudflareTunnel = process.env.TRUST_CLOUDFLARE_TUNNEL === '1'
 const paymentWebhookSecret = String(process.env.PAYMENT_WEBHOOK_SECRET || '').trim()
 const maxConcurrentJobs = Math.max(1, Math.min(32, Number(process.env.MAX_CONCURRENT_JOBS) || 6))
 
+const deployment = deploymentChecks(process.env)
+if (process.env.STUDIO_STRICT_DEPLOY === '1' && !deployment.ok) throw new Error(deployment.errors.join('；'))
+if (existsSync(path.join(dataDir, '.snapshot-incomplete')) || existsSync(path.join(dataDir, 'studio-snapshot.json'))) throw new Error('请在新的恢复目录中启动，不可直接打开备份或未完成的副本。')
 const studioDb = createStudioDatabases(dataDir)
-studioDb.recoverInterruptedJobsOnBoot()
+const bootRecovery = studioDb.recoverInterruptedJobsOnBoot()
+let drainUntil = 0
+let activeWrites = 0
 const blobStore = createBlobStore({ rootDir: dataDir })
 const authRbac = createAuthRbacController(studioDb, vaultOptions)
 if (process.env.SEED_DEMO_DATA === '1') {
@@ -456,22 +463,6 @@ function sanitizeDownloadFilename(filename, fallback = 'download.bin') {
     .replace(/[/\\?%*:|"<>]/g, '-')
     .trim()
   return safe || fallback
-}
-
-function resolveRequestedBackground(runtimeConfig, requestedBackground) {
-  const normalized = String(requestedBackground || 'auto').trim()
-  if (!['auto', 'opaque', 'transparent'].includes(normalized)) throw new Error('输出背景参数无效。')
-  const caps = getModelCapabilities(runtimeConfig.capabilityModel, runtimeConfig.customModels)
-  if (normalized === 'transparent' && !caps.transparent) {
-    throw new Error('当前模型不支持透明背景，请选择支持透明通道的模型。')
-  }
-  return normalized
-}
-
-function normalizeImageCount(value) {
-  const count = Number.parseInt(String(value ?? '1'), 10)
-  if (!Number.isFinite(count) || count < 1) return 1
-  return Math.min(10, count)
 }
 
 async function serveStatic(request, response) {
@@ -927,7 +918,6 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
         effectiveConfig: sessionOverride,
         billingSource: 'byok',
         keyTrack: 'session_byok',
-        retailMultiplier: 1.0,
         deductWorkspaceWallet: false,
         workspaceId,
         workspaceName,
@@ -951,7 +941,6 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
         },
         billingSource: 'byok',
         keyTrack: 'personal_byok',
-        retailMultiplier: 1.0,
         deductWorkspaceWallet: false,
         workspaceId,
         workspaceName,
@@ -975,7 +964,6 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
         },
         billingSource: 'byok',
         keyTrack: 'tenant_byok',
-        retailMultiplier: 1.0,
         deductWorkspaceWallet: false,
         workspaceId,
         workspaceName,
@@ -992,7 +980,6 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
     effectiveConfig: runtimeConfig,
     billingSource: isAuthMode ? 'platform' : 'local',
     keyTrack: isAuthMode ? 'platform_pool' : 'local',
-    retailMultiplier: isSaasMode ? (sysSettings.platformRetailMultiplier || 1.25) : 1.0,
     deductWorkspaceWallet: isSaasMode,
     workspaceId,
     workspaceName,
@@ -1018,6 +1005,7 @@ function enforceContentSafetyWithTrace({ prompts = [], workflow = 'generate', we
       model: '',
       billingSource: isAuthMode ? 'platform' : 'local',
       promptExcerpt: Array.isArray(prompts) ? prompts.join(' ') : String(prompts || ''),
+      imageCount: 0,
       statusCode: err.status || 422,
       statusCategory: 'content_filter',
       errorCode: err.code || 'CONTENT_SAFETY_BLOCKED',
@@ -1031,18 +1019,16 @@ function enforceContentSafetyWithTrace({ prompts = [], workflow = 'generate', we
   }
 }
 
-const idempotencyInFlight = new Map()
-const idempotencyCompleted = new Map()
 let activeRunningJobs = 0
 const pendingJobWaiters = []
 
-function acquireJobSlot(priority = 10) {
+function acquireJobSlot(jobId, priority = 10) {
   if (activeRunningJobs < maxConcurrentJobs) {
     activeRunningJobs += 1
-    return Promise.resolve()
+    return Promise.resolve(true)
   }
   return new Promise((resolve) => {
-    pendingJobWaiters.push({ priority, resolve })
+    pendingJobWaiters.push({ jobId, priority, resolve })
     pendingJobWaiters.sort((a, b) => b.priority - a.priority)
   })
 }
@@ -1050,19 +1036,10 @@ function acquireJobSlot(priority = 10) {
 function releaseJobSlot() {
   const next = pendingJobWaiters.shift()
   if (next) {
-    next.resolve()
+    next.resolve(true)
   } else {
     activeRunningJobs = Math.max(0, activeRunningJobs - 1)
   }
-}
-
-function rememberIdempotentResult(cacheKey, outcome) {
-  if (!cacheKey) return
-  if (idempotencyCompleted.size >= 120) {
-    const oldest = idempotencyCompleted.keys().next().value
-    if (oldest) idempotencyCompleted.delete(oldest)
-  }
-  idempotencyCompleted.set(cacheKey, { at: Date.now(), outcome })
 }
 
 function detectClientDevice(userAgent = '', explicitDevice = '') {
@@ -1112,11 +1089,11 @@ async function collectVmCapacityTelemetry() {
   }
   if (cpuLoadPct >= 80 || memUsedPct >= 85) {
     level = 'urgent_scale'
-    recommendations.push(`宿主机负载偏高（CPU ${cpuLoadPct}% · 内存 ${memUsedPct}%）：建议升级 Ubuntu VM 规格或开启第 2 台无状态 Worker 节点挂载 Cloudflare Load Balancer。`)
+    recommendations.push(`宿主机负载偏高（CPU ${cpuLoadPct}% · 内存 ${memUsedPct}%）：建议升级 Ubuntu VM 规格或降低单机并发；SQLite 模式只允许一个写入实例。`)
   }
   if (diskUsedPct >= 85) {
     level = level === 'urgent_scale' ? 'urgent_scale' : 'scale_up_soon'
-    recommendations.push(`数据盘已用 ${diskUsedPct}%：建议配置 Cloudflare R2 (S3_BUCKET) 外置图片对象存储，或执行孤儿资产 GC 清理。`)
+    recommendations.push(`数据盘已用 ${diskUsedPct}%：请扩容或核对备份。R2 仍保留本地缓存，不会自动释放磁盘。`)
   }
   if (queueDepth >= 4 || saturationPct >= 90) {
     level = level === 'urgent_scale' ? 'urgent_scale' : 'scale_up_soon'
@@ -1212,6 +1189,7 @@ async function executeProviderWithPoolFailover({
   mode,
   effectiveConfig,
   providerPayload,
+  signal,
   billingSource,
   keyTrack,
   traceId,
@@ -1240,8 +1218,8 @@ async function executeProviderWithPoolFailover({
     }
     try {
       const res = mode === 'edit'
-        ? await executeProviderEdit(cfgWithTrace, providerPayload)
-        : await executeProviderGenerate(cfgWithTrace, providerPayload)
+        ? await executeProviderEdit(cfgWithTrace, providerPayload, { signal })
+        : await executeProviderGenerate(cfgWithTrace, providerPayload, { signal })
       const latencyMs = Date.now() - startedMs
       studioDb.recordUpstreamGatewayOutcome(candidate.id, {
         ok: true,
@@ -1256,6 +1234,7 @@ async function executeProviderWithPoolFailover({
         failoverAttempts: idx,
       }
     } catch (err) {
+      signal?.throwIfAborted()
       const latencyMs = Date.now() - startedMs
       studioDb.recordUpstreamGatewayOutcome(candidate.id, {
         ok: false,
@@ -1277,302 +1256,15 @@ async function executeProviderWithPoolFailover({
   throw lastErr || new Error('无可用上游模型节点')
 }
 
-function computePricingMatrix() {
-  const settings = studioDb.getSystemSettings()
-  const customModels = getCustomModels()
-  const customDefaults = Object.fromEntries(customModels.map((m) => [m.id, m.basePriceMicros ?? 30_000]))
-  const defaultRates = { ...MODEL_BASE_PRICE_MICROS, ...customDefaults }
-  const rateOverrides = settings.rateOverrides || {}
-  const creditRateOverrides = settings.creditRateOverrides || {}
-  const wholesaleEffective = { ...defaultRates, ...rateOverrides }
-  const mult = isSaasMode ? (settings.platformRetailMultiplier || 1.25) : 1.0
-  const retailRates = {}
-  const allKeys = new Set([...Object.keys(wholesaleEffective), ...Object.keys(creditRateOverrides)])
-  for (const k of allKeys) {
-    const explicitCreditMicros = creditRateOverrides[k]
-    if (explicitCreditMicros !== undefined && explicitCreditMicros !== null && Number.isFinite(Number(explicitCreditMicros))) {
-      retailRates[k] = Math.max(0, Math.round(Number(explicitCreditMicros)))
-    } else {
-      retailRates[k] = Math.round((Number(wholesaleEffective[k]) || 35_000) * mult)
-    }
-  }
-  return {
-    settings,
-    customModels,
-    defaultRates,
-    rateOverrides,
-    creditRateOverrides,
-    wholesaleEffective,
-    retailRates,
-    retailMultiplier: mult,
-  }
-}
-
-async function executeTrackedGeneration({
-  mode,
-  effectiveConfig,
-  payload,
-  billingSource,
-  keyTrack = 'default',
-  retailMultiplier = 1.0,
-  deductWorkspaceWallet = false,
-  workspaceId = '',
-  workspaceName = '',
-  userId,
-  username = '',
-  userQuotaMicros,
-  clientDevice = 'desktop',
-  traceId,
-}) {
-  const explicitIdem = typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
-    ? `${workspaceId || userId}::${payload.idempotencyKey.trim()}`
-    : ''
-
-  if (explicitIdem) {
-    const completed = idempotencyCompleted.get(explicitIdem)
-    if (completed && Date.now() - completed.at < 3600_000) {
-      return { ...completed.outcome, deduped: true }
-    }
-    if (idempotencyInFlight.has(explicitIdem)) {
-      const shared = await idempotencyInFlight.get(explicitIdem)
-      return { ...shared, deduped: true }
-    }
-  }
-
-  const runPromise = (async () => {
-    const callStartedMs = Date.now()
-    const { settings, rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
-    const customDef = (effectiveConfig.customModels || []).find((m) => m.id === effectiveConfig.model)
-    const customPricingMicros = customDef?.basePriceMicros ?? null
-    const imageCount = normalizeImageCount(payload.n)
-    const resolvedSize = payload.size || '1024x1024'
-    const resolvedQuality = payload.quality || getModelCapabilities(effectiveConfig.capabilityModel, effectiveConfig.customModels).defaultQuality
-    const resolvedBg = resolveRequestedBackground(effectiveConfig, payload.background)
-    const safeMult = billingSource === 'platform' ? Math.max(1.0, Number(retailMultiplier) || 1.0) : 1.0
-    const hasExplicitCreditRate = billingSource === 'platform' && (
-      Object.prototype.hasOwnProperty.call(creditRateOverrides, effectiveConfig.model) ||
-      Object.prototype.hasOwnProperty.call(creditRateOverrides, effectiveConfig.capabilityModel)
-    )
-
-    const baseReservedMicros = singleImageEstimateMicros({
-      model: effectiveConfig.model,
-      capabilityModel: effectiveConfig.capabilityModel,
-      size: resolvedSize,
-      quality: resolvedQuality,
-      customPricingMicros,
-      rateOverrides,
-    }) * imageCount
-    const reservedMicros = hasExplicitCreditRate
-      ? singleImageEstimateMicros({
-          model: effectiveConfig.model,
-          capabilityModel: effectiveConfig.capabilityModel,
-          size: resolvedSize,
-          quality: resolvedQuality,
-          customPricingMicros,
-          rateOverrides: retailRates,
-        }) * imageCount
-      : Math.round(baseReservedMicros * safeMult)
-
-    // Anti-"saw old price, charged higher price" OTA safety guard:
-    if (
-      billingSource === 'platform' &&
-      payload.expectedRatesRevision !== undefined &&
-      Number(payload.expectedRatesRevision) !== Number(settings.ratesRevision) &&
-      payload.expectedMaxTotalMicros !== undefined &&
-      reservedMicros > Number(payload.expectedMaxTotalMicros)
-    ) {
-      throw Object.assign(
-        new Error('模型算力单价刚刚已更新，已为您同步最新价格，请确认后再次点击生成。'),
-        {
-          status: 409,
-          code: 'RATES_UPDATED',
-          ratesRevision: settings.ratesRevision,
-          latestReservedMicros: reservedMicros,
-        },
-      )
-    }
-
-    const ledger = studioDb.reserveLedger({
-      idempotencyKey: payload.idempotencyKey || generateSortableId('idem'),
-      traceId,
-      userId,
-      workspaceId,
-      billingSource,
-      keyTrack,
-      retailMultiplier: safeMult,
-      deductWorkspaceWallet,
-      provider: effectiveConfig.provider,
-      model: effectiveConfig.model,
-      workflow: payload.workflow || mode,
-      imageCount,
-      size: resolvedSize,
-      quality: resolvedQuality,
-      reservedMicros,
-      userQuotaMicros,
-    })
-
-    try {
-      const providerPayload = {
-        ...payload,
-        size: resolvedSize,
-        quality: resolvedQuality,
-        background: resolvedBg,
-        n: imageCount,
-        outputFormat: 'png',
-        inputFidelity: 'high',
-      }
-      const result = await executeProviderWithPoolFailover({
-        mode,
-        effectiveConfig,
-        providerPayload,
-        billingSource,
-        keyTrack,
-        traceId,
-        workspaceId,
-        userId,
-      })
-
-      const actualCount = result.images?.length || imageCount
-      const reconciled = reconcileUsageCost({
-        model: effectiveConfig.model,
-        capabilityModel: effectiveConfig.capabilityModel,
-        size: resolvedSize,
-        quality: resolvedQuality,
-        count: actualCount,
-        upstreamUsage: result.usage,
-        customPricingMicros,
-        rateOverrides,
-      })
-      const upstreamCostMicros = billingSource === 'platform' ? reconciled.settledMicros : 0
-      const finalSettledMicros = hasExplicitCreditRate
-        ? singleImageEstimateMicros({
-            model: effectiveConfig.model,
-            capabilityModel: effectiveConfig.capabilityModel,
-            size: resolvedSize,
-            quality: resolvedQuality,
-            customPricingMicros,
-            rateOverrides: retailRates,
-          }) * actualCount
-        : Math.round(reconciled.settledMicros * safeMult)
-
-      studioDb.settleLedger(ledger.id, {
-        settledMicros: finalSettledMicros,
-        upstreamCostMicros,
-        gatewayId: result.gatewayId || '',
-        costSource: reconciled.costSource,
-        usageSummary: {
-          ...reconciled.usageSummary,
-          retailMultiplier: safeMult,
-          gatewayId: result.gatewayId || '',
-          failoverAttempts: result.failoverAttempts || 0,
-        },
-      })
-
-      studioDb.recordRequestTrace({
-        traceId,
-        workspaceId,
-        workspaceName,
-        userId,
-        username,
-        workflow: payload.workflow || mode,
-        provider: effectiveConfig.provider,
-        model: effectiveConfig.model,
-        gatewayId: result.gatewayId || '',
-        gatewayName: result.gatewayName || '',
-        failoverAttempts: result.failoverAttempts || 0,
-        billingSource,
-        promptExcerpt: payload.prompt || '',
-        size: resolvedSize,
-        quality: resolvedQuality,
-        imageCount: result.images?.length || imageCount,
-        statusCode: 200,
-        statusCategory: 'ok',
-        latencyMs: Date.now() - callStartedMs,
-        upstreamCostMicros,
-        retailChargedMicros: finalSettledMicros,
-        clientDevice,
-      })
-
-      studioDb.recordBusinessEvent({
-        traceId,
-        actorId: userId,
-        eventName: mode === 'edit' ? 'image_edited' : 'image_generated',
-        meta: {
-          model: effectiveConfig.model,
-          count: result.images?.length || 0,
-          costSource: reconciled.costSource,
-          keyTrack,
-          failoverAttempts: result.failoverAttempts || 0,
-          clientDevice,
-        },
-      })
-
-      const outcome = {
-        traceId,
-        images: result.images,
-        usage: result.usage || null,
-        gateway: {
-          id: result.gatewayId || 'default-env',
-          name: result.gatewayName || '',
-          failoverAttempts: result.failoverAttempts || 0,
-        },
-        cost: {
-          micros: finalSettledMicros,
-          credits: Math.round((finalSettledMicros / 10_000) * 10) / 10,
-          formatted: `$${(finalSettledMicros / 1_000_000).toFixed(4)}`,
-          costSource: reconciled.costSource,
-          billingSource,
-          keyTrack,
-        },
-      }
-      rememberIdempotentResult(explicitIdem, outcome)
-      return outcome
-    } catch (error) {
-      studioDb.releaseLedger(ledger.id, error.message || 'provider_error')
-      studioDb.recordRequestTrace({
-        traceId,
-        workspaceId,
-        workspaceName,
-        userId,
-        username,
-        workflow: payload.workflow || mode,
-        provider: effectiveConfig.provider,
-        model: effectiveConfig.model,
-        gatewayId: error.gatewayId || '',
-        gatewayName: error.gatewayName || '',
-        failoverAttempts: error.failoverAttempts || 0,
-        billingSource,
-        promptExcerpt: payload.prompt || '',
-        size: resolvedSize,
-        quality: resolvedQuality,
-        imageCount,
-        statusCode: error.upstreamStatus || error.status || 502,
-        statusCategory: error.statusCategory || 'upstream_error',
-        errorCode: error.upstreamErrorCode || error.code || 'UPSTREAM_FAILED',
-        errorMessage: error.message || '生成失败',
-        latencyMs: Date.now() - callStartedMs,
-        upstreamCostMicros: 0,
-        retailChargedMicros: 0,
-        clientDevice,
-      })
-      throw error
-    }
-  })()
-
-  if (explicitIdem) {
-    idempotencyInFlight.set(explicitIdem, runPromise)
-  }
-  try {
-    return await runPromise
-  } finally {
-    if (explicitIdem) idempotencyInFlight.delete(explicitIdem)
-  }
-}
+const { computePricingMatrix, prepareGeneration, prepareComparison, executeTrackedGeneration, cancelGeneration } = createGenerationService({
+  studioDb, isSaasMode, receiptStore: isAuthMode ? blobStore : undefined, executeProvider: executeProviderWithPoolFailover,
+})
 
 async function handleRequest(request, response) {
   const reqStartedAt = Date.now()
   const traceId = generateSortableId('tr')
   let loggedEndpoint = ''
+  let writeInProgress = false
   try {
     const actualPort = server.address().port
     const rawHostHeader = String(request.headers.host || '').trim()
@@ -1580,7 +1272,9 @@ async function handleRequest(request, response) {
       ? String(request.headers['x-forwarded-host'] || '').split(',')[0].trim()
       : ''
     const requestHost = forwardedHost || rawHostHeader
-    if (!isAllowedHostHeader(requestHost, actualPort)) {
+    const guardianProbe = requestHost === 'image-studio:8798' && guardianSharedSecret &&
+      ['/api/health?deep=1', '/api/internal/checkpoint'].includes(request.url) && !hasPublicProxyHeaders(request.headers)
+    if (!guardianProbe && !isAllowedHostHeader(requestHost, actualPort)) {
       sendJson(response, 403, { error: '不允许的 Host' }); return
     }
 
@@ -1599,8 +1293,9 @@ async function handleRequest(request, response) {
       if (parsedUrl.searchParams.get('deep') === '1') {
         const versionInfo = await readSystemVersionPayload()
         const quick = studioDb.coreDb.prepare('PRAGMA quick_check').get()
-        sendJson(response, 200, {
-          ok: quick?.quick_check === 'ok',
+        const ready = quick?.quick_check === 'ok' && Date.now() >= drainUntil
+        sendJson(response, ready ? 200 : 503, {
+          ok: ready,
           dbHealthy: quick?.quick_check === 'ok',
           blobDriver: blobStore.driver,
           version: versionInfo.version,
@@ -1620,7 +1315,23 @@ async function handleRequest(request, response) {
       if (!verifyGuardianSignature(guardianSharedSecret, request.headers['x-guardian-timestamp'], request.headers['x-guardian-signature'], 'POST', requestPathname, rawBody)) {
         sendJson(response, 401, { error: '内部签名校验失败' }); return
       }
-      sendJson(response, 200, studioDb.checkpointAll()); return
+      if (JSON.parse(rawBody || '{}').resume === true) {
+        drainUntil = 0
+        sendJson(response, 200, { ok: true }); return
+      }
+      const result = prepareUpgrade(studioDb, activeWrites + activeRunningJobs + pendingJobWaiters.length)
+      if (result.ok) drainUntil = Date.now() + 300_000
+      sendJson(response, result.ok ? 200 : 409, result); return
+    }
+
+    if (['POST', 'DELETE', 'PATCH', 'PUT'].includes(request.method)) {
+      if (Date.now() < drainUntil) {
+        sendJson(response, 503, { error: '升级维护中，暂不接受写入，请稍后再试。' }, { 'Retry-After': '15' }); return
+      }
+      if (!['/api/admin/upgrade', '/api/admin/rollback'].includes(requestPathname)) {
+        activeWrites++
+        writeInProgress = true
+      }
     }
 
     // 2.5 Strict Public Share Domain Isolation (`s.yourdomain.com`):
@@ -1832,12 +1543,12 @@ async function handleRequest(request, response) {
         let svgBody = ''
         if (brand?.customSvgRaw && brand.customSvgRaw.includes('<svg')) {
           svgBody = brand.customSvgRaw
-        } else if (isFaviconReq && typeof brand?.faviconDarkSvgDataUrl === 'string' && brand.faviconDarkSvgDataUrl.startsWith('data:image/svg+xml;utf8,')) {
-          svgBody = decodeURIComponent(brand.faviconDarkSvgDataUrl.slice('data:image/svg+xml;utf8,'.length))
+        } else if (isFaviconReq) {
+          svgBody = resolveBrandFaviconSvgString(brand, 'dark')
         } else if (typeof brand?.svgDataUrl === 'string' && brand.svgDataUrl.startsWith('data:image/svg+xml;utf8,')) {
           svgBody = decodeURIComponent(brand.svgDataUrl.slice('data:image/svg+xml;utf8,'.length))
         } else {
-          svgBody = renderDefaultStudioMarkSvg(brand?.accentColor || '#4B7BF5', 'dark', { compactFavicon: isFaviconReq })
+          svgBody = renderDefaultStudioMarkSvg(brand?.accentColor || '#4B7BF5', 'dark', { compactFavicon: false })
         }
         const buf = Buffer.from(svgBody, 'utf8')
         response.writeHead(200, {
@@ -2553,11 +2264,18 @@ async function handleRequest(request, response) {
       const uid = isAuthMode ? webAuth?.user?.id : null
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       const summary = studioDb.getTodaySummary(uid, wsId)
-      const { settings, rateOverrides, creditRateOverrides, retailRates } = computePricingMatrix()
+      const { settings, rateOverrides, creditRateOverrides, retailRates, defaultRetailMicros } = computePricingMatrix()
+      const config = formatConfigPayload(await getRuntimeConfig(), {}, webAuth)
+      const byok = (config.allowSessionByok && config.userByok?.configured) ||
+        (webAuth?.activeWorkspace?.allowTenantByok && config.tenantByok?.configured)
       const canViewUsd = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
       sendJson(response, 200, {
         ...summary,
         canViewUsd,
+        billingSource: !isAuthMode ? 'local' : byok ? 'byok' : 'platform',
+        model: config.model,
+        capabilityModel: config.capabilityModel,
+        defaultRetailMicros,
         ratesRevision: settings.ratesRevision || 1,
         configRevision: settings.configRevision || 1,
         rateOverrides: canViewUsd ? rateOverrides : retailRates,
@@ -2576,6 +2294,7 @@ async function handleRequest(request, response) {
           creditRateOverrides,
           wholesaleEffective,
           retailRates,
+          defaultRetailMicros,
           retailMultiplier,
         } = computePricingMatrix()
         const isSuperAdmin = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
@@ -2589,6 +2308,7 @@ async function handleRequest(request, response) {
             rateOverrides: {},
             creditRateOverrides,
             retailRates,
+            defaultRetailMicros,
             effectiveRates: retailRates,
             retailMultiplier: 1.0,
             wholesaleRedacted: true,
@@ -2605,6 +2325,7 @@ async function handleRequest(request, response) {
           rateOverrides,
           creditRateOverrides,
           retailRates,
+          defaultRetailMicros,
           effectiveRates: wholesaleEffective,
           retailMultiplier,
           canEdit: true,
@@ -2640,18 +2361,20 @@ async function handleRequest(request, response) {
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       const today = studioDb.getTodaySummary(uid, wsId)
       const canViewUsd = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
-      const { wholesaleEffective, retailRates } = computePricingMatrix()
+      const { wholesaleEffective, retailRates, ratesRevision, defaultRetailMicros } = computePricingMatrix()
       const useRetailCredits = !canViewUsd || body.billingMode === 'credits'
       const estimate = estimateTaskCost({
-        requests: Array.isArray(body.requests) ? body.requests : [],
+        requests: Array.isArray(body.requests) ? body.requests.map(({ model, capabilityModel, size, quality, n, count }) => ({
+          model, capabilityModel, size, quality, n, count, customPricingMicros: useRetailCredits ? defaultRetailMicros : null,
+        })) : [],
         rateOverrides: useRetailCredits ? retailRates : wholesaleEffective,
         singlePeakWarnMicros: today.singlePeakWarnMicros,
-        dailySpentMicros: today.todayMicros,
+        dailySpentMicros: today.todayMicros + today.reservedMicros,
         dailyBudgetMicros: today.dailyBudgetMicros,
-        monthlySpentMicros: today.monthMicros,
+        monthlySpentMicros: today.monthMicros + today.monthReservedMicros,
         monthlyBudgetMicros: today.monthlyBudgetMicros,
       })
-      sendJson(response, 200, { ...estimate, canViewUsd })
+      sendJson(response, 200, { ...estimate, canViewUsd, ratesRevision })
       return
     }
 
@@ -2747,6 +2470,28 @@ async function handleRequest(request, response) {
       return
     }
 
+    if (request.method === 'GET' && requestPathname === '/api/jobs') {
+      const jobs = studioDb.listPersistentJobs({
+        userId: webAuth?.user?.id || 'local', workspaceId: isSaasMode ? webAuth?.activeWorkspace?.id || '' : '',
+        projectId: parsedUrl.searchParams.get('projectId') || '', key: parsedUrl.searchParams.get('key') || '',
+        offset: parsedUrl.searchParams.get('offset'),
+      })
+      sendJson(response, 200, { jobs })
+      return
+    }
+    const stopJob = requestPathname.match(/^\/api\/jobs\/([^/]+)\/stop$/)
+    if (request.method === 'POST' && stopJob) {
+      if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
+      const status = cancelGeneration(decodeURIComponent(stopJob[1]), webAuth?.user?.id || 'local',
+        isSaasMode ? webAuth?.activeWorkspace?.id || '' : '')
+      if (status.stopped && status.previousStatus === 'queued') {
+        const index = pendingJobWaiters.findIndex(waiter => waiter.jobId === decodeURIComponent(stopJob[1]))
+        if (index !== -1) pendingJobWaiters.splice(index, 1)[0].resolve(false)
+      }
+      sendJson(response, 200, status)
+      return
+    }
+
     if (request.method === 'POST' && requestPathname === '/api/jobs') {
       if (isAuthMode) authRbac.assertPermission(webAuth, 'image:generate')
       const body = await parseJsonBody(request)
@@ -2757,35 +2502,41 @@ async function handleRequest(request, response) {
       const validationError = validateImageOptions(genCtx.effectiveConfig.capabilityModel || genCtx.effectiveConfig.model, body, runtimeConfig.customModels)
       if (validationError) throw Object.assign(new Error(validationError), { status: 400 })
 
-      const idem = String(body.idempotencyKey || generateSortableId('idem')).trim()
+      const idem = String(body.idempotencyKey || '').trim() || generateSortableId('idem')
       const tier = webAuth?.activeWorkspace?.planTier || 'pro'
       const priority = tier === 'enterprise' || tier === 'team' ? 30 : tier === 'pro' ? 20 : 10
       const { job: jobRecord, created } = studioDb.createOrReusePersistentJob({
         userId: genCtx.userId,
         workspaceId: genCtx.workspaceId || '',
         idempotencyKey: idem,
+        projectId: body.projectId,
         mode,
         priority,
       })
 
       if (!created) {
+        jobRecord.result = await blobStore.loadReceipt(jobRecord.result)
         sendJson(response, jobRecord.status === 'running' || jobRecord.status === 'queued' ? 202 : 200, { ...jobRecord, deduped: true })
         return
       }
 
+      const context = { ...genCtx, mode, jobId: jobRecord.jobId, payload: { ...body, idempotencyKey: idem }, traceId }
+      let plan
+      try {
+        // Freeze the accepted price before entering the queue, never after the wait.
+        plan = prepareGeneration(context)
+      } catch (error) {
+        studioDb.updatePersistentJob(jobRecord.jobId, {
+          status: 'failed', stage: '未提交', error: error.message, errorCode: error.code,
+        })
+        throw error
+      }
       ;(async () => {
-        await acquireJobSlot(priority)
+        if (!await acquireJobSlot(jobRecord.jobId, priority)) return
         try {
-          studioDb.updatePersistentJob(jobRecord.jobId, { status: 'running', stage: '生成处理中' })
-          const outcome = await executeTrackedGeneration({
-            mode,
-            ...genCtx,
-            payload: { ...body, idempotencyKey: idem },
-            traceId,
-          })
-          studioDb.updatePersistentJob(jobRecord.jobId, { status: 'succeeded', stage: '已完成', result: outcome })
-        } catch (err) {
-          studioDb.updatePersistentJob(jobRecord.jobId, { status: 'failed', stage: '已失败', error: err.message || '生成失败' })
+          await executeTrackedGeneration(context, plan)
+        } catch {
+          // The service persists the failure. Never overwrite a committed receipt.
         } finally {
           releaseJobSlot()
         }
@@ -2793,6 +2544,9 @@ async function handleRequest(request, response) {
 
       sendJson(response, 202, {
         jobId: jobRecord.jobId,
+        projectId: jobRecord.projectId,
+        mode: jobRecord.mode,
+        createdAt: jobRecord.createdAt,
         idempotencyKey: jobRecord.idempotencyKey,
         status: jobRecord.status,
         stage: jobRecord.stage,
@@ -2804,17 +2558,21 @@ async function handleRequest(request, response) {
       const jobId = decodeURIComponent(requestPathname.slice('/api/jobs/'.length))
       const userId = webAuth?.user?.id || 'local'
       const jobRecord = studioDb.getPersistentJob(jobId, userId)
-      if (!jobRecord) {
+      if (!jobRecord || (isSaasMode && jobRecord.workspaceId !== (webAuth?.activeWorkspace?.id || ''))) {
         sendJson(response, 404, { error: '未找到对应异步任务。' })
         return
       }
       sendJson(response, 200, {
         jobId: jobRecord.jobId,
+        projectId: jobRecord.projectId,
+        mode: jobRecord.mode,
+        createdAt: jobRecord.createdAt,
         idempotencyKey: jobRecord.idempotencyKey,
         status: jobRecord.status,
         stage: jobRecord.stage,
-        result: jobRecord.result,
+        result: await blobStore.loadReceipt(jobRecord.result),
         error: jobRecord.error,
+        errorCode: jobRecord.errorCode,
       })
       return
     }
@@ -2889,7 +2647,9 @@ async function handleRequest(request, response) {
           throw Object.assign(new Error('多模型并行对比请选择 2 至 4 个画图模型。'), { status: 400 })
         }
         resolvedTargets = body.targets.map((t, idx) => {
-          const baseProf = t.profileId ? (allCandidates.find((p) => p.id === t.profileId) || activeGateway) : activeGateway
+          // A BYOK quote must use the BYOK connection, even if the UI supplies a pool profile ID.
+          const baseProf = t.profileId && genCtx.billingSource !== 'byok'
+            ? (allCandidates.find((p) => p.id === t.profileId) || activeGateway) : activeGateway
           if (!baseProf || !baseProf.baseUrl || !baseProf.apiKey) {
             throw Object.assign(new Error('请先配置有效的模型网关或空间 BYOK 密钥。'), { status: 400 })
           }
@@ -2899,7 +2659,7 @@ async function handleRequest(request, response) {
             slotId: String(t.id || `slot_${idx + 1}`),
             id: baseProf.id || `slot_${idx + 1}`,
             name: String(t.label || baseProf.name || targetModel),
-            provider: t.provider || baseProf.provider || 'azure-openai',
+            provider: genCtx.billingSource === 'byok' ? baseProf.provider : t.provider || baseProf.provider || 'azure-openai',
             baseUrl: baseProf.baseUrl,
             apiKey: baseProf.apiKey,
             model: targetModel,
@@ -2917,6 +2677,9 @@ async function handleRequest(request, response) {
         resolvedTargets = profileIds.map((pid) => {
           const found = allCandidates.find((p) => p.id === pid)
           if (!found) throw Object.assign(new Error(`未找到对比环境 (${pid})。`), { status: 400 })
+          if (genCtx.billingSource === 'byok') {
+            return { ...activeGateway, name: found.name, model: found.model, capabilityModel: found.capabilityModel, slotId: found.id }
+          }
           return { ...found, slotId: found.id }
         })
       }
@@ -2924,41 +2687,38 @@ async function handleRequest(request, response) {
       const isEditMode = Boolean(body.image?.dataUrl || (Array.isArray(body.images) && body.images.length))
       studioDb.recordBusinessEvent({ traceId, actorId: genCtx.userId, eventName: 'compare_arena_run', meta: { count: resolvedTargets.length } })
 
-      const settled = await Promise.all(resolvedTargets.map(async (prof) => {
-        const startMs = Date.now()
+      const arenaId = String(body.idempotencyKey || traceId).trim() || traceId
+      const contexts = resolvedTargets.map((prof, index) => {
         const capModel = prof.capabilityModel || canonicalModel(prof.model, runtimeConfig.customModels)
-        const caps = getModelCapabilities(capModel || prof.model, runtimeConfig.customModels)
-        const chosenSize = caps.sizes.includes(body.size) || (caps.customSize && !validateImageOptions(capModel || prof.model, { size: body.size, quality: caps.defaultQuality }, runtimeConfig.customModels))
-          ? (body.size || '1024x1024')
-          : '1024x1024'
-        const chosenQuality = caps.qualities.includes(body.quality) ? body.quality : caps.defaultQuality
-        const chosenBg = body.background === 'transparent' && !caps.transparent ? 'opaque' : (body.background || 'auto')
-
+        const options = resolveComparisonOptions(capModel || prof.model, body, runtimeConfig.customModels)
+        return {
+          mode: isEditMode ? 'edit' : 'generate',
+          ...genCtx,
+          effectiveConfig: {
+            ...runtimeConfig,
+            provider: prof.provider || 'azure-openai',
+            baseUrl: prof.baseUrl,
+            apiKey: prof.apiKey,
+            model: prof.model,
+            capabilityModel: capModel,
+            apiVersion: prof.apiVersion,
+            authHeader: prof.authHeader,
+            extraParams: prof.extraParams,
+          },
+          payload: {
+            ...body, ...options, n: 1,
+            expectedMaxTotalMicros: body.targets?.[index]?.expectedMaxTotalMicros,
+            idempotencyKey: `${arenaId}:slot:${index + 1}`,
+          },
+          traceId: `${traceId}_${index + 1}`,
+        }
+      })
+      const plans = prepareComparison(contexts, body)
+      const settled = await Promise.all(resolvedTargets.map(async (prof, index) => {
+        const startMs = Date.now()
+        const { size: chosenSize, quality: chosenQuality } = plans[index]
         try {
-          const outcome = await executeTrackedGeneration({
-            mode: isEditMode ? 'edit' : 'generate',
-            ...genCtx,
-            effectiveConfig: {
-              ...runtimeConfig,
-              provider: prof.provider || 'azure-openai',
-              baseUrl: prof.baseUrl,
-              apiKey: prof.apiKey,
-              model: prof.model,
-              capabilityModel: capModel,
-              apiVersion: prof.apiVersion,
-              authHeader: prof.authHeader,
-              extraParams: prof.extraParams,
-            },
-            payload: {
-              ...body,
-              n: 1,
-              size: chosenSize,
-              quality: chosenQuality,
-              background: chosenBg,
-              idempotencyKey: `${traceId}_${prof.slotId}`,
-            },
-            traceId,
-          })
+          const outcome = await executeTrackedGeneration(contexts[index], plans[index])
           return {
             slotId: prof.slotId,
             profileId: prof.id,
@@ -2969,7 +2729,9 @@ async function handleRequest(request, response) {
             quality: chosenQuality,
             status: 'succeeded',
             latencyMs: Date.now() - startMs,
-            image: outcome.images?.[0] || null,
+            image: outcome.images[0],
+            jobId: outcome.jobId,
+            delivery: outcome.delivery,
             cost: outcome.cost,
           }
         } catch (err) {
@@ -3396,7 +3158,9 @@ async function handleRequest(request, response) {
         sendJson(response, 200, {
           versionInfo,
           settings,
-          guardianConfigured: Boolean(guardianSidecarUrl && guardianSharedSecret),
+          operations: { deployment, ...operationSummary(studioDb.coreDb), bootRecovery,
+            storage: blobStore.driver, draining: Date.now() < drainUntil },
+          guardianConfigured: Boolean(guardianSidecarUrl && guardianSharedSecret && !guardian?.error && guardian?.upgradesEnabled !== false),
           guardian,
         })
         return
@@ -3551,10 +3315,14 @@ async function handleRequest(request, response) {
     }
     sendJson(response, status, {
       error: error.message || '服务异常',
+      ...(['RATES_UPDATED', 'INVALID_QUOTE', 'NO_VALID_IMAGES', 'DELIVERY_SAVE_FAILED'].includes(error.code)
+        ? { errorCode: error.code } : {}),
       ...(error.requiresPasswordChange ? { requiresPasswordChange: true } : {}),
       ...(error.retryAfterSec ? { retryAfterSec: error.retryAfterSec } : {}),
     }, error.retryAfterSec ? { 'Retry-After': String(error.retryAfterSec) } : {})
     return
+  } finally {
+    if (writeInProgress) activeWrites--
   }
 
   if (loggedEndpoint.startsWith('/api/') && loggedEndpoint !== '/api/health') {
@@ -3581,6 +3349,8 @@ const server = createServer((request, response) => {
     handleRequest(request, response)
   }
 })
+
+server.once('close', () => studioDb.close())
 
 function shutdownCleanly() {
   studioDb.close()

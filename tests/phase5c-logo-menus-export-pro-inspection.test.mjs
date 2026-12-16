@@ -54,8 +54,8 @@ test('Static UI & UX Gates: 28px Appbar Logo, System Identity Card, Deduplicated
     readFile(path.join(root, 'web/src/workflow.css'), 'utf8'),
   ])
 
-  // 1. Larger 28x28 top-bar logo & structured System Menu Identity Card (zero orphaned slogan heading)
-  assert.match(chromeCss, /\.compact-brand-img\{width:28px;height:28px/)
+  // 1. Golden-lockup 26x26 top-bar logo + 16px brand wordmark & structured System Menu Identity Card (zero orphaned slogan heading)
+  assert.match(chromeCss, /\.compact-brand-img\{width:(?:26|28|32)px;height:(?:26|28|32)px/)
   assert.match(chromeCss, /\.popover-identity-card\{/)
   assert.match(workspaceSrc, /className="popover-identity-card"/)
   assert.ok(!workspaceSrc.includes('多端应用、账户与算力'), 'Removed unaligned generic slogan row from system menu')

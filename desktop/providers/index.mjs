@@ -100,11 +100,13 @@ export function normalizeProviderImages(payload) {
       : Array.isArray(payload.output)
         ? payload.output
         : payload.result?.sample
-          ? [{ url: payload.result.sample }]
+          ? [payload.result.sample]
           : typeof payload.image === 'string'
-            ? [{ b64_json: payload.image }]
+            ? [payload.image]
             : []
 
+  // Preserve one slot per returned entry. Only the post-provider delivery step
+  // may materialize and accept it; missing slots still matter for reconciliation.
   return candidates
     .map((item) => {
       if (typeof item === 'string') {
@@ -112,13 +114,13 @@ export function normalizeProviderImages(payload) {
           ? (item.startsWith('data:') ? { dataUrl: item, revisedPrompt: '' } : { url: item, revisedPrompt: '' })
           : { dataUrl: `data:image/png;base64,${item}`, revisedPrompt: '' }
       }
-      if (typeof item?.b64_json === 'string') {
+      if (typeof item?.b64_json === 'string' && item.b64_json.trim()) {
         return {
           dataUrl: item.b64_json.startsWith('data:') ? item.b64_json : `data:image/png;base64,${item.b64_json}`,
           revisedPrompt: item.revised_prompt || item.revisedPrompt || '',
         }
       }
-      if (typeof item?.base64 === 'string') {
+      if (typeof item?.base64 === 'string' && item.base64.trim()) {
         return {
           dataUrl: item.base64.startsWith('data:') ? item.base64 : `data:image/png;base64,${item.base64}`,
           revisedPrompt: item.revised_prompt || '',
@@ -132,7 +134,6 @@ export function normalizeProviderImages(payload) {
       }
       return null
     })
-    .filter(Boolean)
 }
 
 function sanitizeTraceHeaders(traceHeaders) {
@@ -270,6 +271,11 @@ async function parseJsonOrThrow(response, providerLabel) {
 }
 
 // --- Adapter 1: Azure OpenAI / OpenAI Direct / Custom OpenAI-Compatible ---
+function providerTimeout(options, fallback) {
+  const timeout = AbortSignal.timeout(options.timeoutMs || fallback)
+  return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+}
+
 async function runOpenAiCompatibleGenerate(runtimeConfig, payload, options = {}) {
   const extraParams = mergeSafeExtraParams(runtimeConfig, payload)
   const providerLabel = runtimeConfig.provider === 'openai' ? 'OpenAI' : runtimeConfig.provider === 'custom-openai' ? '自定义模型' : 'Azure'
@@ -291,7 +297,7 @@ async function runOpenAiCompatibleGenerate(runtimeConfig, payload, options = {})
       ...buildAuthHeaders(runtimeConfig),
     },
     body: JSON.stringify(requestBody),
-    signal: AbortSignal.timeout(options.timeoutMs || 180000),
+    signal: providerTimeout(options, 180000),
   }, { ...options, allowQuery: Boolean(endpoint.search) })
 
   const data = await parseJsonOrThrow(response, providerLabel)
@@ -389,6 +395,7 @@ async function runOpenAiCompatibleEdit(runtimeConfig, payload, options = {}) {
     let switchEndpoint = false
 
     for (let retry = 0; retry <= maxRetries; retry += 1) {
+      options.signal?.throwIfAborted()
       let response
       try {
         response = await safeUpstreamFetch(attempt.endpoint, {
@@ -398,7 +405,7 @@ async function runOpenAiCompatibleEdit(runtimeConfig, payload, options = {}) {
             connection: 'close',
           },
           body: buildForm(attempt.omitModel),
-          signal: AbortSignal.timeout(options.timeoutMs || 180000),
+          signal: providerTimeout(options, 180000),
         }, { ...options, allowQuery: Boolean(attempt.endpoint.search) })
       } catch (error) {
         const detail = formatFetchFailure(error)
@@ -474,7 +481,7 @@ async function runMaiImage(mode, runtimeConfig, payload, options = {}) {
       ...buildAuthHeaders(runtimeConfig),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(options.timeoutMs || 180000),
+    signal: providerTimeout(options, 180000),
   }, { ...options, allowQuery: Boolean(endpoint.search) })
 
   const data = await parseJsonOrThrow(response, 'Microsoft MAI Image')
@@ -488,26 +495,6 @@ async function runMaiImage(mode, runtimeConfig, payload, options = {}) {
 }
 
 // --- Adapter 3: Black Forest Labs FLUX (Sync + Async 202 Bounded Polling) ---
-async function materializeFluxSample(sample, runtimeConfig, options = {}) {
-  if (typeof sample !== 'string' || !sample) return null
-  if (sample.startsWith('data:image/')) return { dataUrl: sample, revisedPrompt: '' }
-  if (!/^https?:\/\//i.test(sample)) {
-    return { dataUrl: `data:image/png;base64,${sample}`, revisedPrompt: '' }
-  }
-  // Fetch remote FLUX sample URL on server side (with SSRF protection) so browser gets safe base64 dataUrl.
-  const res = await safeUpstreamFetch(sample, {
-    method: 'GET',
-    signal: AbortSignal.timeout(options.timeoutMs || 60000),
-  }, { ...options, allowQuery: true })
-  if (!res.ok) throw new Error(`FLUX 结果图拉取失败: ${res.status}`)
-  const mime = String(res.headers.get('content-type') || 'image/png').split(';')[0].trim() || 'image/png'
-  const buf = Buffer.from(await res.arrayBuffer())
-  return {
-    dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
-    revisedPrompt: '',
-  }
-}
-
 async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
   const extraParams = mergeSafeExtraParams(runtimeConfig, payload)
   const baseUrl = String(runtimeConfig.baseUrl || '').trim().replace(/\/+$/, '')
@@ -539,7 +526,7 @@ async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
       ...buildAuthHeaders(runtimeConfig),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(options.timeoutMs || 60000),
+    signal: providerTimeout(options, 60000),
   }, options)
 
   const submitData = await parseJsonOrThrow(submitRes, 'BFL FLUX')
@@ -550,12 +537,7 @@ async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
   // Immediate synchronous result
   const directImages = normalizeProviderImages(submitData)
   if (directImages.length) {
-    const resolved = []
-    for (const img of directImages) {
-      if (img.dataUrl) resolved.push(img)
-      else if (img.url) resolved.push(await materializeFluxSample(img.url, runtimeConfig, options))
-    }
-    return { images: resolved.filter(Boolean), usage: submitData?.usage || null }
+    return { images: directImages, usage: submitData?.usage || null }
   }
 
   // Async polling flow (HTTP 202 or { id, polling_url })
@@ -579,7 +561,7 @@ async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
     const pollRes = await safeUpstreamFetch(rawPollUrl, {
       method: 'GET',
       headers: buildAuthHeaders(runtimeConfig),
-      signal: AbortSignal.timeout(15000),
+      signal: providerTimeout({ signal: options.signal }, 15000),
     }, { ...options, allowQuery: true })
     const pollData = await parseJsonOrThrow(pollRes, 'BFL FLUX Poll')
     if (!pollRes.ok && pollRes.status !== 202) {
@@ -587,10 +569,7 @@ async function runBflFlux(mode, runtimeConfig, payload, options = {}) {
     }
     const status = String(pollData?.status || '').toLowerCase()
     if (status === 'ready' || status === 'succeeded' || pollData?.result?.sample) {
-      const sample = pollData?.result?.sample || pollData?.output?.[0] || pollData?.data?.[0]?.b64_json
-      const item = await materializeFluxSample(sample, runtimeConfig, options)
-      if (!item) throw new Error('FLUX 状态已完成，但未包含有效图像载荷。')
-      return { images: [item], usage: pollData?.usage || null }
+      return { images: normalizeProviderImages(pollData), usage: pollData?.usage || null }
     }
     if (['error', 'failed', 'request moderated', 'content moderated', 'task not found'].includes(status)) {
       const moderated = status.includes('moderated')

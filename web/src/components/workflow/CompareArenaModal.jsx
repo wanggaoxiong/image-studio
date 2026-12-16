@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { RateCardModal } from './TodayStatusStrip.jsx'
 import { apiFetch } from '../../api.js'
-import { estimateTaskCost, formatCreditsFromMicros, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
+import { formatCreditsFromMicros, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
+import { resolveComparisonOptions } from '../../../shared/model-capabilities.mjs'
+import { estimateGeneration, requestQuote } from '../../generationReceipt.mjs'
 
 const GATEWAY_DRAWING_MODELS = [
   { model: 'gpt-image-2.5-flare', label: 'GPT-Image 2.5 Flare', badge: '高速低耗' },
@@ -18,6 +20,7 @@ const RUBRIC_DIMS = [
 ]
 
 export default function CompareArenaModal({
+  projectId = '',
   profiles = [],
   activeProfileId = '',
   initialPrompt = '',
@@ -26,6 +29,8 @@ export default function CompareArenaModal({
   background = 'auto',
   activeImage = null,
   activeMask = null,
+  pricing = null,
+  onGenerationSettled,
   onSyncArenaBatch,
   onAdoptWinner,
   onClose,
@@ -43,7 +48,7 @@ export default function CompareArenaModal({
         // Strict Fail-Closed: ONLY Platform Founder / Local Desktop (`canViewUsd === true`) sees USD or rate edit button; all other roles strictly see Credits (`retailRates`)!
         const isFounderOrLocal = Boolean(d.canViewUsd)
         setCanEditRates(Boolean(isFounderOrLocal && d.canEdit))
-        setShowUsdPricing(isFounderOrLocal)
+        setShowUsdPricing(isFounderOrLocal && !pricing)
         setRateOverrides(isFounderOrLocal ? (d.effectiveRates || d.rateOverrides || {}) : (d.retailRates || d.effectiveRates || {}))
       }).catch(() => {})
     }
@@ -139,16 +144,14 @@ export default function CompareArenaModal({
     [candidateTargets, selectedIds],
   )
 
-  const preflight = useMemo(() => estimateTaskCost({
-    rateOverrides,
-    requests: chosenTargets.map((t) => ({
-      model: t.model,
-      capabilityModel: t.capabilityModel,
-      size,
-      quality,
-      count: 1,
-    })),
-  }), [chosenTargets, quality, rateOverrides, size])
+  const slotRequest = t => ({
+    model: t.model, capabilityModel: t.capabilityModel, n: 1,
+    ...resolveComparisonOptions(t.capabilityModel || t.model, { size, quality, background }, customModels),
+  })
+  const requests = chosenTargets.map(slotRequest)
+  const preflight = estimateGeneration(pricing, requests, rateOverrides)
+  const completed = results.filter(r => r.status === 'succeeded' && r.image?.dataUrl)
+  const charged = completed.reduce((sum, r) => sum + (r.cost?.chargedMicros || 0), 0)
 
   function setDimScore(slotId, dimKey, val) {
     setScoresMap((curr) => {
@@ -185,6 +188,11 @@ export default function CompareArenaModal({
   }
 
   async function runArena() {
+    if (!preflight) {
+      onGenerationSettled?.()
+      setError('尚未获取报价，请核对算力后再提交。')
+      return
+    }
     if (chosenTargets.length < 2) {
       setError('请勾选 2 至 4 个画图模型参与横向对比。')
       return
@@ -203,7 +211,10 @@ export default function CompareArenaModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          targets: chosenTargets.map((t) => ({
+          projectId, idempotencyKey: crypto.randomUUID(),
+          ...(pricing ? { expectedRatesRevision: pricing.ratesRevision, expectedMaxTotalMicros: preflight.max } : {}),
+          targets: chosenTargets.map((t, index) => ({
+            ...requestQuote(pricing, requests[index]),
             id: t.id,
             profileId: t.profileId,
             model: t.model,
@@ -233,7 +244,7 @@ export default function CompareArenaModal({
       setActiveBatchId(newBatchId)
       setResults(ordered)
       if (ordered.some((r) => r.status === 'succeeded' && r.image?.dataUrl)) {
-        onSyncArenaBatch?.({
+        await onSyncArenaBatch?.({
           batchId: newBatchId,
           prompt: prompt.trim(),
           usedInputImage: Boolean(useInputImage && activeImage?.preview),
@@ -247,6 +258,7 @@ export default function CompareArenaModal({
     } catch (err) {
       setError(err.message || '并行对比执行失败')
     } finally {
+      onGenerationSettled?.()
       setRunning(false)
     }
   }
@@ -274,11 +286,9 @@ export default function CompareArenaModal({
             {candidateTargets.map((item) => {
               const checked = selectedIds.includes(item.id)
               const estUnit = singleImageEstimateMicros({
-                model: item.model,
-                capabilityModel: item.capabilityModel,
-                size,
-                quality,
-                rateOverrides,
+                ...slotRequest(item),
+                rateOverrides: pricing?.retailRates || rateOverrides,
+                customPricingMicros: pricing?.defaultRetailMicros,
               })
               return (
                 <button
@@ -296,7 +306,8 @@ export default function CompareArenaModal({
                   <div className="arena-model-card-meta">
                     <small>{item.subLabel}</small>
                     <span className="arena-price-tag">
-                      {showUsdPricing ? `${formatUsdFromMicros(estUnit)}/张` : `${formatCreditsFromMicros(estUnit, '算力点')}/张`}
+                      {!preflight ? '等待报价' : pricing?.billingSource === 'byok' ? '自备密钥'
+                        : showUsdPricing ? `${formatUsdFromMicros(estUnit)}/张` : `${formatCreditsFromMicros(estUnit, '算力点')}/张`}
                     </span>
                   </div>
                 </button>
@@ -344,7 +355,7 @@ export default function CompareArenaModal({
 
               <div className="arena-run-cluster">
                 <span className="arena-estimate-pill">
-                  共 {preflight.callCount} 路 · 预估 {showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}
+                  共 {chosenTargets.length} 路 · {!preflight ? '等待报价' : preflight.label || `预估 ${showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}`}
                 </span>
                 <button
                   type="button"
@@ -361,9 +372,11 @@ export default function CompareArenaModal({
 
         {error && <div className="td-alert error" role="alert">{error}</div>}
 
-        {results.some((r) => r.status === 'succeeded' && r.image?.dataUrl) && (
+        {completed.length > 0 && (
           <div className="td-alert ok" role="status" style={{ marginBottom: 8 }}>
-            ✓ 全部 {results.filter((r) => r.status === 'succeeded' && r.image?.dataUrl).length} 张对比候选已自动归档至「版本历史」；选一张设为主图即可，其余结果随时可在画布 ‹ › 或历史中切换复用。
+            {completed.length < results.length ? '部分完成' : '✓ 对比完成'} · 已交付 {completed.length}/{results.length} 张
+            {completed.some(r => r.cost?.billingSource === 'platform') && ` · 实扣 ${formatCreditsFromMicros(charged, '点')}`}
+            {' · '}可在版本历史查看成功项。
           </div>
         )}
 
@@ -388,7 +401,7 @@ export default function CompareArenaModal({
                       <span>{(item.latencyMs / 1000).toFixed(1)}s</span>
                       {item.cost && (
                         <span>
-                          {showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
+                          {item.cost.billingSource === 'byok' ? '不扣平台算力' : showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
                           {showUsdPricing && item.cost.costSource === 'verified_usage' ? ' 实测' : ''}
                         </span>
                       )}
@@ -498,6 +511,7 @@ export default function CompareArenaModal({
           <RateCardModal
             onClose={() => setRateModalOpen(false)}
             onSaved={(retailOrEffective, fullData) => {
+              onGenerationSettled?.()
               if (showUsdPricing) {
                 setRateOverrides(fullData?.effectiveRates || retailOrEffective || {})
               } else {

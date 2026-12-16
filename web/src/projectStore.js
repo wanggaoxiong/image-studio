@@ -1,33 +1,18 @@
+import { imageIdentity } from './assetIdentity.mjs'
 import { sanitizeWorkspace } from '../shared/project-schema.mjs'
 import {readLibrary,updateLibrary,migrateProjectTemplates} from '../shared/template-library.mjs'
 
 // All project mutations, templates, and content-addressed image blobs share one atomic IndexedDB transaction.
 // Decoupling heavy data:image/* strings into the 'assets' store eliminates 50MB JSON serialization stalls during typing.
-function fastContentHash(text) {
-  let h1 = 0xdeadbeef ^ text.length
-  let h2 = 0x41c6ce57 ^ text.length
-  const step = Math.max(1, Math.floor(text.length / 4096))
-  for (let i = 0; i < text.length; i += step) {
-    const ch = text.charCodeAt(i)
-    h1 = Math.imul(h1 ^ ch, 2654435761)
-    h2 = Math.imul(h2 ^ ch, 1597334677)
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  return `asset_${text.length}_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`
-}
-
-function deflateWorkspaceAssets(node, assetMap) {
+async function deflateWorkspaceAssets(node, assetMap) {
   if (typeof node === 'string' && node.length > 2048 && /^data:image\/[\w.+-]+;base64,/.test(node)) {
-    const key = fastContentHash(node)
+    const key = `asset_${await imageIdentity(node) || crypto.randomUUID()}`
     assetMap.set(key, node)
     return { __studioWebAsset: key }
   }
-  if (Array.isArray(node)) return node.map((item) => deflateWorkspaceAssets(item, assetMap))
+  if (Array.isArray(node)) return Promise.all(node.map(item => deflateWorkspaceAssets(item, assetMap)))
   if (node && typeof node === 'object') {
-    const out = {}
-    for (const [k, v] of Object.entries(node)) out[k] = deflateWorkspaceAssets(v, assetMap)
-    return out
+    return Object.fromEntries(await Promise.all(Object.entries(node).map(async ([k, v]) => [k, await deflateWorkspaceAssets(v, assetMap)])))
   }
   return node
 }
@@ -105,7 +90,7 @@ export const projectStore={
         const lookup=new Map();let pending=keys.size
         for(const k of keys){
           const ar=assetStore.get(k)
-          ar.onsuccess=()=>{if(ar.result)lookup.set(k,ar.result);if(--pending===0){loaded={...record,workspace:inflateWorkspaceAssets(record.workspace,lookup)}}}
+          ar.onsuccess=()=>{if(!ar.result){reject(new Error('本机项目素材缺失，未覆盖原项目。'));return}lookup.set(k,ar.result);if(--pending===0){loaded={...record,workspace:inflateWorkspaceAssets(record.workspace,lookup)}}}
           ar.onerror=()=>reject(ar.error)
         }
       }
@@ -118,7 +103,7 @@ export const projectStore={
     const safe={...input,workspace:sanitizeWorkspace(input.workspace)}
     if(window.desktopBridge?.projects)return window.desktopBridge.projects.save(safe)
     const assetMap=new Map()
-    const deflatedWorkspace=deflateWorkspaceAssets(safe.workspace,assetMap)
+    const deflatedWorkspace=await deflateWorkspaceAssets(safe.workspace,assetMap)
     let rawAssetBytes=0;for(const v of assetMap.values())rawAssetBytes+=v.length
     const db=await browserDatabase()
     return new Promise((resolve,reject)=>{
@@ -135,7 +120,7 @@ export const projectStore={
           if(previous?.deletedAt || library.deletedProjectIds.includes(safe.id))throw new Error('项目已删除，请先恢复；自动保存不会重新创建此项目。')
           if((previous?.revision || 0)!==safe.revision)throw new Error('项目已被更新，请重新打开。')
           for(const [k,v] of assetMap){
-            if(!persistedAssetKeys.has(k)){assetStore.put(v,k);persistedAssetKeys.add(k)}
+            if(!persistedAssetKeys.has(k)){assetStore.put(v,k)}
           }
           const migrated=migrateProjectTemplates(library,[safe])
           if(JSON.stringify(migrated)!==JSON.stringify(library)){
@@ -151,7 +136,7 @@ export const projectStore={
       libReq.onsuccess=()=>{rawLib=libReq.result || null;onBothLoaded()}
       prevReq.onerror=()=>fail(prevReq.error)
       libReq.onerror=()=>fail(libReq.error)
-      tx.oncomplete=()=>{db.close();resolve(outMeta)}
+      tx.oncomplete=()=>{for(const key of assetMap.keys())persistedAssetKeys.add(key);db.close();resolve(outMeta)}
       tx.onabort=tx.onerror=()=>{db.close();reject(cause || tx.error || new Error('本机项目操作失败，可能存储空间不足。'))}
     })
   },

@@ -1,6 +1,7 @@
 // Pure workflow rules shared by UI and regression tests. Never carry connection secrets.
 export const defaultDelivery = { enabled: false, trim: true, width: 1024, height: 1024, margin: 48, occupancy: 90, sizeMode: 'fixed', background: 'transparent', color: '#ffffff' }
-export function resultSource(item) { return item?.unformattedUrl || item?.afterUrl || '' }
+export function baseSource(item) { return item?.unformattedUrl || item?.afterUrl || '' }
+export function resultSource(item) { return item?.finalSnapshot ? item.finalSnapshot.afterUrl || '' : baseSource(item) }
 export function resolveDelivery(options, width, height) {
   const resolved = {...defaultDelivery, ...options}
   if (resolved.sizeMode === 'source') Object.assign(resolved, {width, height})

@@ -26,9 +26,9 @@ function defaultState(initialDigest = 'ghcr.io/wanggaoxiong/image-studio:stable'
   }
 }
 
-function runCommand(cmd, args, timeoutMs = 120_000) {
+function runCommand(cmd, args, timeoutMs = 120_000, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(cmd, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => {
@@ -49,7 +49,7 @@ function runCommand(cmd, args, timeoutMs = 120_000) {
 /**
  * Pure-Node Docker Engine HTTP API / `docker-socket-proxy` Switcher (`node:24-bookworm-slim` compatible — 0 `docker` CLI needed!).
  * Connects ONLY to a restricted `docker-socket-proxy` (`DOCKER_API_URL=http://docker-socket-proxy:2375`) or Unix socket (`DOCKER_SOCKET_PATH`),
- * pulls the target image, clones the active container config, swaps atomically, and preserves previous container spec for <1.5s rollback.
+ * pulls the target image, clones the active container config, keeps the previous container for rollback until health is verified.
  */
 export function createDockerApiImageSwitcher({
   dockerApiUrl = process.env.DOCKER_API_URL || '',
@@ -105,47 +105,57 @@ export function createDockerApiImageSwitcher({
 
   return async function switchContainerViaDockerApi(targetImage) {
     // 1. Pull target image via Docker Engine API
-    await dockerCall('POST', `/images/create?fromImage=${encodeURIComponent(targetImage)}`, null, 180_000)
+    const pull = await dockerCall('POST', `/images/create?fromImage=${encodeURIComponent(targetImage)}`, null, 180_000)
+    for (const line of pull.text.trim().split('\n')) {
+      if (!line) continue
+      const progress = JSON.parse(line)
+      if (progress.error || progress.errorDetail) throw new Error('目标镜像拉取失败，未停止原容器。')
+    }
 
     // 2. Inspect running target container to preserve exact Env, HostConfig, Mounts & Networking
     const inspected = await dockerCall('GET', `/containers/${encodeURIComponent(containerName)}/json`)
     const cur = inspected.data
     const backupName = `${containerName}-prev-guardian`
 
-    // Clean any stale backup container
-    await dockerCall('DELETE', `/containers/${encodeURIComponent(backupName)}?force=true`).catch(() => {})
-
-    // 3. Stop current container and rename to backup
-    await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/stop?t=10`).catch(() => {})
-    await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/rename?name=${encodeURIComponent(backupName)}`)
-
+    // Keep the stopped container until the application, version and SQLite probes pass.
+    // A leftover backup may be the only good copy after a crash; never delete it on startup.
+    const original = `/containers/${encodeURIComponent(containerName)}`
+    const previous = `/containers/${encodeURIComponent(backupName)}`
+    const start = () => dockerCall('POST', `${original}/start`)
+    const restore = async () => {
+      await dockerCall('POST', `${previous}/rename?name=${encodeURIComponent(containerName)}`)
+      await start()
+    }
+    await dockerCall('POST', `${original}/stop?t=10`)
+    try { await dockerCall('POST', `${original}/rename?name=${encodeURIComponent(backupName)}`) }
+    catch (error) { await start(); throw error }
+    let candidateId
+    async function rollback() {
+      if (candidateId) await dockerCall('DELETE', `/containers/${encodeURIComponent(candidateId)}?force=true`)
+      await restore()
+    }
     try {
-      // 4. Create & start new container with the exact configuration + new Image
-      const createBody = {
-        ...cur.Config,
-        Image: targetImage,
-        HostConfig: cur.HostConfig,
-        NetworkingConfig: {
-          EndpointsConfig: cur.NetworkSettings?.Networks || {},
-        },
+      const networks = Object.fromEntries(Object.entries(cur.NetworkSettings?.Networks || {}).map(([key, info]) =>
+        [key, { Aliases: info.Aliases || [containerName] }]))
+      const created = await dockerCall('POST', `/containers/create?name=${encodeURIComponent(containerName)}`, {
+        ...cur.Config, Image: targetImage, HostConfig: cur.HostConfig, NetworkingConfig: { EndpointsConfig: networks },
+      })
+      candidateId = created.data.Id || containerName
+      await start()
+      return {
+        switchedTo: targetImage, previousImage: cur.Config.Image,
+        driver: dockerApiUrl ? 'docker-socket-proxy' : 'docker-unix-socket', rollback,
+        commit: () => dockerCall('DELETE', previous),
       }
-      await dockerCall('POST', `/containers/create?name=${encodeURIComponent(containerName)}`, createBody)
-      await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/start`)
-      // Remove backup container asynchronously after switch succeeds
-      await dockerCall('DELETE', `/containers/${encodeURIComponent(backupName)}?force=true`).catch(() => {})
-      return { switchedTo: targetImage, driver: dockerApiUrl ? 'docker-socket-proxy' : 'docker-unix-socket' }
-    } catch (err) {
-      // Immediate self-recovery if container creation/start itself failed
-      await dockerCall('DELETE', `/containers/${encodeURIComponent(containerName)}?force=true`).catch(() => {})
-      await dockerCall('POST', `/containers/${encodeURIComponent(backupName)}/rename?name=${encodeURIComponent(containerName)}`).catch(() => {})
-      await dockerCall('POST', `/containers/${encodeURIComponent(containerName)}/start`).catch(() => {})
-      throw err
+    } catch (error) {
+      await rollback()
+      throw error
     }
   }
 }
 
 export function createGuardianController(options = {}) {
-  const stateFile = options.stateFile || path.resolve(process.cwd(), '.local', 'guardian-state.json')
+  const stateFile = options.stateFile || process.env.GUARDIAN_STATE_FILE || path.resolve(process.cwd(), '.local', 'guardian-state.json')
   const sharedSecret = String(options.sharedSecret ?? process.env.GUARDIAN_SHARED_SECRET ?? '').trim()
   const appBaseUrl = String(options.appBaseUrl || process.env.GUARDIAN_TARGET_URL || 'http://127.0.0.1:8798').replace(/\/+$/, '')
   const repository = options.repository || process.env.BUILD_REPOSITORY || 'wanggaoxiong/image-studio'
@@ -163,16 +173,18 @@ export function createGuardianController(options = {}) {
       : async (targetImage) => {
           const composeDir = options.composeDir || process.cwd()
           await runCommand('docker', ['pull', targetImage], 180_000)
-          await runCommand('docker', ['compose', 'up', '-d', '--no-deps', 'image-studio'], 60_000)
+          await runCommand('docker', ['compose', 'up', '-d', '--no-deps', '--no-build', 'image-studio'], 60_000, { cwd: composeDir, env: { ...process.env, IMAGE_STUDIO_IMAGE: targetImage } })
           return { switchedTo: targetImage, composeDir }
         }
   )
 
+  const initialImage = options.initialDigest || process.env.GUARDIAN_INITIAL_IMAGE || undefined
   function loadState() {
     try {
-      return { ...defaultState(options.initialDigest), ...JSON.parse(fs.readFileSync(stateFile, 'utf8')) }
-    } catch {
-      return defaultState(options.initialDigest)
+      return { ...defaultState(initialImage), ...JSON.parse(fs.readFileSync(stateFile, 'utf8')) }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw new Error('Guardian 状态不可读，请检查持久卷。')
+      return defaultState(initialImage)
     }
   }
 
@@ -189,7 +201,8 @@ export function createGuardianController(options = {}) {
   let activeJobId = null
   let releaseCache = { fetchedAt: 0, payload: null }
 
-  async function runHealthProbes() {
+  async function runHealthProbes(target) {
+    const expected = target?.match(/:v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/)?.[1]
     for (let i = 0; i < probeRounds; i += 1) {
       try {
         const res = await fetchImpl(`${appBaseUrl}/api/health?deep=1`, {
@@ -201,7 +214,7 @@ export function createGuardianController(options = {}) {
         })
         if (res.ok) {
           const data = await res.json().catch(() => ({}))
-          if (data.ok === true && data.dbHealthy !== false) {
+          if (data.ok === true && data.dbHealthy === true && (!expected || String(data.version).replace(/^v/, '') === expected)) {
             return { healthy: true, round: i + 1, version: data.version || '' }
           }
         }
@@ -219,24 +232,20 @@ export function createGuardianController(options = {}) {
     return crypto.createHash('sha256').update(String(val)).digest('hex').slice(0, 16)
   }
 
-  async function triggerPreUpgradeCheckpoint() {
-    if (!sharedSecret) return
-    try {
-      const ts = String(Date.now())
-      const sig = signGuardianRequest(sharedSecret, ts, 'POST', '/api/internal/checkpoint', '{}')
-      await fetchImpl(`${appBaseUrl}/api/internal/checkpoint`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Guardian-Timestamp': ts,
-          'X-Guardian-Signature': sig,
-        },
-        body: '{}',
-        signal: AbortSignal.timeout(5000),
-      })
-    } catch {
-      // Best-effort WAL flush prior to container switch
+  async function checkpoint(resume = false) {
+    if (!sharedSecret) {
+      throw new Error('缺少升级检查配置。')
     }
+    const ts = String(Date.now())
+    const body = resume ? '{"resume":true}' : '{}'
+    const sig = signGuardianRequest(sharedSecret, ts, 'POST', '/api/internal/checkpoint', body)
+    const res = await fetchImpl(`${appBaseUrl}/api/internal/checkpoint`, {
+      method: 'POST', body, signal: AbortSignal.timeout(20_000),
+      headers: { 'Content-Type': 'application/json', 'X-Guardian-Timestamp': ts, 'X-Guardian-Signature': sig },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok !== true) throw new Error(data.reason === 'IN_FLIGHT'
+      ? '仍有任务、写入或预留，未切换镜像。' : '升级前检查未通过，未切换镜像。')
   }
 
   async function checkLatestReleases({ force = false } = {}) {
@@ -275,10 +284,10 @@ export function createGuardianController(options = {}) {
 
   function startTransitionJob(action, targetDigest, { clearQuarantine = false } = {}) {
     if (activeJobId) {
-      const running = jobs.get(activeJobId)
-      if (running && running.status === 'running') {
-        throw Object.assign(new Error(`已有升级/回滚任务正在执行 (${activeJobId})。`), { status: 409 })
-      }
+      throw Object.assign(new Error(`已有升级/回滚任务正在执行 (${activeJobId})。`), { status: 409 })
+    }
+    if (process.env.GUARDIAN_UPGRADES_ENABLED === '0') {
+      throw Object.assign(new Error('当前部署未启用镜像切换，请由宿主机执行升级。'), { status: 409 })
     }
     const cleanTarget = String(targetDigest || '').trim()
     if (!cleanTarget) {
@@ -307,87 +316,73 @@ export function createGuardianController(options = {}) {
       startedAt: new Date().toISOString(),
       finishedAt: null,
     }
+
+    // Store the transition before touching the app; on sidecar restart do not auto-repeat it.
+    state = saveState({ ...state, pending: { id: jobId, action, from: state.currentDigest, to: cleanTarget, startedAt: job.startedAt } })
     jobs.set(jobId, job)
+    if (jobs.size > 100) jobs.delete(jobs.keys().next().value)
     activeJobId = jobId
-
-    // Run asynchronously so caller receives HTTP 202 within <50ms (prevents NAT timeout!).
     ;(async () => {
-      const prevHealthy = state.currentDigest
+      let transition, switched = false
+      let previous = state.currentDigest
       try {
-        job.logs.push('执行数据库 WAL checkpoint 快照刷盘…')
-        await triggerPreUpgradeCheckpoint()
-
+        await checkpoint()
         job.stage = 'switching'
-        job.logs.push(`正在拉取并切换容器镜像至 ${cleanTarget}…`)
-        await applyImageSwitch(cleanTarget)
-
+        job.logs.push('检查点通过，切换镜像…')
+        transition = await applyImageSwitch(cleanTarget)
+        switched = true
+        previous = transition?.previousImage || previous
+        job.previousDigest = previous
         job.stage = 'probing'
-        job.logs.push(`正在执行 ${probeRounds} 轮业务级健康与数据库探活…`)
-        const probe = await runHealthProbes()
-
-        if (!probe.healthy) {
-          throw new Error('新镜像探活未通过（/api/health 连续超时或数据库状态异常）')
-        }
-
-        // Write-after-read confirmed!
-        state = saveState({
-          ...state,
-          prevDigest: prevHealthy !== cleanTarget ? prevHealthy : state.prevDigest,
-          currentDigest: cleanTarget,
-          lastHealthyAt: new Date().toISOString(),
-          history: [
-            { at: new Date().toISOString(), action, from: prevHealthy, to: cleanTarget, outcome: 'succeeded', verifiedVersion: probe.version },
-            ...(state.history || []).slice(0, 29),
-          ],
-        })
+        const probe = await runHealthProbes(cleanTarget)
+        if (!probe.healthy) throw new Error('目标版本或数据库探活未通过')
+        job.verifiedVersion = probe.version
         job.status = 'succeeded'
         job.stage = 'verified'
-        job.verifiedVersion = probe.version
-        job.logs.push(`写后回读探活通过（第 ${probe.round} 轮），当前活跃镜像已确认为 ${cleanTarget}。`)
-      } catch (err) {
-        const failureReason = err.message || '未知切换故障'
-        job.logs.push(`⚠️ 升级/探活异常：${failureReason}`)
-        // Quarantine bad digest to prevent crash-loop!
-        state.badDigests[cleanTarget] = {
-          failedAt: new Date().toISOString(),
-          reason: failureReason,
-        }
-
-        if (prevHealthy && prevHealthy !== cleanTarget) {
-          job.stage = 'rolling_back'
-          job.logs.push(`启动自愈回滚：自动切回上一健康镜像 ${prevHealthy}…`)
-          try {
-            await applyImageSwitch(prevHealthy)
-            const recoveryProbe = await runHealthProbes()
-            state = saveState({
-              ...state,
-              currentDigest: prevHealthy,
-              history: [
-                { at: new Date().toISOString(), action: 'auto-rollback', from: cleanTarget, to: prevHealthy, outcome: recoveryProbe.healthy ? 'recovered' : 'rollback_degraded', error: failureReason },
-                ...(state.history || []).slice(0, 29),
-              ],
-            })
-            job.status = 'rolled_back'
-            job.stage = recoveryProbe.healthy ? 'recovered' : 'rollback_unverified'
-            job.logs.push(recoveryProbe.healthy
-              ? `✓ 已自动回滚至 ${prevHealthy} 并恢复健康，故障镜像已写入 bad_digest 隔离清单。`
-              : `已切回 ${prevHealthy}，请人工检查宿主机状态。`)
-          } catch (rbErr) {
-            saveState(state)
-            job.status = 'failed'
-            job.stage = 'rollback_failed'
-            job.logs.push(`自动回滚执行失败：${rbErr.message}`)
+        state = { ...state, prevDigest: previous !== cleanTarget ? previous : state.prevDigest,
+          currentDigest: cleanTarget, lastHealthyAt: new Date().toISOString() }
+        job.logs.push(`已验证 ${cleanTarget}，运行版本 ${probe.version}。`)
+      } catch (error) {
+        job.logs.push(error.message)
+        job.status = 'failed'
+        job.stage = switched ? 'unverified' : job.stage === 'checkpointing' ? 'preflight_failed' : 'switch_failed'
+        if (switched) {
+          state.badDigests[cleanTarget] = { failedAt: new Date().toISOString(), reason: error.message }
+          if (transition?.rollback || previous && previous !== cleanTarget) {
+            try {
+              job.stage = 'rolling_back'
+              if (transition?.rollback) await transition.rollback()
+              else await applyImageSwitch(previous)
+              const health = await runHealthProbes(previous)
+              if (health.healthy) {
+                job.status = 'rolled_back'; job.stage = 'recovered'
+                state.currentDigest = previous
+                state.lastHealthyAt = new Date().toISOString()
+                job.logs.push(`已恢复并验证 ${previous}。`)
+              } else {
+                job.stage = 'rollback_unverified'
+                job.logs.push('回滚后未通过探活，需人工检查。')
+              }
+            } catch (rollbackError) { job.stage = 'rollback_failed'; job.logs.push(rollbackError.message) }
           }
-        } else {
-          saveState(state)
-          job.status = 'failed'
-          job.stage = 'failed'
+        } else if (job.stage === 'switch_failed') {
+          await checkpoint(true).catch(() => job.logs.push('无法提前解除维护，请人工确认。'))
         }
       } finally {
         job.finishedAt = new Date().toISOString()
-        if (activeJobId === jobId) activeJobId = null
+        const entry = { at: job.finishedAt, action, from: previous, to: cleanTarget, outcome: job.status, stage: job.stage, verifiedVersion: job.verifiedVersion }
+        const degraded = ['rollback_unverified','rollback_failed','unverified','switch_failed'].includes(job.stage)
+        state = saveState({ ...state, pending: null, manualReview: degraded || (state.manualReview && job.stage === 'preflight_failed'),
+          lastJob: job, history: [entry, ...(state.history || []).slice(0, 29)] })
+        if (job.status === 'succeeded' && transition?.commit) {
+          try { await transition.commit() } catch { job.logs.push('上版容器未清理，下次升级前请核实。') }
+        }
+        activeJobId = null
       }
-    })()
+    })().catch(() => {
+      job.status = 'failed'; job.stage = 'state_write_failed'; state.manualReview = true; activeJobId = null
+      job.logs.push('升级状态无法持久化，请人工核对。')
+    })
 
     return job
   }
@@ -396,11 +391,12 @@ export function createGuardianController(options = {}) {
     if (activeJobId) return { skipped: 'busy' }
     const rel = await checkLatestReleases({ force: true })
     if (!rel.ok || !rel.releases?.length) return { skipped: 'no_releases' }
-    const latest = rel.releases.find((r) => !r.prerelease) || rel.releases[0]
+    const latest = rel.releases.find((r) => !r.prerelease)
     if (!latest?.suggestedImage) return { skipped: 'no_image' }
     if (latest.suggestedImage === state.currentDigest) return { skipped: 'up_to_date' }
     // Never re-enter a quarantined broken digest (prevents Watchtower-style infinite crash loop!)
     if (state.badDigests[latest.suggestedImage]) return { skipped: 'quarantined_bad_digest', digest: latest.suggestedImage }
+    if (state.pending || state.manualReview) return { skipped: 'manual_review' }
     const job = startTransitionJob('auto-upgrade', latest.suggestedImage)
     return { triggered: true, jobId: job.id, targetDigest: latest.suggestedImage }
   }
@@ -420,6 +416,10 @@ export function createGuardianController(options = {}) {
 
   function getStatus() {
     return {
+      upgradesEnabled: process.env.GUARDIAN_UPGRADES_ENABLED !== '0',
+      manualReview: Boolean(state.manualReview || state.pending && !activeJobId),
+      interrupted: !activeJobId ? state.pending || null : null,
+      lastJob: state.lastJob || null,
       currentDigest: state.currentDigest,
       prevDigest: state.prevDigest,
       lastHealthyAt: state.lastHealthyAt,
@@ -431,7 +431,7 @@ export function createGuardianController(options = {}) {
   }
 
   function getJob(jobId) {
-    return jobs.get(String(jobId || '').trim()) || null
+    return jobs.get(String(jobId || '').trim()) || (state.lastJob?.id === jobId ? state.lastJob : null)
   }
 
   return {

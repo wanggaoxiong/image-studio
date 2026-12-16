@@ -1,5 +1,8 @@
+import { deflateKnownServerBlobs } from '../assetIdentity.mjs'
+import CloudJobs from './workflow/CloudJobs.jsx'
+import { mergeCloudJob } from '../jobRecovery.mjs'
 import {countInterrupted} from '../recoverySummary.mjs'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import App from '../App.jsx'
 import ToolbarMenu from './workflow/ToolbarMenu.jsx'
 import WorkflowModal from './workflow/WorkflowModal.jsx'
@@ -17,7 +20,7 @@ import { apiFetch, unlockStudioAccess } from '../api.js'
 import { projectStore, libraryStore, embedProjectImages } from '../projectStore.js'
 import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
-import { deriveBrandAccentCssVars, getDefaultBrandLogoUrl, renderBrandLogoSvg, LOGO_PALETTES } from '../../shared/brand-logo.mjs'
+import { deriveBrandAccentCssVars, resolveEffectiveBrandAssets } from '../../shared/brand-logo.mjs'
 import { detectBrowserEnvironment } from '../../shared/browser-install-guide.mjs'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 
@@ -50,29 +53,9 @@ function readInitialLogo() {
   try { return JSON.parse(localStorage.getItem('image-studio-brand-logo') || 'null') } catch { return null }
 }
 
-function fingerprintDataImageUrl(str) {
-  if (typeof str !== 'string' || !str.startsWith('data:image/')) return ''
-  return `${str.length}:${str.slice(0, 64)}:${str.slice(-64)}`
-}
-
-function deflateKnownServerBlobs(node, blobMap) {
-  if (!blobMap?.size) return node
-  if (typeof node === 'string' && node.startsWith('data:image/')) {
-    const hit = blobMap.get(fingerprintDataImageUrl(node))
-    return hit || node
-  }
-  if (Array.isArray(node)) return node.map((item) => deflateKnownServerBlobs(item, blobMap))
-  if (node && typeof node === 'object') {
-    const out = {}
-    for (const [k, v] of Object.entries(node)) {
-      out[k] = deflateKnownServerBlobs(v, blobMap)
-    }
-    return out
-  }
-  return node
-}
-
 export default function ProjectWorkspace() {
+  const [jobsOpen, setJobsOpen] = useState(false)
+  const [editorEpoch, setEditorEpoch] = useState(0)
   const [headerTarget,setHeaderTarget]=useState(null)
   const [theme,setTheme]=useState(readInitialTheme)
   const [brandLogo,setBrandLogo]=useState(readInitialLogo)
@@ -89,6 +72,7 @@ export default function ProjectWorkspace() {
   const [pendingFirstLoginToken,setPendingFirstLoginToken]=useState(detectUrlFirstLoginToken)
   const [authInfo,setAuthInfo]=useState(null)
   const [todaySummary,setTodaySummary]=useState(null)
+  const summaryRequest = useRef(0)
   const [pwaPrompt,setPwaPrompt]=useState(null)
   const [isStandalonePwa,setIsStandalonePwa]=useState(()=>typeof window!=='undefined' && Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true))
   const [otaUpdateReady,setOtaUpdateReady]=useState(null)
@@ -126,6 +110,13 @@ export default function ProjectWorkspace() {
   const imageCache = useRef(new Map())
   const serverBlobMapRef = useRef(new Map())
   const busyRef = useRef(false)
+  // Take the latest draft exactly once when changing shells, never the original load record.
+  const [lite, setLite] = useState(isPhoneViewport)
+  useEffect(() => {
+    if (!busy && !switching && !busyRef.current) setLite(isPhoneViewport && !mobileProOverride)
+  }, [busy, switching, isPhoneViewport, mobileProOverride])
+  const editorWorkspace = useMemo(() => latest.current?.id === project?.id ? latest.current?.workspace : project?.workspace,
+    [lite, editorEpoch, project?.id])
   const isWebTeamMode = authInfo?.studioMode === 'web' || authInfo?.studioMode === 'saas'
   const isSaasMode = authInfo?.studioMode === 'saas'
   const activeWs = authInfo?.activeWorkspace || null
@@ -168,46 +159,33 @@ export default function ProjectWorkspace() {
       .catch(() => {})
   }, [authInfo?.authenticated, authInfo?.installedDevices, isStandalonePwa])
 
+  const resolvedBrand = useMemo(
+    () => resolveEffectiveBrandAssets(brandLogo, theme),
+    [brandLogo, theme],
+  )
+
   useEffect(() => {
-    const activeBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
+    const activeBrandName = resolvedBrand.brandName
     document.title = name ? `${name} · ${activeBrandName}` : activeBrandName
-    let iconHref = ''
-    if (brandLogo?.customUploadedUrl) {
-      iconHref = theme === 'light'
-        ? (brandLogo.customLightUploadedUrl || brandLogo.customUploadedUrl)
-        : brandLogo.customUploadedUrl
-    } else if (theme === 'light' && brandLogo?.faviconLightSvgDataUrl) {
-      iconHref = brandLogo.faviconLightSvgDataUrl
-    } else if (theme === 'dark' && brandLogo?.faviconDarkSvgDataUrl) {
-      iconHref = brandLogo.faviconDarkSvgDataUrl
-    } else if (brandLogo?.geometry) {
-      const pal = LOGO_PALETTES.find((p) => p.id === brandLogo.paletteId) || LOGO_PALETTES[0]
-      const svgStr = renderBrandLogoSvg({
-        brandName: activeBrandName,
-        geometry: brandLogo.geometry,
-        bg: theme === 'light' ? (pal.lightBg || '#EEF3FF') : pal.bg,
-        primary: pal.primary,
-        accent: pal.accent,
-        fg: theme === 'light' ? (pal.lightFg || '#1E293B') : pal.fg,
-        showMonogram: false,
-        compactFavicon: true,
-      })
-      iconHref = `data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`
-    } else {
-      iconHref = getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme, { compactFavicon: true })
-    }
+    const iconHref = resolvedBrand.faviconUrl
     let link = document.querySelector("link[rel='icon']")
     if (!link) {
       link = document.createElement('link')
       link.rel = 'icon'
       document.head.appendChild(link)
     }
-    link.href = iconHref
+    link.type = iconHref.startsWith('data:image/svg+xml') || iconHref.endsWith('.svg')
+      ? 'image/svg+xml'
+      : 'image/png'
+    link.sizes = 'any'
+    if (link.getAttribute('href') !== iconHref) {
+      link.setAttribute('href', iconHref)
+    }
 
     const touchHref = brandLogo?.icon192DataUrl || `/apple-touch-icon.png?v=${encodeURIComponent(activeBrandName)}`
-    let touchLink = document.querySelector("link[rel='apple-touch-icon']")
+    const touchLink = document.querySelector("link[rel='apple-touch-icon']")
     if (touchLink) touchLink.href = touchHref
-  }, [brandLogo, name, theme])
+  }, [brandLogo?.icon192DataUrl, name, resolvedBrand])
 
   useEffect(() => {
     const onBeforeInstall = (e) => { e.preventDefault(); setPwaPrompt(e) }
@@ -226,8 +204,9 @@ export default function ProjectWorkspace() {
   }, [])
 
   const refreshTodaySummary = useCallback(() => {
+    const requestId = ++summaryRequest.current
     apiFetch('/api/finops/today').then((r) => (r.ok ? r.json() : null)).then((d) => {
-      if (d) {
+      if (d && requestId === summaryRequest.current) {
         setTodaySummary(d)
         if (d.ratesRevision) ratesRevisionRef.current = d.ratesRevision
       }
@@ -269,7 +248,7 @@ export default function ProjectWorkspace() {
       async save(input) {
         const leanInput = {
           ...input,
-          workspace: deflateKnownServerBlobs(input.workspace, serverBlobMapRef.current),
+          workspace: await deflateKnownServerBlobs(input.workspace, serverBlobMapRef.current),
         }
         const postOnce = async () => {
           const res = await apiFetch('/api/web-projects', {
@@ -322,7 +301,7 @@ export default function ProjectWorkspace() {
       if (latest.current?.id !== id) return
       latest.current.revision = result.revision
       latest.current.savedSequence = sequence
-      setStatus(latest.current.sequence === sequence ? '已保存到本机' : '有更改，等待保存')
+      setStatus(latest.current.sequence === sequence ? (isWebTeamMode ? '已保存到云端' : '已保存到本机') : '有更改，等待保存')
       setError('')
       setProjects((items) => [result, ...items.filter((item) => item.id !== id)])
       try {
@@ -339,20 +318,24 @@ export default function ProjectWorkspace() {
     })
     writer.current = task
     return task
-  }, [activeStore, isViewerOnly])
+  }, [activeStore, isViewerOnly, isWebTeamMode])
   const apply = useCallback((record, isRestored) => {
     const workspace = recoverWorkspace(record.workspace)
-    latest.current = { ...record, workspace, sequence: 0, savedSequence: -1 }
+    latest.current = { ...record, workspace, sequence: 0, savedSequence: record.revision ? 0 : -1 }
     imageCache.current.clear()
     setName(record.name)
+    setEditorEpoch(n => n + 1)
     setProject({ ...record, workspace })
     setRestored(isRestored);setRecoveryDetails(false)
     setInterrupted(countInterrupted(workspace))
-    setStatus('已恢复，等待保存')
+    setStatus(record.revision ? '已恢复' : '已恢复，等待保存')
     setError('')
   }, [])
 
   const bootWorkspace = useCallback(async (currentAuth) => {
+    serverBlobMapRef.current.clear()
+    ++summaryRequest.current
+    setTodaySummary(null)
     const isRemoteAuth = currentAuth?.studioMode === 'web' || currentAuth?.studioMode === 'saas'
     const store = isRemoteAuth
       ? {
@@ -501,6 +484,22 @@ export default function ProjectWorkspace() {
     await save()
   }, [changed, save])
   const onBusy = useCallback((value) => { busyRef.current = value; setBusy(value);window.desktopBridge?.projects?.setBusy(value).catch(cause=>setError(cause.message)) }, [])
+
+  async function restoreCloudJob(job, options) {
+    const current = latest.current
+    if (busyRef.current || operationLock.current || isViewerOnly || !current) throw new Error('工作台忙，请稍候。')
+    operationLock.current = true
+    try {
+      const workspace = await mergeCloudJob(current.workspace, current.id, job, options)
+      if (workspace === current.workspace) return false
+      if (current !== latest.current) throw new Error('项目已变更，请重新找回。')
+      changed(workspace)
+      setProject(prev => ({ ...prev, workspace }))
+      setEditorEpoch(n => n + 1)
+      await save()
+      return true
+    } finally { operationLock.current = false }
+  }
 
   async function switchProject(id) {
     if (busyRef.current || operationLock.current) return
@@ -805,6 +804,33 @@ export default function ProjectWorkspace() {
     setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null } : curr))
   }
 
+  // Cross-device updates must not replace a local edit made while a remote load was pending.
+  useEffect(() => {
+    if (!isWebTeamMode || !project?.id) return
+    let disposed = false
+    const checkRevision = async () => {
+      const cur = latest.current
+      if (!cur?.revision || document.hidden || operationLock.current || busyRef.current || document.querySelector('[role="dialog"]')) return
+      try {
+        const remote = (await activeStore().list()).find(x => x.id === cur.id)
+        if (disposed || !remote || remote.deletedAt || remote.revision <= cur.revision || latest.current !== cur) return
+        if (cur.savedSequence !== cur.sequence) { setError('项目已被更新，本机修改尚未合并。'); return }
+        const fresh = await activeStore().load(cur.id)
+        if (!disposed && !busyRef.current && !operationLock.current && latest.current === cur &&
+            !fresh.deletedAt && fresh.revision > cur.revision && cur.savedSequence === cur.sequence) apply(fresh, false)
+      } catch { /* The next foreground or reconnect check will retry the read. */ }
+    }
+    window.addEventListener('focus', checkRevision)
+    window.addEventListener('online', checkRevision)
+    document.addEventListener('visibilitychange', checkRevision)
+    return () => {
+      disposed = true
+      window.removeEventListener('focus', checkRevision)
+      window.removeEventListener('online', checkRevision)
+      document.removeEventListener('visibilitychange', checkRevision)
+    }
+  }, [isWebTeamMode, project?.id, activeStore, apply])
+
   // Cross-tab BroadcastChannel sync: idle tabs silently adopt fresh revisions so they never hit stale revision errors!
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
@@ -822,7 +848,7 @@ export default function ProjectWorkspace() {
       if (!hasUnsaved) {
         try {
           const fresh = await activeStore().load(msg.projectId)
-          if (!fresh.deletedAt && latest.current?.id === msg.projectId) {
+          if (!fresh.deletedAt && latest.current === cur && !busyRef.current && !operationLock.current && fresh.revision > cur.revision) {
             apply(fresh, false)
           }
         } catch {}
@@ -860,9 +886,8 @@ export default function ProjectWorkspace() {
     }
   }
 
-  const effectiveBrandName = brandLogo?.brandName?.trim() || 'Image Studio'
-  const effectiveLogoUrl = (theme === 'light' ? (brandLogo?.lightSvgDataUrl || brandLogo?.svgDataUrl) : (brandLogo?.darkSvgDataUrl || brandLogo?.svgDataUrl))
-    || getDefaultBrandLogoUrl(brandLogo?.accentColor || '#4B7BF5', theme)
+  const effectiveBrandName = resolvedBrand.brandName
+  const effectiveLogoUrl = resolvedBrand.logoUrl
   const isRevisionConflict = /已被更新/.test(error)
 
   if ((pendingFirstLoginToken || (isWebTeamMode && (!authInfo.authenticated || authInfo.requiresPasswordChange))) && !accessPrompt) {
@@ -928,7 +953,7 @@ export default function ProjectWorkspace() {
           title={canCustomBrand ? '点击定制品牌 Logo 与全站换肤' : effectiveBrandName}
           onClick={() => { if (canCustomBrand) setLogoModalOpen(true) }}
         >
-          <img src={effectiveLogoUrl} alt="" className="compact-brand-img" aria-hidden="true" />
+          <img src={effectiveLogoUrl} alt="" className={`compact-brand-img ${!brandLogo?.customUploadedUrl && resolvedBrand.badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''}`} aria-hidden="true" />
           <span>{effectiveBrandName}</span>
         </button>
 
@@ -1080,12 +1105,15 @@ export default function ProjectWorkspace() {
                     </span>
                   </div>
 
+                  {project && !isViewerOnly && (isWebTeamMode || window.location.protocol === 'https:') && (
+                    <button onClick={() => { close(); setJobsOpen(true) }}><span>云端任务</span><kbd>找回 / 停止</kbd></button>
+                  )}
                   <button onClick={()=>{close();setDownloadHubOpen(true)}}>
                     <span>应用下载与多端安装</span>
                     <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
                   </button>
                   {isPhoneViewport && (
-                    <button onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
+                    <button disabled={busy} onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
                       <span>{mobileProOverride ? '切换移动极简视图' : '切换完整专业参数'}</span>
                       <kbd>{mobileProOverride ? '极简' : 'Pro'}</kbd>
                     </button>
@@ -1166,14 +1194,19 @@ export default function ProjectWorkspace() {
       )}
       {interrupted>0 && recoveryDetails && <div className="project-recovery-details"><strong>上次任务未收到完整结果</strong><p>成功结果已保留，不会自动重新发起请求。请在主体清单或队列查看中断项，确认后手动继续。云端可能仍已处理或计费。</p><button onClick={()=>setRecoveryDetails(false)}>收起说明</button></div>}
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
+      {jobsOpen && project && <CloudJobs key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
+        onSettled={refreshTodaySummary} onClose={() => setJobsOpen(false)} />}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
-        {isPhoneViewport && !mobileProOverride ? (
+        {lite ? (
           <MobileLiteStudio
-            key={`mlite-${project.id}`}
+            key={`mlite-${project.id}-${editorEpoch}`}
+            onBusyChange={onBusy}
+            onCheckpoint={checkpoint}
+            pricing={isWebTeamMode ? todaySummary || {} : null}
             projectId={project.id}
             projectName={name}
             brandLogo={brandLogo}
-            initialWorkspace={project.workspace}
+            initialWorkspace={editorWorkspace}
             readOnly={isViewerOnly}
             onWorkspaceChange={changed}
             onGenerationSettled={refreshTodaySummary}
@@ -1187,6 +1220,7 @@ export default function ProjectWorkspace() {
         ) : (
           <App
             headerTarget={headerTarget}
+            pricing={isWebTeamMode ? todaySummary || {} : null}
             brandLogo={brandLogo}
             rateOverrides={todaySummary?.canViewUsd ? (todaySummary?.rateOverrides || {}) : (todaySummary?.retailRates || todaySummary?.rateOverrides || {})}
             templates={library?.templates || []}
@@ -1195,8 +1229,8 @@ export default function ProjectWorkspace() {
             projectName={name}
             readOnly={isViewerOnly}
             onGenerationSettled={refreshTodaySummary}
-            key={project.id}
-            initialWorkspace={project.workspace}
+            key={`pro-${project.id}-${editorEpoch}`}
+            initialWorkspace={editorWorkspace}
             onWorkspaceChange={changed}
             onCheckpoint={checkpoint}
             onBusyChange={onBusy}

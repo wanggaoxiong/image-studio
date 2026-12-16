@@ -210,6 +210,7 @@ test('End-to-End OTA Pulse & Rate-Hike Guard: /api/system/pulse tracks buildId &
       PORT: '0',
       HOST: '127.0.0.1',
       STUDIO_MODE: 'saas',
+      BUILD_INFO_PATH: path.join(tmpDir, 'no-existing-build-info.json'),
       STUDIO_OTP_DEV_SANDBOX: '1',
       ALLOW_HTTP_LOOPBACK: '1',
       IMAGE_STUDIO_MASTER_KEY: 'phase5a-ota-pulse-master-key-32b!',
@@ -272,7 +273,8 @@ test('End-to-End OTA Pulse & Rate-Hike Guard: /api/system/pulse tracks buildId &
   // 2. Bob reads initial `/api/system/pulse` (`ratesRevision = 1`, price = 4.375 -> 43,750 micros)
   const pulse1 = await api('/api/system/pulse', { cookie: bob.cookie })
   assert.equal(pulse1.status, 200)
-  assert.ok(pulse1.json.appBuildId.includes('1.5.0'))
+  const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+  assert.ok(pulse1.json.appBuildId.includes(pkg.version))
   const rev1 = pulse1.json.ratesRevision
   assert.equal(rev1, 1)
 

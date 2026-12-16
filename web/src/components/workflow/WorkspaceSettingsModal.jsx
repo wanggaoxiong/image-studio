@@ -3,6 +3,7 @@ import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { copyTextSafely } from '../../clipboard.mjs'
 import { creditsToMicros, formatCreditsFromMicros } from '../../../shared/finops-estimator.mjs'
+import { billingDescription } from '../../generationReceipt.mjs'
 
 const PLAN_LABELS = {
   seed: 'Starter 体验版',
@@ -280,9 +281,9 @@ export default function WorkspaceSettingsModal({
           <div>
             <h2>{workspace?.name || '当前空间'} · 团队管理</h2>
             <p>
-              <strong>{PLAN_LABELS[workspace?.planTier] || workspace?.planTier || 'Team'}</strong>
+              <span>{PLAN_LABELS[workspace?.planTier] || workspace?.planTier || 'Team'}</span>
               {' · '}⚡ <strong>{formatCreditsFromMicros(workspace?.creditBalanceMicros || 0)}</strong>
-              {' · '}<strong>{workspace?.memberRole || user?.role}</strong>
+              {' · '}<span>{workspace?.memberRole || user?.role}</span>
             </p>
           </div>
           <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
@@ -390,24 +391,29 @@ export default function WorkspaceSettingsModal({
               </div>
             )}
 
-            {tab === 'billing' && (
+            {tab === 'billing' && (() => {
+              const totalBal = ledger?.wallet?.creditBalanceMicros ?? workspace?.creditBalanceMicros ?? 0
+              const promoBal = ledger?.wallet?.promoCreditsMicros ?? workspace?.promoCreditsMicros ?? 0
+              const monthlyBal = ledger?.wallet?.monthlyCreditsMicros ?? workspace?.monthlyCreditsMicros ?? 0
+              const topupBal = ledger?.wallet?.topupCreditsMicros ?? workspace?.topupCreditsMicros ?? 0
+              return (
               <div className="td-section-stack">
-                <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
-                  <div className="td-kpi-box">
+                <div className="td-kpi-row">
+                  <div className="td-kpi-box is-primary">
                     <span>团队可用总算力</span>
-                    <strong>⚡ {formatCreditsFromMicros(ledger?.wallet?.creditBalanceMicros ?? workspace?.creditBalanceMicros ?? 0)}</strong>
+                    <strong>⚡ {formatCreditsFromMicros(totalBal)}</strong>
                   </div>
-                  <div className="td-kpi-box">
+                  <div className={`td-kpi-box ${promoBal <= 0 ? 'is-zero' : ''}`}>
                     <span>① 体验赠送桶</span>
-                    <strong>{formatCreditsFromMicros(ledger?.wallet?.promoCreditsMicros ?? workspace?.promoCreditsMicros ?? 0, '点')}</strong>
+                    <strong>{formatCreditsFromMicros(promoBal, '点')}</strong>
                   </div>
-                  <div className="td-kpi-box">
+                  <div className={`td-kpi-box ${monthlyBal <= 0 ? 'is-zero' : ''}`}>
                     <span>② 月度订阅桶</span>
-                    <strong>{formatCreditsFromMicros(ledger?.wallet?.monthlyCreditsMicros ?? workspace?.monthlyCreditsMicros ?? 0, '点')}</strong>
+                    <strong>{formatCreditsFromMicros(monthlyBal, '点')}</strong>
                   </div>
-                  <div className="td-kpi-box">
+                  <div className={`td-kpi-box ${topupBal <= 0 ? 'is-zero' : ''}`}>
                     <span>③ 永久充值桶</span>
-                    <strong>{formatCreditsFromMicros(ledger?.wallet?.topupCreditsMicros ?? workspace?.topupCreditsMicros ?? 0, '点')}</strong>
+                    <strong>{formatCreditsFromMicros(topupBal, '点')}</strong>
                   </div>
                 </div>
 
@@ -444,8 +450,11 @@ export default function WorkspaceSettingsModal({
                     <div className="td-list">
                       {ledger.creditTransactions.slice(0, 12).map((tx) => (
                         <div key={tx.id} className="td-list-row">
-                          <span>{tx.createdAt?.slice(0, 16).replace('T', ' ')} · <strong>{tx.title}</strong></span>
-                          <strong>+{formatCreditsFromMicros(tx.deltaMicros)}</strong>
+                          <span>
+                            <span className="td-meta-time">{tx.createdAt?.slice(0, 16).replace('T', ' ')}</span>
+                            {' · '}<strong>{tx.title}</strong>
+                          </span>
+                          <span className="td-amount-in">+{formatCreditsFromMicros(tx.deltaMicros)}</span>
                         </div>
                       ))}
                     </div>
@@ -458,24 +467,24 @@ export default function WorkspaceSettingsModal({
                     <p className="workflow-muted">暂无成员调用流水。</p>
                   ) : (
                     <div className="td-list">
-                      {ledger.usageRecords.slice(0, 20).map((rec) => (
-                        <div key={rec.id} className="td-list-row">
-                          <span>
-                            <strong>{rec.memberName}</strong> · {rec.model} ({rec.imageCount}张 · {rec.size})
-                            <small className="workflow-muted"> · {rec.createdAt?.slice(5, 19).replace('T', ' ')}</small>
-                          </span>
-                          <strong>
-                            {rec.status === 'released' || rec.billingSource === 'byok'
-                              ? '0 算力点'
-                              : `-${formatCreditsFromMicros(rec.chargedMicros)}`}
-                          </strong>
-                        </div>
-                      ))}
+                      {ledger.usageRecords.slice(0, 20).map((rec) => {
+                        const { quantity, amount, charged } = billingDescription(rec)
+                        return (
+                          <div key={rec.id} className="td-list-row">
+                            <span>
+                              <strong>{rec.memberName}</strong> · {rec.model} ({quantity} · {rec.size})
+                              <small className="workflow-muted td-meta-time"> · {rec.createdAt?.slice(5, 19).replace('T', ' ')}</small>
+                            </span>
+                            <span className={charged ? 'td-amount-out' : 'td-amount-zero'}>{amount}</span>
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
               </div>
-            )}
+              )
+            })()}
 
             {tab === 'byok' && (
               <div className="td-section-stack">

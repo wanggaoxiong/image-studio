@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { samplePngBase64 } from './fixtures/sample-png.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -53,7 +54,7 @@ test('Phase 3 Web RBAC, Idempotent Usage Ledger, BYOK, Freeze/Delete Guards, WeC
     }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
-      data: [{ b64_json: 'd2ViLXJlc3VsdA==' }],
+      data: [{ b64_json: samplePngBase64 }],
       usage: { cost_usd: 0.03 },
     }))
   })

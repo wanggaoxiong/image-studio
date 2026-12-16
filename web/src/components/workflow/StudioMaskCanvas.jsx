@@ -57,6 +57,7 @@ export default function StudioMaskCanvas({
   refineInstruction = '',
   onRefineInstructionChange,
   onSubmitRefine,
+  quoteLabel = '',
   onEraseTextRefine,
   onImprintTextRefine,
   defaultIntentMode = 'inpaint',
@@ -733,6 +734,7 @@ export default function StudioMaskCanvas({
             }}
           >
             {busy ? '处理中…' : refineActionMode === 'clean_erase' ? '开始消除' : refineActionMode === 'imprint_text' ? '融合印字' : '开始精修'}
+            {!busy && quoteLabel && ` · ${quoteLabel}`}
           </button>
         </div>
 

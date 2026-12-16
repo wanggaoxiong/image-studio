@@ -1,8 +1,9 @@
 /* Figma UI3 / Tencent CoDesign unified top bar & contextual stage bar */
-.studio-appbar{height:calc(48px + env(safe-area-inset-top, 0px));min-height:calc(48px + env(safe-area-inset-top, 0px));display:flex;align-items:center;flex-wrap:nowrap;padding:env(safe-area-inset-top, 0px) 14px 0;gap:10px;background:var(--appbar-bg, var(--panel));border-bottom:1px solid var(--line);position:relative;z-index:20}
-.compact-brand{display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:700;letter-spacing:-.012em;white-space:nowrap;padding:4px 12px 4px 4px;border:0;border-right:1px solid var(--line);border-radius:0;background:transparent!important;color:var(--text);cursor:pointer}
+.studio-appbar{height:calc(50px + env(safe-area-inset-top, 0px));min-height:calc(50px + env(safe-area-inset-top, 0px));display:flex;align-items:center;flex-wrap:nowrap;padding:env(safe-area-inset-top, 0px) 14px 0;gap:10px;background:var(--appbar-bg, var(--panel));border-bottom:1px solid var(--line);position:relative;z-index:20}
+.compact-brand{display:inline-flex;align-items:center;gap:8.5px;font-size:16px;font-weight:650;letter-spacing:-.018em;line-height:1;white-space:nowrap;padding:4px 13px 4px 4px;border:0;border-right:1px solid var(--line);border-radius:0;background:transparent!important;color:var(--text);cursor:pointer}
 .compact-brand:hover{opacity:.88}
-.compact-brand-img{width:28px;height:28px;border-radius:7.5px;object-fit:cover;display:block;flex-shrink:0;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+.compact-brand-img{width:26px;height:26px;border-radius:5.9px;object-fit:contain;display:block;flex-shrink:0;filter:drop-shadow(0 1px 1.5px rgba(15,23,42,.08))}
+.compact-brand-img.is-pure-symbol{border-radius:0}
 .toolbar-menu-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);padding:5px 10px;color:var(--text);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
 .toolbar-menu-trigger:hover,.toolbar-menu-trigger[aria-expanded=true]{border-color:var(--line-strong);background:var(--accent-soft);color:var(--accent-deep)}
 .studio-appbar .project-switcher{background:transparent!important;border-color:transparent!important;max-width:260px;min-width:90px;font-size:13.5px;font-weight:600;padding:5px 8px;border-radius:7px}
@@ -63,6 +64,7 @@
 .toolbar-menu-trigger.today-topbar-pill{flex-shrink:0;max-width:none;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:11.5px!important;padding:4px 10px!important;border-radius:999px!important;background:var(--panel-2)!important;color:var(--text)!important;border:1px solid var(--line)!important}
 .toolbar-menu-trigger.today-topbar-pill:hover{border-color:var(--line-strong)!important;background:var(--accent-soft)!important;color:var(--accent-deep)!important}
 .toolbar-menu-trigger.today-topbar-pill.near-limit{background:rgba(245,158,11,.14)!important;color:#D97706!important;border-color:rgba(245,158,11,.3)!important}
+[data-theme="dark"] .toolbar-menu-trigger.today-topbar-pill.near-limit{color:#FBBF24!important}
 .today-popover-panel{width:296px!important}
 .workbar-actions>.workbar-more{font-size:0;padding:5px 9px;min-width:32px;justify-content:center}
 .workbar-actions>.workbar-more:after{content:'⋯';font-size:18px;line-height:18px}
@@ -70,4 +72,4 @@
 .studio-workbar .stage-tabs{flex-shrink:0}.studio-workbar .stage-tab{padding:0 14px;font-size:12.5px}.project-workspace .stage-head-stack{gap:6px}
 .toolbar-menu-trigger:focus-visible,.workbar-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @keyframes recovery-in{from{opacity:0}to{opacity:1}}
-@media(max-width:1300px){.studio-appbar{gap:8px;padding-inline:12px}.compact-brand{font-size:13px;padding-right:8px}.studio-appbar .project-switcher{max-width:190px}.project-current-name{max-width:160px}.appbar-right .connection-menu{max-width:200px}.studio-workbar{gap:6px}.workbar-actions{gap:5px}.studio-workbar .stage-tab{padding:0 10px}}
+@media(max-width:1300px){.studio-appbar{gap:8px;padding-inline:12px}.compact-brand{font-size:15.5px;padding-right:10px}.studio-appbar .project-switcher{max-width:190px}.project-current-name{max-width:160px}.appbar-right .connection-menu{max-width:200px}.studio-workbar{gap:6px}.workbar-actions{gap:5px}.studio-workbar .stage-tab{padding:0 10px}}

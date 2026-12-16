@@ -52,6 +52,16 @@ export function sanitizeWorkspace(input = {}) {
   }
   const result = { schemaVersion: 1 }
   for (const field of PROJECT_FIELDS) if (input[field] !== undefined) result[field] = safeClone(input[field])
+  // Mobile <=1.5.2 kept text layers inline. Explicitly cleared Pro layers must stay empty.
+  for (const item of result.history || []) {
+    if (Array.isArray(item.overlayLayers)) {
+      result.layersMap ||= {}
+      if (!Object.hasOwn(result.layersMap, item.id)) Object.defineProperty(result.layersMap, item.id, {
+        value: item.overlayLayers, enumerable: true, writable: true, configurable: true,
+      })
+      delete item.overlayLayers
+    }
+  }
   if (result.connection) {
     result.connection = Object.fromEntries(['activeProfileId', 'activeProfileName', 'model', 'capabilityModel', 'baseUrl', 'apiVersion']
       .filter((key) => typeof result.connection[key] === 'string').map((key) => [key, result.connection[key]]))

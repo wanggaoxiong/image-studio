@@ -75,6 +75,17 @@ export function validateImageOptions(model, payload, customModels = []) {
   return ''
 }
 
+// Compare slots may have different fallbacks. Quote exactly what the server will submit.
+export function resolveComparisonOptions(model, { size, quality, background }, customModels = []) {
+  const caps = getModelCapabilities(model, customModels)
+  const supported = caps.sizes.includes(size) || (caps.customSize && !validateSize(model, size, customModels))
+  return {
+    size: supported && size ? size : '1024x1024',
+    quality: caps.qualities.includes(quality) ? quality : caps.defaultQuality,
+    background: background === 'transparent' && !caps.transparent ? 'opaque' : (background || 'auto'),
+  }
+}
+
 // Switching a connection never rewrites a project's output settings.
 export function outputCompatibilityErrors(model, {size, quality, background, customSize = false}, customModels = []) {
   const caps=getModelCapabilities(model, customModels),errors=[]

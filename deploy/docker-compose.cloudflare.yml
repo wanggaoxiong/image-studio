@@ -1,4 +1,4 @@
-# Image Studio — Production Cloudflare Zero-Port SaaS Stack (Single VM -> Multi-VM Elastic Ready)
+# Image Studio — Production Cloudflare Zero-Port SaaS Stack (single SQLite writer)
 # Usage:
 #   docker compose -f docker-compose.yml -f deploy/docker-compose.cloudflare.yml up -d
 #
@@ -6,26 +6,19 @@
 # 1) ZERO host inbound ports exposed (`ports: !reset []`) — all public traffic enters via outbound QUIC Cloudflare Tunnel;
 # 2) Multi-domain Host routing (`app.yourdomain.com`, `s.yourdomain.com`, `ops.yourdomain.com`) isolated at application layer;
 # 3) `guardian-sidecar` is the SINGLE upgrade authority via scoped `docker-socket-proxy` (prevents Watchtower split-brain loops);
-# 4) `BlobStore` + optional Cloudflare R2 (`R2_*`) externalizes all images out of SQLite so `core_oltp.db` stays <100MB.
+# 4) `BlobStore` + optional Cloudflare R2 (`R2_*`) replicates new project assets and job images; the local volume is still required.
 
 services:
   image-studio:
     ports: !reset []
     environment:
       STUDIO_MODE: "${STUDIO_MODE:-saas}"
+      STUDIO_STRICT_DEPLOY: "1"
       TRUST_CLOUDFLARE_TUNNEL: "1"
       APP_PUBLIC_HOST: "${APP_PUBLIC_HOST:-}"
       SHARE_PUBLIC_HOST: "${SHARE_PUBLIC_HOST:-}"
       OPS_ADMIN_HOST: "${OPS_ADMIN_HOST:-}"
       ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
-      R2_ENDPOINT: "${R2_ENDPOINT:-}"
-      R2_BUCKET: "${R2_BUCKET:-}"
-      R2_REGION: "${R2_REGION:-auto}"
-      R2_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:-}"
-      R2_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:-}"
-      OTP_WEBHOOK_URL: "${OTP_WEBHOOK_URL:-}"
-      OTP_WEBHOOK_BEARER: "${OTP_WEBHOOK_BEARER:-}"
-      PAYMENT_WEBHOOK_SECRET: "${PAYMENT_WEBHOOK_SECRET:-}"
     networks:
       - studio-internal
 
@@ -53,6 +46,7 @@ services:
 
   guardian-sidecar:
     environment:
+      GUARDIAN_UPGRADES_ENABLED: "1"
       DOCKER_API_URL: "http://docker-socket-proxy:2375"
       GUARDIAN_TARGET_CONTAINER: "image-studio"
       GUARDIAN_AUTO_POLL_RELEASE: "${GUARDIAN_AUTO_POLL_RELEASE:-0}"

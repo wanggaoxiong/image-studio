@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { apiFetch } from '../../api.js'
-import { getDefaultBrandLogoUrl } from '../../../shared/brand-logo.mjs'
+import { resolveEffectiveBrandAssets } from '../../../shared/brand-logo.mjs'
 
 export default function WebAuthGate({
   initialized = true,
@@ -21,8 +21,9 @@ export default function WebAuthGate({
   const otpPlaceholderText = emailOtpEnabled && smsOtpEnabled
     ? 'name@example.com 或手机号'
     : (emailOtpEnabled ? 'name@example.com' : '13800138000')
-  const brandTitle = brandLogo?.brandName || 'Image Studio'
-  const logoSrc = brandLogo?.svgDataUrl || getDefaultBrandLogoUrl(brandLogo?.accentColor)
+  const resolvedBrand = resolveEffectiveBrandAssets(brandLogo, 'light')
+  const brandTitle = resolvedBrand.brandName
+  const logoSrc = resolvedBrand.logoUrl
 
   // Auth tabs: when uninitialized, default to 'password' so Founder explicitly sets Owner credentials (or switches to OTP in SaaS mode)
   const [authTab, setAuthTab] = useState(() => (!initialized ? 'password' : (isSaas && otpEnabled ? 'otp' : 'password')))

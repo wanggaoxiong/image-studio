@@ -1,0 +1,89 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Server } from 'node:http'
+import { Readable } from 'node:stream'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { samplePngBase64 } from './fixtures/sample-png.mjs'
+import { mergeCloudJob } from '../web/src/jobRecovery.mjs'
+import { resultSource } from '../web/shared/workflow.mjs'
+
+// Real server handlers, SQLite, and project blobs, with both transports replaced in memory.
+test('SaaS routes: async delivery → reattach → save approval → reload → cancellation', { timeout: 10000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'studio-route-'))
+  const oldEnv = process.env
+  process.env = { PATH: oldEnv.PATH, STUDIO_MODE: 'saas', STUDIO_OTP_DEV_SANDBOX: '1',
+    DATA_DIR: dir, CONFIG_PATH: path.join(dir, 'config.json'), ALLOW_HTTP_LOOPBACK: '1',
+    AZURE_OPENAI_BASE_URL: 'http://127.0.0.1:9/openai/v1', AZURE_OPENAI_API_KEY: 'synthetic',
+    IMAGE_STUDIO_MASTER_KEY: 'synthetic-test-only'.repeat(2), MAX_CONCURRENT_JOBS: '1' }
+  let app, calls = 0
+  const started = Promise.withResolvers()
+  t.after(() => {
+    process.env = oldEnv
+    app?.emit('close')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  t.mock.method(Server.prototype, 'listen', function () { app = this; return this })
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(new URL(url).port, '9')
+    if (++calls === 1) return Response.json({ data: [{ b64_json: samplePngBase64 }] })
+    started.resolve()
+    return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true }))
+  })
+  await import('../desktop/server.mjs')
+  app.address = () => ({ port: 8798 })
+  let token, cookie
+  const call = (url, body, expected = 200) => new Promise((resolve, reject) => {
+    const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])
+    Object.assign(req, { url, method: body ? 'POST' : 'GET', socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:8798', 'content-type': 'application/json', 'x-image-studio-token': token, cookie } })
+    const res = {
+      writeHead(status, headers) {
+        this.statusCode = status
+        if (headers['Set-Cookie']) cookie = headers['Set-Cookie'].split(';')[0]
+      },
+      end(text) {
+        try {
+          const data = JSON.parse(text)
+          assert.equal(this.statusCode, expected, `${url} ${data.error || ''}`)
+          resolve(data)
+        } catch (error) { reject(error) }
+      },
+    }
+    app.emit('request', req, res)
+  })
+  token = (await call('/api/session')).token
+  const contact = 'studio@example.test'
+  const challenge = await call('/api/auth/otp/request', { contact })
+  await call('/api/auth/otp/verify', { contact, code: challenge.devSandboxCode })
+  const request = { projectId: 'test', idempotencyKey: 'first', prompt: 'sample', n: 2, size: '1024x1024' }
+  const submitted = await call('/api/jobs', request, 202)
+  let job
+  for (let i = 0; i < 100; i++) {
+    job = await call(`/api/jobs/${submitted.jobId}`)
+    if (['failed','succeeded'].includes(job.status)) break
+    await new Promise(r => setTimeout(r, 5))
+  }
+  assert.equal(job.status, 'succeeded', job.error)
+  assert.equal(job.result.delivery.deliveredCount, 1)
+  assert.equal((await call('/api/jobs?key=first')).jobs[0].jobId, submitted.jobId)
+  assert.deepEqual((await call('/api/jobs?projectId=other')).jobs, [])
+  assert.equal((await call('/api/jobs', request)).result.images[0].dataUrl, job.result.images[0].dataUrl)
+  assert.equal(calls, 1)
+  const workspace = await mergeCloudJob({}, 'test', job)
+  workspace.history[0].finalSnapshot = { afterUrl: workspace.history[0].afterUrl, layers: [] }
+  await call('/api/web-projects', { id: 'test', name: 'test', workspace })
+  const readBack = await call('/api/web-projects/test')
+  assert.equal(resultSource(readBack.workspace.history[0]), `data:image/png;base64,${samplePngBase64}`)
+  await call('/api/web-projects', { id: 'test', name: 'stale change', revision: 0, workspace }, 409)
+  const running = await call('/api/jobs', { ...request, idempotencyKey: 'second' }, 202)
+  await started.promise
+  const queued = await call('/api/jobs', { ...request, idempotencyKey: 'third' }, 202)
+  for (const j of [queued, running]) {
+    assert.ok((await call(`/api/jobs/${j.jobId}/stop`, {})).stopped)
+    assert.equal((await call(`/api/jobs/${j.jobId}`)).errorCode, 'CANCELLED')
+  }
+  assert.equal((await call(`/api/jobs/${job.jobId}/stop`, {})).stopped, false)
+  assert.equal(calls, 2)
+})

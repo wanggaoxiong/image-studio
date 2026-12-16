@@ -1,3 +1,5 @@
+import { deliveryDataUrl } from '../../imageDelivery.js'
+import { visibleLayers } from '../../artwork.mjs'
 import React, { useEffect, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
@@ -42,7 +44,20 @@ export default function ShareDialog({
   const [createdShare, setCreatedShare] = useState(null)
   const [shares, setShares] = useState([])
 
-  const targetUrl = activeTarget === 'before' && beforeUrl ? beforeUrl : afterUrl
+  const [proof, setProof] = useState(null)
+  const layerJson = JSON.stringify(visibleLayers(overlayLayers))
+  const needsRender = layerJson !== '[]' || !afterUrl.startsWith('data:image/png;base64,')
+  useEffect(() => {
+    if (!needsRender || !afterUrl) return
+    let alive = true
+    deliveryDataUrl(afterUrl, {}, { overlayLayers: JSON.parse(layerJson), format: 'png' })
+      .then(url => { if (alive) setProof({ source: afterUrl, layerJson, url }) })
+      .catch(err => { if (alive) setError(`无法合成审稿成片：${err.message}`) })
+    return () => { alive = false }
+  }, [afterUrl, layerJson, needsRender])
+  useEffect(() => { setCreatedShare(null); setShowQr(false) }, [afterUrl, beforeUrl, layerJson, ttlHours, shareMode])
+  const proofUrl = !needsRender ? afterUrl : proof?.source === afterUrl && proof.layerJson === layerJson ? proof.url : ''
+  const targetUrl = activeTarget === 'before' && beforeUrl ? beforeUrl : proofUrl
   const targetLabel = activeTarget === 'before' && beforeUrl ? '原图' : '结果图'
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
   const shareTitle = projectName || `${brandName} 定稿方案`
@@ -106,10 +121,11 @@ export default function ShareDialog({
     }
   }
 
-  function handleDownloadCleanImage() {
+  async function handleDownloadCleanImage() {
     if (!targetUrl) return
     const a = document.createElement('a')
-    a.href = targetUrl
+    try { a.href = activeTarget === 'before' ? await deliveryDataUrl(targetUrl, {}, { format: 'png' }) : targetUrl }
+    catch (err) { setError(err.message); return }
     a.download = `${shareTitle}-${targetLabel}.png`
     a.click()
   }
@@ -118,7 +134,7 @@ export default function ShareDialog({
     if (!forceNew && createdShare?.shareUrl && createdShare.shareMode === shareMode) {
       return createdShare
     }
-    if (!afterUrl) return null
+    if (!proofUrl) return null
     setBusy(true)
     setError('')
     try {
@@ -131,12 +147,12 @@ export default function ShareDialog({
           workflowLabel,
           promptExcerpt,
           beforeDataUrl: beforeUrl,
-          afterDataUrl: afterUrl,
+          afterDataUrl: shareMode === 'live_copy' ? afterUrl : proofUrl,
           width,
           height,
           ttlHours: Number(ttlHours),
           shareMode,
-          overlayLayers,
+          overlayLayers: shareMode === 'live_copy' ? overlayLayers : [],
         }),
       })
       const data = await res.json()
@@ -302,6 +318,7 @@ export default function ShareDialog({
                 <button
                   type="button"
                   className={`mode-pill ${shareMode === 'live_copy' ? 'active' : ''}`}
+                  disabled={layerJson === '[]'}
                   onClick={() => setShareMode('live_copy')}
                 >
                   活字改稿
@@ -315,22 +332,22 @@ export default function ShareDialog({
                 <option value={168}>7 天有效</option>
                 <option value={720}>30 天有效</option>
               </select>
-              <button type="button" className="secondary-btn" disabled={busy || !afterUrl} onClick={() => ensureShareLink(true)}>
+              <button type="button" className="secondary-btn" disabled={busy || !proofUrl} onClick={() => ensureShareLink(true)}>
                 {busy ? '生成中…' : '生成链接'}
               </button>
             </div>
 
             <div className="share-im-strip" role="group" aria-label="快捷发送到沟通工具">
-              <button type="button" disabled={busy || !afterUrl} onClick={() => handleQuickChannelShare('wechat')}>
+              <button type="button" disabled={busy || !proofUrl} onClick={() => handleQuickChannelShare('wechat')}>
                 {copiedChannel === 'wechat' ? '✓ 已复制微信卡片' : '微信 / 企微'}
               </button>
-              <button type="button" disabled={busy || !afterUrl} onClick={() => handleQuickChannelShare('feishu')}>
+              <button type="button" disabled={busy || !proofUrl} onClick={() => handleQuickChannelShare('feishu')}>
                 {copiedChannel === 'feishu' ? '✓ 已复制飞书·钉钉' : '飞书 / 钉钉'}
               </button>
-              <button type="button" disabled={busy || !afterUrl} onClick={() => handleQuickChannelShare('mail')}>
+              <button type="button" disabled={busy || !proofUrl} onClick={() => handleQuickChannelShare('mail')}>
                 {copiedChannel === 'mail' ? '✓ 已唤起邮件' : '邮件'}
               </button>
-              <button type="button" disabled={busy || !afterUrl} aria-pressed={showQr} onClick={() => handleQuickChannelShare('qr')}>
+              <button type="button" disabled={busy || !proofUrl} aria-pressed={showQr} onClick={() => handleQuickChannelShare('qr')}>
                 手机扫码
               </button>
             </div>

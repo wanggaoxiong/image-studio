@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { samplePngBase64 } from './fixtures/sample-png.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -115,12 +116,17 @@ test('Guardian Sidecar: pure-Node Docker Socket Proxy switcher (zero docker CLI)
   assert.ok(apiCalls.some((c) => c.startsWith('POST /images/create?fromImage=')))
   assert.ok(apiCalls.includes('POST /containers/image-studio/start'))
 
+  assert.ok(!apiCalls.some(c => c.startsWith('DELETE /containers/image-studio-prev-guardian')))
+  await switched.commit()
+  assert.ok(apiCalls.includes('DELETE /containers/image-studio-prev-guardian'))
+
   // Verify auto-poll skips quarantined bad_digest (eliminates Watchtower infinite crash loop!)
   const ctrl = createGuardianController({
     stateFile: path.join(tmpDir, 'guardian.json'),
     initialDigest: 'ghcr.io/wanggaoxiong/image-studio:v1.5.0',
     probeRounds: 1,
     probeIntervalMs: 15,
+    sharedSecret: 'simulation',
     applyImageSwitch: async () => {},
     fetchFn: async (url) => {
       if (String(url).includes('api.github.com')) {
@@ -129,6 +135,7 @@ test('Guardian Sidecar: pure-Node Docker Socket Proxy switcher (zero docker CLI)
           json: async () => [{ tag_name: 'v1.5.2', prerelease: false, body: 'broken release' }],
         }
       }
+      if (String(url).includes('/api/internal/checkpoint')) return Response.json({ ok: true })
       // Health probe fails for v1.5.2!
       return { ok: false, status: 503, json: async () => ({ ok: false }) }
     },
@@ -141,7 +148,8 @@ test('Guardian Sidecar: pure-Node Docker Socket Proxy switcher (zero docker CLI)
     await new Promise((r) => setTimeout(r, 20))
     job = ctrl.getJob(firstPoll.jobId)
   }
-  assert.equal(job.status, 'rolled_back')
+  assert.equal(job.status, 'failed')
+  assert.equal(job.stage, 'rollback_unverified', 'both probes failed; must not report recovery')
 
   // Next auto-poll MUST skip v1.5.2 because it is quarantined in badDigests!
   const secondPoll = await ctrl.pollAndAutoUpgradeOnce()
@@ -202,7 +210,7 @@ test('Multi-Domain Cloudflare Topology (app / s / ops), SQLite Blob Offload, Asy
   const mockUpstream = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
-      data: [{ b64_json: Buffer.from('cf-generated-png').toString('base64') }],
+      data: [{ b64_json: samplePngBase64 }],
       usage: { input_tokens: 50, output_tokens: 500, total_tokens: 550 },
     }))
   })

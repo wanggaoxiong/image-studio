@@ -2,11 +2,15 @@ import React, { useMemo, useRef, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import {
   BRAND_ACCENT_PRESETS,
+  BRAND_BADGE_STYLES,
+  computeAlphaTrimBounds,
   encodePngBuffersToIco,
   generateBrandLogoCandidates,
-  getDefaultBrandLogoUrl,
   LOGO_PALETTES,
+  renderBrandFaviconSvg,
   renderBrandLogoSvg,
+  resolveBadgeColorTokens,
+  resolveEffectiveBrandAssets,
   sanitizeCustomBrandSvg,
 } from '../../../shared/brand-logo.mjs'
 
@@ -37,6 +41,41 @@ async function imageUrlToPngDataUrl(srcUrl, size) {
   return canvas.toDataURL('image/png')
 }
 
+async function autoTrimUploadedBitmapDataUrl(rawDataUrl) {
+  const img = new Image()
+  img.src = rawDataUrl
+  await img.decode()
+  const srcW = Math.max(1, img.naturalWidth || img.width || 512)
+  const srcH = Math.max(1, img.naturalHeight || img.height || 512)
+  const probeScale = Math.min(1, 512 / Math.max(srcW, srcH))
+  const probeW = Math.max(1, Math.round(srcW * probeScale))
+  const probeH = Math.max(1, Math.round(srcH * probeScale))
+
+  const probeCanvas = document.createElement('canvas')
+  probeCanvas.width = probeW
+  probeCanvas.height = probeH
+  const probeCtx = probeCanvas.getContext('2d')
+  probeCtx.drawImage(img, 0, 0, probeW, probeH)
+  const imgData = probeCtx.getImageData(0, 0, probeW, probeH)
+  const trim = computeAlphaTrimBounds(imgData.data, probeW, probeH, { alphaThreshold: 12, paddingRatio: 0.04 })
+  if (!trim.trimmed) {
+    return { dataUrl: rawDataUrl, trimmed: false }
+  }
+
+  const outSize = 512
+  const outCanvas = document.createElement('canvas')
+  outCanvas.width = outSize
+  outCanvas.height = outSize
+  const outCtx = outCanvas.getContext('2d')
+  const inv = 1 / probeScale
+  const sx = trim.x * inv
+  const sy = trim.y * inv
+  const sw = trim.width * inv
+  const sh = trim.height * inv
+  outCtx.drawImage(img, sx, sy, sw, sh, 0, 0, outSize, outSize)
+  return { dataUrl: outCanvas.toDataURL('image/png'), trimmed: true }
+}
+
 function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -51,9 +90,11 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
   const [sourceMode, setSourceMode] = useState(currentLogo?.customUploadedUrl ? 'upload' : 'parametric')
   const [brandName, setBrandName] = useState(currentLogo?.brandName || 'Image Studio')
   const [paletteId, setPaletteId] = useState(currentLogo?.paletteId || LOGO_PALETTES[0].id)
+  const [badgeStyle, setBadgeStyle] = useState(currentLogo?.badgeStyle || 'solid-dark')
   const [accentColor, setAccentColor] = useState(currentLogo?.accentColor || BRAND_ACCENT_PRESETS[0].hex)
   const [geometry, setGeometry] = useState(currentLogo?.geometry || 'aperture')
   const [showMonogram, setShowMonogram] = useState(Boolean(currentLogo?.showMonogram))
+  const [autoTrimUpload, setAutoTrimUpload] = useState(true)
   const [customUploadedUrl, setCustomUploadedUrl] = useState(currentLogo?.customUploadedUrl || '')
   const [customLightUploadedUrl, setCustomLightUploadedUrl] = useState(currentLogo?.customLightUploadedUrl || '')
   const [customSvgRaw, setCustomSvgRaw] = useState(currentLogo?.customSvgRaw || '')
@@ -63,76 +104,115 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
   const [error, setError] = useState('')
 
   const palette = LOGO_PALETTES.find((p) => p.id === paletteId) || LOGO_PALETTES[0]
+  const activeUiTheme = typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light'
+  const candidateTokens = useMemo(
+    () => resolveBadgeColorTokens({ palette, badgeStyle, theme: activeUiTheme }),
+    [palette, badgeStyle, activeUiTheme],
+  )
   const candidates = useMemo(
     () => generateBrandLogoCandidates({
       brandName,
-      bg: palette.bg,
-      primary: palette.primary,
-      accent: palette.accent,
-      fg: palette.fg,
+      bg: candidateTokens.bg,
+      primary: candidateTokens.primary,
+      accent: candidateTokens.accent,
+      fg: candidateTokens.fg,
+      holeFill: candidateTokens.holeFill,
+      borderStroke: candidateTokens.borderStroke,
+      opticalMode: candidateTokens.opticalMode,
       showMonogram,
     }),
-    [brandName, palette, showMonogram],
+    [brandName, candidateTokens, showMonogram],
+  )
+
+  const darkTokens = useMemo(
+    () => resolveBadgeColorTokens({ palette, badgeStyle, theme: 'dark' }),
+    [palette, badgeStyle],
+  )
+  const lightTokens = useMemo(
+    () => resolveBadgeColorTokens({ palette, badgeStyle, theme: 'light' }),
+    [palette, badgeStyle],
   )
 
   const darkParametricSvg = useMemo(
     () => renderBrandLogoSvg({
       brandName,
       geometry,
-      bg: palette.bg,
-      primary: palette.primary,
-      accent: palette.accent,
-      fg: palette.fg,
+      bg: darkTokens.bg,
+      primary: darkTokens.primary,
+      accent: darkTokens.accent,
+      fg: darkTokens.fg,
+      holeFill: darkTokens.holeFill,
+      borderStroke: darkTokens.borderStroke,
+      opticalMode: darkTokens.opticalMode,
       showMonogram,
     }),
-    [brandName, geometry, palette, showMonogram],
+    [brandName, geometry, darkTokens, showMonogram],
   )
 
   const lightParametricSvg = useMemo(
     () => renderBrandLogoSvg({
       brandName,
       geometry,
-      bg: palette.lightBg || '#EEF3FF',
-      primary: palette.primary,
-      accent: palette.accent,
-      fg: palette.lightFg || '#1E293B',
+      bg: lightTokens.bg,
+      primary: lightTokens.primary,
+      accent: lightTokens.accent,
+      fg: lightTokens.fg,
+      holeFill: lightTokens.holeFill,
+      borderStroke: lightTokens.borderStroke,
+      opticalMode: lightTokens.opticalMode,
       showMonogram,
     }),
-    [brandName, geometry, palette, showMonogram],
+    [brandName, geometry, lightTokens, showMonogram],
   )
+
+  // Solid-backed variant used for iOS/Android Home Screen & Desktop PWA icon (prevents transparent black corners on iOS)
+  const pwaAppIconUrl = useMemo(() => {
+    if (sourceMode === 'upload' && customUploadedUrl) return customUploadedUrl
+    const appIconStyle = badgeStyle === 'pure-symbol' ? 'solid-dark' : badgeStyle
+    const appTokens = resolveBadgeColorTokens({ palette, badgeStyle: appIconStyle, theme: 'dark' })
+    const svg = renderBrandLogoSvg({
+      brandName,
+      geometry,
+      bg: appTokens.bg,
+      primary: appTokens.primary,
+      accent: appTokens.accent,
+      fg: appTokens.fg,
+      opticalMode: 'emblem',
+      showMonogram,
+    })
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+  }, [sourceMode, customUploadedUrl, badgeStyle, palette, brandName, geometry, showMonogram])
 
   const darkParametricUrl = `data:image/svg+xml;utf8,${encodeURIComponent(darkParametricSvg)}`
   const lightParametricUrl = `data:image/svg+xml;utf8,${encodeURIComponent(lightParametricSvg)}`
   const faviconDarkParametricUrl = useMemo(
-    () => `data:image/svg+xml;utf8,${encodeURIComponent(renderBrandLogoSvg({
+    () => `data:image/svg+xml;utf8,${encodeURIComponent(renderBrandFaviconSvg({
       brandName,
       geometry,
-      bg: palette.bg,
-      primary: palette.primary,
-      accent: palette.accent,
-      fg: palette.fg,
-      showMonogram: false,
-      compactFavicon: true,
+      paletteId: palette.id,
+      badgeStyle,
+      theme: 'dark',
     }))}`,
-    [brandName, geometry, palette],
+    [brandName, geometry, palette, badgeStyle],
   )
   const faviconLightParametricUrl = useMemo(
-    () => `data:image/svg+xml;utf8,${encodeURIComponent(renderBrandLogoSvg({
+    () => `data:image/svg+xml;utf8,${encodeURIComponent(renderBrandFaviconSvg({
       brandName,
       geometry,
-      bg: palette.lightBg || '#EEF3FF',
-      primary: palette.primary,
-      accent: palette.accent,
-      fg: palette.lightFg || '#1E293B',
-      showMonogram: false,
-      compactFavicon: true,
+      paletteId: palette.id,
+      badgeStyle,
+      theme: 'light',
     }))}`,
-    [brandName, geometry, palette],
+    [brandName, geometry, palette, badgeStyle],
   )
   const activeDarkLogoUrl = sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : darkParametricUrl
   const activeLightLogoUrl = sourceMode === 'upload' && (customLightUploadedUrl || customUploadedUrl)
     ? (customLightUploadedUrl || customUploadedUrl)
     : lightParametricUrl
+  const activeFaviconDarkUrl = sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : faviconDarkParametricUrl
+  const activeFaviconLightUrl = sourceMode === 'upload' && (customLightUploadedUrl || customUploadedUrl)
+    ? (customLightUploadedUrl || customUploadedUrl)
+    : faviconLightParametricUrl
   const activeLogoUrl = activeDarkLogoUrl
   const activeSvgForExport = sourceMode === 'upload' && customSvgRaw ? customSvgRaw : darkParametricSvg
 
@@ -153,16 +233,27 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         setSourceMode('upload')
         setStatus('✓ 已安全加载自定义矢量 SVG 标志')
       } else if (/^image\/(png|webp|jpeg)$/.test(file.type)) {
-        const dataUrl = await new Promise((resolve, reject) => {
+        const rawDataUrl = await new Promise((resolve, reject) => {
           const reader = new FileReader()
           reader.onload = () => resolve(String(reader.result || ''))
           reader.onerror = () => reject(new Error('读取图片失败'))
           reader.readAsDataURL(file)
         })
+        let finalUrl = rawDataUrl
+        let didTrim = false
+        if (autoTrimUpload) {
+          try {
+            const trimmedRes = await autoTrimUploadedBitmapDataUrl(rawDataUrl)
+            finalUrl = trimmedRes.dataUrl
+            didTrim = trimmedRes.trimmed
+          } catch {}
+        }
         setCustomSvgRaw('')
-        setCustomUploadedUrl(dataUrl)
+        setCustomUploadedUrl(finalUrl)
         setSourceMode('upload')
-        setStatus('✓ 已加载自定义位图品牌标志')
+        setStatus(didTrim
+          ? '✓ 已加载自定义标志，并自动裁掉四周空白透明边撑满尺寸'
+          : '✓ 已加载自定义位图品牌标志')
       } else {
         throw new Error('仅支持上传 SVG、透明 PNG 或 WebP 格式图标。')
       }
@@ -192,10 +283,15 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     setError('')
     try {
       const sizes = [16, 32, 48, 256]
-      const entries = await Promise.all(sizes.map(async (s) => ({ size: s, bytes: await imageUrlToPngBytes(activeLogoUrl, s) })))
+      const entries = await Promise.all(
+        sizes.map(async (s) => ({
+          size: s,
+          bytes: await imageUrlToPngBytes(s <= 32 ? activeFaviconDarkUrl : activeLogoUrl, s),
+        })),
+      )
       const icoBytes = encodePngBuffersToIco(entries)
       triggerBlobDownload(new Blob([icoBytes], { type: 'image/x-icon' }), 'brand-logo.ico')
-      setStatus('✓ 已导出多尺寸 Windows .ico 图标（16 / 32 / 48 / 256）')
+      setStatus('✓ 已导出多尺寸光学对齐 .ico 图标（16/32 微距加粗 + 48/256 高清）')
     } catch (err) {
       setError(err.message || 'ICO 导出失败')
     } finally {
@@ -205,10 +301,10 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
 
   async function handleResetDefault() {
     const defaultAccent = BRAND_ACCENT_PRESETS[0].hex
-    const defaultDarkUrl = getDefaultBrandLogoUrl(defaultAccent, 'dark')
-    const defaultLightUrl = getDefaultBrandLogoUrl(defaultAccent, 'light')
+    const defaultAssets = resolveEffectiveBrandAssets(null, 'dark')
     setBrandName('Image Studio')
     setPaletteId(LOGO_PALETTES[0].id)
+    setBadgeStyle('solid-dark')
     setAccentColor(defaultAccent)
     setGeometry('aperture')
     setShowMonogram(false)
@@ -220,25 +316,26 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     let icon512DataUrl = ''
     try {
       ;[icon192DataUrl, icon512DataUrl] = await Promise.all([
-        imageUrlToPngDataUrl(defaultDarkUrl, 192),
-        imageUrlToPngDataUrl(defaultDarkUrl, 512),
+        imageUrlToPngDataUrl(defaultAssets.darkLogoUrl, 192),
+        imageUrlToPngDataUrl(defaultAssets.darkLogoUrl, 512),
       ])
     } catch {}
     onApplyLogo?.({
       brandName: 'Image Studio',
       paletteId: LOGO_PALETTES[0].id,
+      badgeStyle: 'solid-dark',
       accentColor: defaultAccent,
       geometry: 'aperture',
       showMonogram: false,
-      svgDataUrl: defaultDarkUrl,
-      darkSvgDataUrl: defaultDarkUrl,
-      lightSvgDataUrl: defaultLightUrl,
-      faviconDarkSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'dark', { compactFavicon: true }),
-      faviconLightSvgDataUrl: getDefaultBrandLogoUrl(defaultAccent, 'light', { compactFavicon: true }),
+      svgDataUrl: defaultAssets.darkLogoUrl,
+      darkSvgDataUrl: defaultAssets.darkLogoUrl,
+      lightSvgDataUrl: defaultAssets.lightLogoUrl,
+      faviconDarkSvgDataUrl: defaultAssets.faviconDarkUrl,
+      faviconLightSvgDataUrl: defaultAssets.faviconLightUrl,
       icon192DataUrl,
       icon512DataUrl,
     })
-    setStatus('✓ 已恢复官方默认双色自适应品牌与雾霭蓝主题')
+    setStatus('✓ 已恢复官方默认高反差徽章与雾霭蓝主题')
   }
 
   async function handleApplyBrand() {
@@ -249,14 +346,15 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     let icon512DataUrl = ''
     try {
       ;[icon192DataUrl, icon512DataUrl] = await Promise.all([
-        imageUrlToPngDataUrl(activeDarkLogoUrl, 192),
-        imageUrlToPngDataUrl(activeDarkLogoUrl, 512),
+        imageUrlToPngDataUrl(pwaAppIconUrl, 192),
+        imageUrlToPngDataUrl(pwaAppIconUrl, 512),
       ])
     } catch {}
     setTimeout(() => {
       onApplyLogo?.({
         brandName: brandName.trim() || 'Image Studio',
         paletteId,
+        badgeStyle,
         accentColor,
         geometry,
         showMonogram,
@@ -266,8 +364,8 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         svgDataUrl: activeDarkLogoUrl,
         darkSvgDataUrl: activeDarkLogoUrl,
         lightSvgDataUrl: activeLightLogoUrl,
-        faviconDarkSvgDataUrl: sourceMode === 'upload' && customUploadedUrl ? customUploadedUrl : faviconDarkParametricUrl,
-        faviconLightSvgDataUrl: sourceMode === 'upload' && (customLightUploadedUrl || customUploadedUrl) ? (customLightUploadedUrl || customUploadedUrl) : faviconLightParametricUrl,
+        faviconDarkSvgDataUrl: activeFaviconDarkUrl,
+        faviconLightSvgDataUrl: activeFaviconLightUrl,
         icon192DataUrl,
         icon512DataUrl,
       })
@@ -291,18 +389,32 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         <div className="logo-studio-body">
           <aside className="logo-preview-pane">
             <div className="logo-dual-preview">
+              <div className="logo-theme-card browser-tab-mock" aria-label="浏览器标签页 16×16 真实比例预览">
+                <span className="mock-tag">浏览器标签页（16×16 真实尺寸）</span>
+                <div className="logo-browser-strip">
+                  <div className="logo-browser-tab light" title="浅色浏览器标签">
+                    <img src={activeFaviconLightUrl} alt="" className={sourceMode === 'parametric' && badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''} />
+                    <span>{brandName.trim() || 'Image Studio'}</span>
+                  </div>
+                  <div className="logo-browser-tab dark" title="深色浏览器标签">
+                    <img src={activeFaviconDarkUrl} alt="" className={sourceMode === 'parametric' && badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''} />
+                    <span>{brandName.trim() || 'Image Studio'}</span>
+                  </div>
+                </div>
+              </div>
+
               <div className="logo-theme-card light-mock" aria-label="浅色模式实景预览">
-                <span className="mock-tag">浅色主题顶栏</span>
+                <span className="mock-tag">浅色主题顶栏（1:1 比例）</span>
                 <div className="logo-appbar-mock light">
-                  <img src={activeLightLogoUrl} alt="" />
+                  <img src={activeLightLogoUrl} alt="" className={sourceMode === 'parametric' && badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''} />
                   <strong>{brandName.trim() || 'Image Studio'}</strong>
                 </div>
               </div>
 
               <div className="logo-theme-card dark-mock" aria-label="深色模式实景预览">
-                <span className="mock-tag">暗房主题顶栏</span>
+                <span className="mock-tag">暗房主题顶栏（1:1 比例）</span>
                 <div className="logo-appbar-mock dark">
-                  <img src={activeDarkLogoUrl} alt="" />
+                  <img src={activeDarkLogoUrl} alt="" className={sourceMode === 'parametric' && badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''} />
                   <strong>{brandName.trim() || 'Image Studio'}</strong>
                 </div>
               </div>
@@ -388,10 +500,18 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
                       {LOGO_PALETTES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                     </select>
                   </label>
-                  <label className="td-checkbox-inline">
-                    <input type="checkbox" checked={showMonogram} onChange={(e) => setShowMonogram(e.target.checked)} />
-                    嵌入缩写字母
+                  <label className="td-field-inline">
+                    <span>底板形态</span>
+                    <select value={badgeStyle} onChange={(e) => setBadgeStyle(e.target.value)}>
+                      {BRAND_BADGE_STYLES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+                    </select>
                   </label>
+                  {badgeStyle !== 'pure-symbol' && (
+                    <label className="td-checkbox-inline">
+                      <input type="checkbox" checked={showMonogram} onChange={(e) => setShowMonogram(e.target.checked)} />
+                      嵌入缩写
+                    </label>
+                  )}
                 </div>
 
                 <div className="logo-candidate-grid">
@@ -399,7 +519,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
                     <button
                       key={cand.id}
                       type="button"
-                      className={`logo-candidate-card ${geometry === cand.id ? 'selected' : ''}`}
+                      className={`logo-candidate-card ${geometry === cand.id ? 'selected' : ''} ${badgeStyle === 'pure-symbol' ? 'pure-symbol-card' : ''}`}
                       onClick={() => setGeometry(cand.id)}
                     >
                       <img src={`data:image/svg+xml;utf8,${encodeURIComponent(cand.svg)}`} alt={cand.label} />
@@ -411,6 +531,10 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
               </>
             ) : (
               <div className="logo-upload-box">
+                <label className="td-checkbox-inline">
+                  <input type="checkbox" checked={autoTrimUpload} onChange={(e) => setAutoTrimUpload(e.target.checked)} />
+                  上传透明 PNG/WebP 时自动裁掉四周空白留边（撑满图标）
+                </label>
                 <input
                   ref={fileInputRef}
                   type="file"

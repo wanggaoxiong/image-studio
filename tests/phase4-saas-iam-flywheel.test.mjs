@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { samplePngBase64 } from './fixtures/sample-png.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -88,7 +89,7 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
     }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
-      data: [{ b64_json: Buffer.from('saas-img-bytes').toString('base64') }],
+      data: [{ b64_json: samplePngBase64 }],
       usage: { input_tokens: 100, output_tokens: 1000, total_tokens: 1100 },
     }))
   })

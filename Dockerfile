@@ -34,14 +34,14 @@ ENV NODE_ENV=production \
     CONFIG_PATH=/data/image-studio.config.json \
     BUILD_INFO_PATH=/app/build-info.json
 
-RUN mkdir -p /data && chown node:node /data && chmod 0700 /data
+RUN mkdir -p /data /app/.local && chown node:node /data /app/.local && chmod 0700 /data /app/.local
 
 COPY --chown=node:node --from=web-builder /build/package.json /app/package.json
 COPY --chown=node:node --from=web-builder /build/build-info.json /app/build-info.json
 COPY --chown=node:node desktop/server.mjs /app/desktop/server.mjs
 COPY --chown=node:node desktop/lib /app/desktop/lib
 COPY --chown=node:node desktop/providers /app/desktop/providers
-COPY --chown=node:node deploy/guardian-sidecar.mjs /app/deploy/guardian-sidecar.mjs
+COPY --chown=node:node deploy/guardian-sidecar.mjs deploy/studio-backup.mjs /app/deploy/
 COPY --chown=node:node scripts/lib/source-bundle.mjs /app/scripts/lib/source-bundle.mjs
 COPY --chown=node:node web/shared /app/web/shared
 COPY --chown=node:node --from=web-builder /build/web/dist /app/web/dist

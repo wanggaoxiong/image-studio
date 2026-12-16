@@ -74,18 +74,21 @@ gen_secret() {
 }
 
 if [[ ! -f "$ROOT_DIR/.env" ]]; then
-  cp "$ROOT_DIR/.env.docker.example" "$ROOT_DIR/.env"
+  DEFAULT_MODE=web
+  if [[ "$USE_CLOUDFLARE_TUNNEL" -eq 1 ]]; then DEFAULT_MODE=saas; fi
+  umask 077
+  grep -Ev '^(STUDIO_MODE|IMAGE_STUDIO_MASTER_KEY|GUARDIAN_SHARED_SECRET)=' "$ROOT_DIR/.env.docker.example" > "$ROOT_DIR/.env"
   chmod 600 "$ROOT_DIR/.env"
   MASTER_KEY="$(gen_secret)"
   GUARDIAN_SECRET="$(gen_secret)"
   {
     echo ""
     echo "# Auto-generated cryptographic secrets ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
-    echo "STUDIO_MODE=web"
+    echo "STUDIO_MODE=$DEFAULT_MODE"
     echo "IMAGE_STUDIO_MASTER_KEY=${MASTER_KEY}"
     echo "GUARDIAN_SHARED_SECRET=${GUARDIAN_SECRET}"
   } >> "$ROOT_DIR/.env"
-  echo "[setup] Created .env (mode 0600) with STUDIO_MODE=web and generated master/guardian secrets."
+  echo "[setup] Created .env (mode 0600) with STUDIO_MODE=$DEFAULT_MODE and generated master/guardian secrets."
 else
   echo "[setup] Existing .env preserved."
 fi
@@ -93,10 +96,11 @@ fi
 # 4. Build and start services
 if [[ "$USE_CLOUDFLARE_TUNNEL" -eq 1 ]]; then
   echo "[deploy] Starting zero-port Cloudflare Tunnel + Docker-Socket-Proxy + Guardian stack..."
+  docker compose -f docker-compose.yml -f deploy/docker-compose.cloudflare.yml config --quiet
   docker compose -f docker-compose.yml -f deploy/docker-compose.cloudflare.yml up -d --build
   echo "[verify] Probing internal container health..."
   for i in $(seq 1 20); do
-    BODY="$(docker exec image-studio node -e "fetch('http://127.0.0.1:8798/api/health').then(r=>r.text()).then(console.log)" 2>/dev/null || true)"
+    BODY="$(docker exec image-studio node -e "fetch('http://127.0.0.1:8798/api/health?deep=1').then(r=>r.text()).then(console.log)" 2>/dev/null || true)"
     if [[ "$BODY" == *'"ok":true'* ]]; then
       echo "[ready] Image Studio Cloudflare Zero-Port stack is healthy: ${BODY}"
       exit 0
@@ -107,6 +111,7 @@ if [[ "$USE_CLOUDFLARE_TUNNEL" -eq 1 ]]; then
   exit 1
 fi
 
+docker compose config --quiet
 docker compose up -d --build
 
 # 5. Real write-after-read health probe (anti-fake-200)
@@ -114,7 +119,7 @@ PORT="$(grep -E '^PORT=' "$ROOT_DIR/.env" | tail -n1 | cut -d= -f2 || true)"
 PORT="${PORT:-8798}"
 echo "[verify] Waiting for Image Studio health check on 127.0.0.1:${PORT}..."
 for i in $(seq 1 20); do
-  BODY="$(curl -fsS "http://127.0.0.1:${PORT}/api/health" 2>/dev/null || true)"
+  BODY="$(curl -fsS "http://127.0.0.1:${PORT}/api/health?deep=1" 2>/dev/null || true)"
   if [[ "$BODY" == *'"ok":true'* ]]; then
     echo "[ready] Image Studio Web is healthy on port ${PORT}: ${BODY}"
     exit 0

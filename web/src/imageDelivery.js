@@ -84,6 +84,7 @@ export async function renderDelivery(source,options = {},extra = {}) {
     targetMime,
     targetMime==='image/png'?undefined:qualityRatio,
   ))
+  if (blob.type !== targetMime) throw new Error(`浏览器未能按指定格式 ${targetMime} 编码，请改用 PNG。`)
   return {canvas:encodeCanvas,blob,width:encodeCanvas.width,height:encodeCanvas.height,scale,options:resolvedOpts}
 }
 export async function deliveryDataUrl(source,options,extra) {return (await renderDelivery(source,options,extra)).canvas.toDataURL('image/png')}

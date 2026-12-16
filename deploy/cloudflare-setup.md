@@ -1,6 +1,6 @@
-# Cloudflare 零暴露部署、多二级域名分流与多 VM 弹性扩缩指南
+# Cloudflare 零暴露部署与三域名分流指南
 
-本指南用于在 **1 台 Ubuntu VM** 上快速跑通测试/生产环境，并在业务增长后 **零改代码扩展到多台 Ubuntu VM 负载均衡**。
+本指南用于在 **1 台 Ubuntu VM** 上快速跑通测试/生产环境。SQLite 只支持单写入实例，升级与恢复步骤见 [运维手册](operations.md)。
 
 ---
 
@@ -52,8 +52,6 @@ bash deploy/ubuntu-install.sh --cloudflare
 
 ---
 
-## 四、未来扩缩至多台 Ubuntu VM 负载均衡步骤
+## 四、扩容边界
 
-1. 确保已配置共享 `R2_*` 对象存储，并将 `DATABASE_URL` 指向托管 PostgreSQL；
-2. 在新开的第 2..N 台 Ubuntu VM 上拉取同一镜像，填入**同一份 `.env`（含同一个 `CLOUDFLARE_TUNNEL_TOKEN`）** 启动；
-3. Cloudflare 边缘将自动在多台健康 VM 的 `cloudflared` 副本间分发流量；如需按地区/健康探针精细切流，开启 Cloudflare Load Balancer 指向 `/api/health` 即可。
+R2 提供对象副本，不是共享账本。当前应用只使用 SQLite；设置 `DATABASE_URL` 不能切换到 PostgreSQL。不要让两个实例同时打开同一数据库。切换主机时，先停止旧实例，再按[恢复手册](operations.md)校验新副本。

@@ -227,6 +227,7 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
   <meta property="og:title" content="${title}" />
   <meta property="og:description" content="${brandName} · ${escapeHtml(dimensions)}" />
   <meta property="og:image" content="${ogImage}" />
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg" />
   <meta name="robots" content="noindex, nofollow" />
   <style>
     :root { color-scheme: dark; }
