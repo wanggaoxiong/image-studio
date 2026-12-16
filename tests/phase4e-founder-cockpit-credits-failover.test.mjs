@@ -413,7 +413,8 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
   const aliceRow = cp.business.customers.find((c) => c.id === aliceSession.activeWorkspace.id)
   assert.ok(aliceRow)
   assert.equal(aliceRow.upstreamCostMicros, 40_000)
-  assert.equal(aliceRow.totalConsumedMicros, 50_000)
+  assert.equal(genOutcome.cost.chargedMicros, 35_000, 'failover must not raise the retail quote')
+  assert.equal(aliceRow.totalConsumedMicros, genOutcome.cost.chargedMicros)
 
   const cfTraces = (await callApi('/api/admin/traces?category=content_filter', { cookie: founderCookie })).json
   assert.equal(cfTraces.items.length, 1)

@@ -2,6 +2,7 @@ import { deflateKnownServerBlobs } from '../assetIdentity.mjs'
 import CloudJobs from './workflow/CloudJobs.jsx'
 import { mergeCloudJob } from '../jobRecovery.mjs'
 import {countInterrupted} from '../recoverySummary.mjs'
+import ServiceCenter from './workflow/ServiceCenter.jsx'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import App from '../App.jsx'
 import ToolbarMenu from './workflow/ToolbarMenu.jsx'
@@ -62,6 +63,7 @@ export default function ProjectWorkspace() {
   const [logoModalOpen,setLogoModalOpen]=useState(false)
   const [downloadHubOpen,setDownloadHubOpen]=useState(false)
   const [rateModalOpen,setRateModalOpen]=useState(false)
+  const [serviceOpen,setServiceOpen]=useState(false)
   const [adminOpen,setAdminOpen]=useState(false)
   const [opsStandalone,setOpsStandalone]=useState(detectInitialOpsView)
   const [workspaceSettingsOpen,setWorkspaceSettingsOpen]=useState(detectInitialOrgView)
@@ -1138,6 +1140,7 @@ export default function ProjectWorkspace() {
                   )}
 
                   {hasGovernanceGroup && <div className="popover-divider"/>}
+                  {isPlatformSuperadmin && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
                   {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
                   {(!isSaasMode || isPlatformSuperadmin) && (
                     <button onClick={()=>{close();setRateModalOpen(true)}}>模型算力定价</button>
@@ -1314,6 +1317,7 @@ export default function ProjectWorkspace() {
           }}
         />
       )}
+      {serviceOpen && isPlatformSuperadmin && <ServiceCenter onClose={()=>setServiceOpen(false)}/>}
       {adminOpen && isPlatformSuperadmin && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 

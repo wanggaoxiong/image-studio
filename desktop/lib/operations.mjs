@@ -51,3 +51,28 @@ export function prepareUpgrade(studioDb, pendingWrites) {
   const check = studioDb.checkpointAll()
   return check.ok ? { ok: true } : { ok: false, reason: 'CHECKPOINT_FAILED' }
 }
+
+// Stop admission first. HTTP completion alone doesn't cover detached 202 jobs.
+export function createLifecycle({ pending, checkpoint, close, exit, timeoutMs = 30_000 }) {
+  let paused = false, stopping = false
+  function shutdown() {
+    if (stopping) return
+    stopping = true
+    const deadline = Date.now() + timeoutMs
+    let closed = false
+    close(() => { closed = true })
+    function check() {
+      if (closed && !pending()) {
+        try { return exit(checkpoint().ok ? 0 : 1) } catch { return exit(1) }
+      }
+      if (Date.now() >= deadline) return exit(1)
+      setTimeout(check, 100)
+    }
+    check()
+  }
+  return {
+    shutdown, pause(value) { paused = value },
+    get accepting() { return !paused && !stopping },
+    get state() { return stopping ? 'stopping' : !paused ? 'running' : pending() ? 'draining' : 'paused' },
+  }
+}

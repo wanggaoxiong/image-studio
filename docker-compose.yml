@@ -6,6 +6,7 @@ services:
     image: ${IMAGE_STUDIO_IMAGE:-image-studio:local}
     container_name: image-studio
     restart: unless-stopped
+    stop_grace_period: 40s
     ports:
       - "${BIND_HOST:-127.0.0.1}:${PORT:-8798}:8798"
     environment:

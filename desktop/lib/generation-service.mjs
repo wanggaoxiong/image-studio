@@ -20,7 +20,7 @@ function assertPriceLimit(payload, totalMicros, revision) {
   // on the same rates revision. Lower prices never require an extra confirmation.
   if (limit !== undefined ? totalMicros > limit
     : payload.expectedRatesRevision !== undefined && payload.expectedRatesRevision !== revision) {
-    throw Object.assign(new Error('当前价格超过已确认的报价或报价已过期。请核对最新算力后再提交。'), {
+    throw Object.assign(new Error('单价已更新，超出已确认的报价或报价已过期。请核对最新算力后再提交。'), {
       status: 409, code: 'RATES_UPDATED', ratesRevision: revision, latestReservedMicros: totalMicros,
     })
   }

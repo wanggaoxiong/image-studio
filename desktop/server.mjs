@@ -1,4 +1,4 @@
-import { deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
+import { createLifecycle, deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
 import { createServer } from 'node:http'
 import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/promises'
 import os from 'node:os'
@@ -1332,6 +1332,11 @@ async function handleRequest(request, response) {
         activeWrites++
         writeInProgress = true
       }
+    }
+
+    if (!lifecycle.accepting && request.method === 'POST' &&
+        (requestPathname === '/api/jobs' || requestPathname.startsWith('/api/images/'))) {
+      sendJson(response, 503, { error: '服务暂停接单，已提交任务可继续查询或停止。' }); return
     }
 
     // 2.5 Strict Public Share Domain Isolation (`s.yourdomain.com`):
@@ -2926,6 +2931,22 @@ async function handleRequest(request, response) {
         authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       }
 
+      if (requestPathname === '/api/admin/service' && ['GET', 'POST'].includes(request.method)) {
+        if (request.method === 'POST') {
+          const { action } = await parseJsonBody(request)
+          if (!['pause', 'resume'].includes(action)) throw Object.assign(new Error('无效的服务操作'), { status: 400 })
+          lifecycle.pause(action === 'pause')
+          studioDb.recordBusinessEvent({ traceId, actorId: webAuth?.user?.id || 'local', eventName: `service_${action}` })
+        }
+        const summary = operationSummary(studioDb.coreDb)
+        const disk = statfsSync(dataDir)
+        sendJson(response, 200, { studioMode, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+          version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
+          freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
+          running: activeRunningJobs, limit: maxConcurrentJobs, summary, bootRecovery,
+          warnings: [...deployment.errors, ...deployment.warnings] }); return
+      }
+
       if (requestPathname === '/api/admin/tenants' && request.method === 'GET') {
         const superCtx = webAuth || { user: { id: 'local', role: 'owner', isPlatformSuperadmin: true }, effectiveRole: 'owner' }
         sendJson(response, 200, { tenants: authRbac.listAllWorkspaces(superCtx) })
@@ -3350,12 +3371,13 @@ const server = createServer((request, response) => {
   }
 })
 
-server.once('close', () => studioDb.close())
-
-function shutdownCleanly() {
-  studioDb.close()
-  process.exit(0)
-}
+const lifecycle = createLifecycle({
+  pending: () => activeWrites + activeRunningJobs + pendingJobWaiters.length,
+  close: done => server.close(done), checkpoint: () => studioDb.checkpointAll(),
+  exit: code => { studioDb.close(); process.exit(code) },
+})
+server.once('close', () => { if (lifecycle.state !== 'stopping') studioDb.close() })
+const shutdownCleanly = lifecycle.shutdown
 if (process.send) process.on('disconnect', shutdownCleanly)
 process.on('SIGTERM', shutdownCleanly)
 process.on('SIGINT', shutdownCleanly)
