@@ -92,9 +92,11 @@ function ModelSource({ info, refresh }) {
   return <fieldset disabled={busy}><legend>自有推理 · BYOM</legend>
     <p>当前：{info.local ? `${info.local.kind} · ${info.local.model}` : info.offline ? '未选择本机模型' : '常规连接 / BYOK'}</p>
     <p>仅文生图，标准尺寸，不扣平台算力。只选择你信任的本机引擎。服务由你自行维护，失败不会自动切回云端。</p>
-    <label>引擎<select value={kind} onChange={e => { setKind(e.target.value); setModels([]); setModel('') }}>
+    <label>引擎<select value={kind} onChange={e => { setKind(e.target.value); setPort(e.target.value === 'comfy' ? 8188 : 8080); setModels([]); setModel('') }}>
       <option value="images">兼容 Images API · Base64 PNG</option>
+      <option value="comfy">ComfyUI · SD / SDXL 单文件模型</option>
     </select></label>
+    {kind === 'comfy' && <p>使用固定工作流。停止时撤销指定排队任务，已运行的推理仍可能在 ComfyUI 完成并保存。</p>}
     <label>本机端口 · 127.0.0.1<input type="number" min="1024" max="65535" value={port} onChange={e => { setPort(e.target.value); setModels([]); setModel('') }}/></label>
     {models.length > 0 && <label>可用模型<select value={model} onChange={e => setModel(e.target.value)}>{models.map(id => <option key={id}>{id}</option>)}</select></label>}
     <div className="service-actions"><button onClick={() => apply('probe')}>检测模型</button>

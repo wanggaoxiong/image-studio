@@ -1,3 +1,4 @@
+import { runComfy } from './comfy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -6,7 +7,7 @@ import { normalizeProviderImages } from './index.mjs'
 function invalid(message) { throw Object.assign(new Error(message), { status: 400 }) }
 export function localProfile(input) {
   const kind = input?.kind
-  if (!['images'].includes(kind)) invalid('不支持此本地引擎')
+  if (!['images', 'comfy'].includes(kind)) invalid('不支持此本地引擎')
   const port = Number(input.port)
   if (!Number.isInteger(port) || port < 1024 || port > 65535) invalid('请输入 1024–65535 的服务端口')
   const model = String(input.model || '').trim()
@@ -65,12 +66,17 @@ export async function localRequest(profile, route, { signal, body, binary = fals
   return binary ? bytes : JSON.parse(bytes.toString())
 }
 export async function listLocalModels(profile) {
+  if (profile.kind === 'comfy') {
+    const models = await localRequest(profile, '/models/checkpoints')
+    return models.filter(name => typeof name === 'string' && /\.safetensors$/i.test(name)).slice(0, 1000)
+  }
   const response = await localRequest(profile, '/v1/models')
   return (response.data || []).map(item => item.id).filter(id => typeof id === 'string').slice(0, 1000)
 }
 export async function generateLocal(profile, payload, signal, stage) {
   signal.throwIfAborted()
   const size = payload.size === 'auto' ? '1024x1024' : payload.size
+  if (profile.kind === 'comfy') return runComfy(localRequest, profile, { ...payload, size }, signal, stage)
   const response = await localRequest(profile, '/v1/images/generations', {
     body: { model: profile.model, size, n: payload.n, prompt: payload.prompt, response_format: 'b64_json' },
     signal, timeout: 600_000,
