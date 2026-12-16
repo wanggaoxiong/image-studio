@@ -2396,6 +2396,12 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
       }
     }
     loadMeta()
+    const onModelChanged = () => {
+      clearSessionByokConnection()
+      setSessionByokMeta(null)
+      loadMeta()
+    }
+    window.addEventListener('studio:model-changed', onModelChanged)
     const onUnlocked = () => {
       setRequestError('')
       loadMeta()
@@ -2403,6 +2409,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
     window.addEventListener('studio:access-unlocked', onUnlocked)
     return () => {
       ignore = true
+      window.removeEventListener('studio:model-changed', onModelChanged)
       window.removeEventListener('studio:access-unlocked', onUnlocked)
     }
   }, [])
@@ -3339,6 +3346,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
     await options.onStage?.('请求处理中')
     let payload
     try {
+      if (serviceMeta?.localModelId) throw new Error('自有推理当前仅支持文生图。')
       payload = await executeCloudflareSafeImageJob('edit', {
         projectId, idempotencyKey: attemptId,
         ...requestQuote(activePricing, { ...priceModel, size: chosenSize, quality, n: requestedCount }),
@@ -3475,6 +3483,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
 
     await onStage?.('请求处理中')
     const payload = await executeCloudflareSafeImageJob('generate', {
+      localModelId: serviceMeta?.localModelId,
       projectId, idempotencyKey: attemptId,
       ...requestQuote(activePricing, { ...priceModel, size: resolvedSizeValue, quality, n: resultCount }),
       prompt: effectivePrompt,
@@ -4489,7 +4498,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
                   <span className="popover-heading">当前画图模型</span>
                   <div style={{ padding: '4px 10px 6px' }}>
                     <strong style={{ display: 'block', fontSize: 13 }}>{serviceMeta?.model || '平台高速模型池'}</strong>
-                    <small>{serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
+                    <small>{serviceMeta?.localModelId ? '自有推理 · 文生图 · 不扣平台算力' : serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
                   </div>
                   {serviceMeta?.allowSessionByok !== false && (
                     <>

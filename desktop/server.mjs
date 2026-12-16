@@ -1,3 +1,4 @@
+import { createLocalModels, generateLocal } from './providers/local.mjs'
 import { createLifecycle, deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
 import { createServer } from 'node:http'
 import { mkdir, readFile, rename, stat, writeFile, realpath } from 'node:fs/promises'
@@ -75,6 +76,7 @@ const deployment = deploymentChecks(process.env)
 if (process.env.STUDIO_STRICT_DEPLOY === '1' && !deployment.ok) throw new Error(deployment.errors.join('；'))
 if (existsSync(path.join(dataDir, '.snapshot-incomplete')) || existsSync(path.join(dataDir, 'studio-snapshot.json'))) throw new Error('请在新的恢复目录中启动，不可直接打开备份或未完成的副本。')
 const studioDb = createStudioDatabases(dataDir)
+const localModels = createLocalModels({ dataDir, studioMode, host, locked: lockServerConfig })
 const bootRecovery = studioDb.recoverInterruptedJobsOnBoot()
 let drainUntil = 0
 let activeWrites = 0
@@ -832,6 +834,10 @@ function hasPublicProxyHeaders(headers) {
 }
 
 function formatConfigPayload(runtimeConfig, extra = {}, webAuth = null) {
+  const local = localModels.current
+  if (local) return { ...extra, studioMode, provider: local.kind, model: local.model, capabilityModel: 'studio-byom',
+    source: 'local-model', localModelId: local.id, activeProfileId: local.id, activeProfileName: '自有推理 · 不扣平台算力',
+    profiles: [], customModels: [], canEdit: false, allowSessionByok: false, requiresSetup: false, hasApiKey: false }
   const webUser = webAuth?.user || null
   const activeWs = webAuth?.activeWorkspace || null
   const isPlatformKeyManager = !isAuthMode || Boolean(webUser?.isPlatformSuperadmin)
@@ -909,6 +915,16 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
   const allowPersonalByok = activeWs ? activeWs.allowPersonalByok : (sysSettings.allowByok && runtimeConfig.allowSessionByok)
   const memberCap = Number(activeWs?.memberMonthlyLimitMicros || webAuth?.user?.monthlyQuotaMicros || 0)
 
+  const local = localModels.current
+  if (local || body.localModelId) {
+    if (!local || body.localModelId !== local.id || body.sessionConnection) {
+      throw Object.assign(new Error('推理来源已改变，请刷新工作台后确认。'), { status: 409 })
+    }
+    if (request?.url?.split('?')[0] === '/api/images/compare') throw Object.assign(new Error('本机引擎不支持跨模型对比'), { status: 400 })
+    return { effectiveConfig: { provider: local.kind, model: local.model, local, capabilityModel: 'studio-byom' },
+      billingSource: 'local', keyTrack: 'byom', deductWorkspaceWallet: false, workspaceId, workspaceName,
+      userId: webAuth?.user?.id || 'local', username, clientDevice, userQuotaMicros: 0 }
+  }
   // Priority 1: Ephemeral per-request Session BYOK
   if (body.sessionConnection && typeof body.sessionConnection === 'object' && body.sessionConnection.apiKey) {
     if (isAuthMode && !allowPersonalByok) {
@@ -1192,7 +1208,7 @@ async function executeProviderWithPoolFailover({
   mode,
   effectiveConfig,
   providerPayload,
-  signal,
+  signal, stage,
   billingSource,
   keyTrack,
   traceId,
@@ -1206,6 +1222,11 @@ async function executeProviderWithPoolFailover({
     'X-Studio-Model': effectiveConfig.model || '',
   }
 
+  if (keyTrack === 'byom') {
+    if (mode !== 'generate') throw Object.assign(new Error('当前本机引擎仅支持文生图'), { status: 400 })
+    const result = await generateLocal(effectiveConfig.local, providerPayload, signal, stage)
+    return { ...result, gatewayId: 'byom', gatewayName: effectiveConfig.provider, failoverAttempts: 0 }
+  }
   // Only platform_pool / local uses the platform's multi-source failover pool; BYOK strictly calls the customer's own endpoint!
   const candidates = (billingSource === 'platform' || keyTrack === 'local')
     ? buildPlatformGatewayCandidates(effectiveConfig, effectiveConfig.model)
@@ -2138,6 +2159,10 @@ async function handleRequest(request, response) {
       }
     }
 
+    if (localModels.current && request.method === 'POST' &&
+      (requestPathname.startsWith('/api/config') || ['/api/layers/plan', '/api/audio/transcribe', '/api/images/compare'].includes(requestPathname))) {
+      throw Object.assign(new Error('自有推理模式已停用外部连接，请先在服务管理中心切换来源。'), { status: 409 })
+    }
     // 11. Connection Config & Real Anti-Fake-200 Connection Probe
     if (request.method === 'GET' && requestPathname === '/api/config') {
       const runtimeConfig = await getRuntimeConfig()
@@ -2280,7 +2305,7 @@ async function handleRequest(request, response) {
       sendJson(response, 200, {
         ...summary,
         canViewUsd,
-        billingSource: !isAuthMode ? 'local' : byok ? 'byok' : 'platform',
+        billingSource: localModels.current ? 'byok' : !isAuthMode ? 'local' : byok ? 'byok' : 'platform',
         model: config.model,
         capabilityModel: config.capabilityModel,
         defaultRetailMicros,
@@ -2934,6 +2959,13 @@ async function handleRequest(request, response) {
         authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       }
 
+      if (requestPathname === '/api/admin/local-model' && request.method === 'POST') {
+        const input = await parseJsonBody(request)
+        if (input.action !== 'probe' && (activeRunningJobs || pendingJobWaiters.length || activeWrites > 1)) {
+          throw Object.assign(new Error('请等待在途任务完成后再切换'), { status: 409 })
+        }
+        sendJson(response, 200, await localModels.configure(input)); return
+      }
       if (requestPathname === '/api/admin/service' && ['GET', 'POST'].includes(request.method)) {
         if (request.method === 'POST') {
           const { action } = await parseJsonBody(request)
@@ -2943,7 +2975,7 @@ async function handleRequest(request, response) {
         }
         const summary = operationSummary(studioDb.coreDb)
         const disk = statfsSync(dataDir)
-        sendJson(response, 200, { studioMode, offline, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+        sendJson(response, 200, { studioMode, offline, localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
           running: activeRunningJobs, limit: maxConcurrentJobs, summary, bootRecovery,

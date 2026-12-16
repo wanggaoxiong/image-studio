@@ -70,7 +70,7 @@ export function createGenerationService({ studioDb, executeProvider, isSaasMode,
     const n = normalizeImageCount(payload.n)
     const request = { model, capabilityModel, size, quality, n }
     const platform = billingSource === 'platform'
-    const reservedMicros = platform
+    const reservedMicros = effectiveConfig.local ? 0 : platform
       ? quoteImageRequest(request, matrix).expectedMaxTotalMicros
       : singleImageEstimateMicros({ ...request, rateOverrides: matrix.wholesaleEffective }) * n
     if (platform) assertPriceLimit(payload, reservedMicros, matrix.ratesRevision)
@@ -110,6 +110,7 @@ export function createGenerationService({ studioDb, executeProvider, isSaasMode,
     try {
       const result = await executeProvider({
         mode, effectiveConfig, billingSource, keyTrack, traceId, workspaceId, userId, signal,
+        stage: stage => { if (jobId && !signal.aborted) studioDb.updatePersistentJob(jobId, { stage }) },
         providerPayload: { ...payload, size, quality, background, n, outputFormat: 'png', inputFidelity: 'high' },
       })
       signal.throwIfAborted()
@@ -144,7 +145,7 @@ export function createGenerationService({ studioDb, executeProvider, isSaasMode,
         })
       }
       // BYOK and local retain supplier cost estimates for reporting, never a wallet debit.
-      const settledMicros = platform ? chargedMicros : upstream.settledMicros
+      const settledMicros = keyTrack === 'byom' ? 0 : platform ? chargedMicros : upstream.settledMicros
       outcome = {
         traceId, ...(jobId ? { jobId } : {}), images, delivery,
         usage: platform ? null : result.usage || null,

@@ -162,7 +162,7 @@ function generationError(data, fallback) {
  */
 export async function executeCloudflareSafeImageJob(kind, bodyObj, { onStage } = {}) {
   await getSessionToken()
-  if (!sessionMeta.preferAsyncJobs && !(sessionMeta.studioMode === 'web' && bodyObj.projectId)) {
+  if (!bodyObj.localModelId && !sessionMeta.preferAsyncJobs && !(sessionMeta.studioMode === 'web' && bodyObj.projectId)) {
     const res = await apiFetch(`/api/images/${kind}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -190,7 +190,7 @@ export async function executeCloudflareSafeImageJob(kind, bodyObj, { onStage } =
   }
   if (data?.status === 'succeeded' && data.result) return data.result
   if (data?.status === 'failed') throw generationError(data, '图片生成失败')
-  return followJob({ jobId: data?.jobId, key, projectId: bodyObj.projectId, read: readJob, onStage })
+  return followJob({ timeout: bodyObj.localModelId ? 1800_000 : undefined, jobId: data?.jobId, key, projectId: bodyObj.projectId, read: readJob, onStage })
 }
 
 export async function readJob(url, method = 'GET') {

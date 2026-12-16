@@ -60,8 +60,46 @@ export default function ServiceCenter({ onClose }) {
             {!info.offline && <button onClick={() => local('update')}>检查桌面更新</button>}
           </div>}
         </fieldset>}
+        {info.localEnabled && <ModelSource info={info} refresh={refresh}/>}
       </>}
       {message && <p role="alert">{message}</p>}
     </section>
   </WorkflowModal>
+}
+
+function ModelSource({ info, refresh }) {
+  const [kind, setKind] = useState(info.local?.kind || 'images')
+  const [port, setPort] = useState(info.local?.port || 8080)
+  const [model, setModel] = useState(info.local?.model || '')
+  const [models, setModels] = useState([])
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  async function apply(action) {
+    setBusy(true)
+    try {
+      const result = await serviceRequest('/api/admin/local-model', { action, port, kind, model: model || 'probe' })
+      if (result.available) {
+        setModels(result.available)
+        setModel(result.available.includes(model) ? model : result.available[0] || '')
+        setNotice(`检测到 ${result.available.length} 个模型。请确认该服务支持文生图。`)
+      } else {
+        setNotice('模型来源已切换')
+        window.dispatchEvent(new Event('studio:model-changed'))
+        await refresh()
+      }
+    } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+  }
+  return <fieldset disabled={busy}><legend>自有推理 · BYOM</legend>
+    <p>当前：{info.local ? `${info.local.kind} · ${info.local.model}` : info.offline ? '未选择本机模型' : '常规连接 / BYOK'}</p>
+    <p>仅文生图，标准尺寸，不扣平台算力。只选择你信任的本机引擎。服务由你自行维护，失败不会自动切回云端。</p>
+    <label>引擎<select value={kind} onChange={e => { setKind(e.target.value); setModels([]); setModel('') }}>
+      <option value="images">兼容 Images API · Base64 PNG</option>
+    </select></label>
+    <label>本机端口 · 127.0.0.1<input type="number" min="1024" max="65535" value={port} onChange={e => { setPort(e.target.value); setModels([]); setModel('') }}/></label>
+    {models.length > 0 && <label>可用模型<select value={model} onChange={e => setModel(e.target.value)}>{models.map(id => <option key={id}>{id}</option>)}</select></label>}
+    <div className="service-actions"><button onClick={() => apply('probe')}>检测模型</button>
+      <button disabled={!models.includes(model)} onClick={() => apply('enable')}>启用所选模型</button>
+      {info.local && <button onClick={() => apply('disable')}>停用自有推理</button>}
+    </div><p role="status">{busy ? '正在连接…' : notice}</p>
+  </fieldset>
 }

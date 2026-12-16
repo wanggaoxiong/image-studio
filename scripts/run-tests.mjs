@@ -6,7 +6,7 @@ import { run } from './lib/tooling.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // These existing integration suites require a real TCP listener. The in-memory route test always runs.
 const tcpCases = [
-  'Multi-model Provider Adapters:', 'Phase 3 Web RBAC,', 'Guardian Sidecar:', 'Phase 4A SaaS Mode:',
+  'BYOM: isolated offline desktop HTTP', 'Multi-model Provider Adapters:', 'Phase 3 Web RBAC,', 'Guardian Sidecar:', 'Phase 4A SaaS Mode:',
   'BlobStore: externalizes', 'Multi-Domain Cloudflare Topology', 'Phase 4E End-to-End:', 'Phase 4F: SuperAdmin',
   'End-to-End SaaS Simulation', 'End-to-End OTA Pulse', 'End-to-End Web Project Blob',
   'isolated API integration', 'Ubuntu/Container topology',

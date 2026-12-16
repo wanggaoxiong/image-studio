@@ -1,6 +1,6 @@
 {
   "name": "image-studio",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "private": true,
   "description": "Independent Image Studio with multi-model AI image generation and editing capabilities",
   "author": "wanggaoxiong",

@@ -1107,8 +1107,8 @@ export default function ProjectWorkspace() {
                     </span>
                   </div>
 
-                  {project && !isViewerOnly && (isWebTeamMode || window.location.protocol === 'https:') && (
-                    <button onClick={() => { close(); setJobsOpen(true) }}><span>云端任务</span><kbd>找回 / 停止</kbd></button>
+                  {project && !isViewerOnly && (
+                    <button onClick={() => { close(); setJobsOpen(true) }}><span>{isWebTeamMode ? '云端任务' : '本机任务'}</span><kbd>找回 / 停止</kbd></button>
                   )}
                   <button onClick={()=>{close();setDownloadHubOpen(true)}}>
                     <span>应用下载与多端安装</span>
