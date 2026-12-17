@@ -651,22 +651,17 @@ export default function ProjectWorkspace() {
     latest.current.name=value;setName(value);changed(latest.current.workspace)
     try{await save();setRenaming(false)}catch{/* Preserve the draft and persistent save error. */}
   }
-  const applyCustomLogo = (logoSpec) => {
-    setBrandLogo(logoSpec)
-    try { localStorage.setItem('image-studio-brand-logo', JSON.stringify(logoSpec)) } catch {}
-    if (canCustomBrand) {
-      apiFetch('/api/brand', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brandSettings: logoSpec }),
-      }).then((res) => (res.ok ? res.json() : null)).then((data) => {
-        const vTag = data?.brandHash || Date.now()
-        const manifestLink = document.querySelector("link[rel='manifest']")
-        if (manifestLink) manifestLink.href = `/manifest.webmanifest?v=${vTag}`
-        const touchLink = document.querySelector("link[rel='apple-touch-icon']")
-        if (touchLink) touchLink.href = `/apple-touch-icon.png?v=${vTag}`
-      }).catch(() => {})
-    }
+  const applyCustomLogo = async (logoSpec) => {
+    if (!canCustomBrand) throw new Error('当前版本或角色不支持修改品牌')
+    const res = await apiFetch('/api/brand', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ brandSettings: logoSpec, workspaceId: activeWs?.id }),
+    })
+    const data = await res.json()
+    if (!res.ok || !data.ok || !data.brandSettings) throw new Error(data.error || '未收到保存确认')
+    setBrandLogo(data.brandSettings)
+    const manifest = document.querySelector("link[rel='manifest']")
+    if (manifest && !isSaasMode) manifest.href = `/manifest.webmanifest?v=${encodeURIComponent(data.brandHash)}`
   }
 
   const handleSwitchTenantWorkspace = async (targetWorkspaceId) => {

@@ -16,6 +16,24 @@ export const LOGO_PALETTES = Object.freeze([
   { id: 'lavender-ink', label: '静谧鸢尾', bg: '#1E1B2E', lightBg: '#F3F0FF', primary: '#6E5CE6', accent: '#B4A7FA', fg: '#FAF5FF', lightFg: '#221C42', brandAccent: '#6E5CE6' },
 ])
 
+// Preserve intentionally different legacy palettes; newly created marks follow the UI accent.
+export function followsBrandAccent(logo) {
+  if (typeof logo?.followAccent === 'boolean') return logo.followAccent
+  const preset = LOGO_PALETTES.find(p => p.id === logo?.paletteId)
+  return !logo?.paletteId || (Boolean(logo.accentColor) && preset?.primary === String(logo.accentColor).toUpperCase())
+}
+
+export function resolveLogoPalette(logo) {
+  const base = LOGO_PALETTES.find(p => p.id === logo?.paletteId) || LOGO_PALETTES[0]
+  const primary = String(logo?.accentColor || '').toUpperCase()
+  if (!followsBrandAccent(logo) || !/^#[0-9A-F]{6}$/.test(primary)) return base
+  const preset = LOGO_PALETTES.find(p => p.primary === primary)
+  if (preset) return preset
+  const mix = ratio => '#' + primary.slice(1).match(/../g).map(channel =>
+    Math.round(parseInt(channel, 16) * (1 - ratio) + 255 * ratio).toString(16).padStart(2, '0')).join('')
+  return { ...LOGO_PALETTES[0], primary, brandAccent: primary, accent: mix(0.48), lightBg: mix(0.92) }
+}
+
 export const BRAND_ACCENT_PRESETS = Object.freeze([
   { id: 'mist-blue', label: '雾霭蓝（轻盈默认）', hex: '#4B7BF5', darkHex: '#5E8BFF' },
   { id: 'sage', label: '鼠尾草绿', hex: '#2F8F6B', darkHex: '#3EA880' },
@@ -301,18 +319,18 @@ export function resolveBadgeColorTokens({
 export function renderBrandFaviconSvg({
   brandName = 'Image Studio',
   geometry = 'aperture',
-  paletteId = 'mist-blue',
+  paletteId = '',
+  followAccent,
   accentColor = '',
   badgeStyle = 'solid-dark',
   theme = 'light',
 } = {}) {
   const safeTitle = escapeXml(brandName || 'Image Studio')
-  const pal = LOGO_PALETTES.find((p) => p.id === paletteId) || LOGO_PALETTES[0]
+  const pal = resolveLogoPalette({ paletteId, accentColor, followAccent })
   const tokens = resolveBadgeColorTokens({
     palette: pal,
     badgeStyle,
     theme,
-    accentColor: !paletteId && accentColor ? accentColor : '',
   })
   const isPure = tokens.opticalMode === 'pure-symbol'
   const gradStop1 = tokens.primary
@@ -386,12 +404,12 @@ export function resolveBrandFaviconSvgString(brandLogo = null, theme = 'dark') {
   if (brandLogo?.customSvgRaw && brandLogo.customSvgRaw.includes('<svg')) {
     return brandLogo.customSvgRaw
   }
-  const hasParametric = Boolean(brandLogo?.geometry || brandLogo?.paletteId)
   return renderBrandFaviconSvg({
     brandName: brandLogo?.brandName || 'Image Studio',
     geometry: brandLogo?.geometry || 'aperture',
-    paletteId: hasParametric ? (brandLogo?.paletteId || 'mist-blue') : 'mist-blue',
-    accentColor: !hasParametric ? (brandLogo?.accentColor || '#4B7BF5') : '',
+    paletteId: brandLogo?.paletteId,
+    followAccent: brandLogo?.followAccent,
+    accentColor: brandLogo?.accentColor,
     badgeStyle: brandLogo?.badgeStyle || 'solid-dark',
     theme,
   })
@@ -421,17 +439,15 @@ export function resolveEffectiveBrandAssets(brandLogo = null, theme = 'light') {
     }
   }
 
-  const pal = LOGO_PALETTES.find((p) => p.id === brandLogo?.paletteId) || LOGO_PALETTES[0]
+  const pal = resolveLogoPalette(brandLogo)
   const geometry = brandLogo?.geometry || 'aperture'
   const showMonogram = Boolean(brandLogo?.showMonogram)
-  const accentOverride = !brandLogo?.paletteId && brandLogo?.accentColor ? brandLogo.accentColor : ''
 
   const buildEmblemUrl = (targetTheme) => {
     const tokens = resolveBadgeColorTokens({
       palette: pal,
       badgeStyle,
       theme: targetTheme,
-      accentColor: accentOverride,
     })
     const svg = renderBrandLogoSvg({
       brandName,
@@ -449,14 +465,7 @@ export function resolveEffectiveBrandAssets(brandLogo = null, theme = 'light') {
   }
 
   const buildFavUrl = (targetTheme) => {
-    const svg = renderBrandFaviconSvg({
-      brandName,
-      geometry,
-      paletteId: pal.id,
-      accentColor: accentOverride,
-      badgeStyle,
-      theme: targetTheme,
-    })
+    const svg = resolveBrandFaviconSvgString(brandLogo, targetTheme)
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
   }
 

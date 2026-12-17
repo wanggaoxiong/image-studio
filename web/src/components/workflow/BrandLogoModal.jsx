@@ -10,7 +10,8 @@ import {
   renderBrandFaviconSvg,
   renderBrandLogoSvg,
   resolveBadgeColorTokens,
-  resolveEffectiveBrandAssets,
+  followsBrandAccent,
+  resolveLogoPalette,
   sanitizeCustomBrandSvg,
 } from '../../../shared/brand-logo.mjs'
 
@@ -99,11 +100,12 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
   const [customLightUploadedUrl, setCustomLightUploadedUrl] = useState(currentLogo?.customLightUploadedUrl || '')
   const [customSvgRaw, setCustomSvgRaw] = useState(currentLogo?.customSvgRaw || '')
   const [exporting, setExporting] = useState(false)
-  const [applyPhase, setApplyPhase] = useState('idle') // 'idle' | 'applying' | 'applied'
+  const [applyPhase, setApplyPhase] = useState('idle')
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
 
-  const palette = LOGO_PALETTES.find((p) => p.id === paletteId) || LOGO_PALETTES[0]
+  const [followAccent, setFollowAccent] = useState(() => followsBrandAccent(currentLogo))
+  const palette = useMemo(() => resolveLogoPalette({ paletteId, followAccent, accentColor }), [paletteId, followAccent, accentColor])
   const activeUiTheme = typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light'
   const candidateTokens = useMemo(
     () => resolveBadgeColorTokens({ palette, badgeStyle, theme: activeUiTheme }),
@@ -190,6 +192,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
       brandName,
       geometry,
       paletteId: palette.id,
+      accentColor: palette.primary, followAccent: true,
       badgeStyle,
       theme: 'dark',
     }))}`,
@@ -200,6 +203,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
       brandName,
       geometry,
       paletteId: palette.id,
+      accentColor: palette.primary, followAccent: true,
       badgeStyle,
       theme: 'light',
     }))}`,
@@ -301,7 +305,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
 
   async function handleResetDefault() {
     const defaultAccent = BRAND_ACCENT_PRESETS[0].hex
-    const defaultAssets = resolveEffectiveBrandAssets(null, 'dark')
+    setFollowAccent(true)
     setBrandName('Image Studio')
     setPaletteId(LOGO_PALETTES[0].id)
     setBadgeStyle('solid-dark')
@@ -312,34 +316,13 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
     setCustomLightUploadedUrl('')
     setCustomSvgRaw('')
     setSourceMode('parametric')
-    let icon192DataUrl = ''
-    let icon512DataUrl = ''
-    try {
-      ;[icon192DataUrl, icon512DataUrl] = await Promise.all([
-        imageUrlToPngDataUrl(defaultAssets.darkLogoUrl, 192),
-        imageUrlToPngDataUrl(defaultAssets.darkLogoUrl, 512),
-      ])
-    } catch {}
-    onApplyLogo?.({
-      brandName: 'Image Studio',
-      paletteId: LOGO_PALETTES[0].id,
-      badgeStyle: 'solid-dark',
-      accentColor: defaultAccent,
-      geometry: 'aperture',
-      showMonogram: false,
-      svgDataUrl: defaultAssets.darkLogoUrl,
-      darkSvgDataUrl: defaultAssets.darkLogoUrl,
-      lightSvgDataUrl: defaultAssets.lightLogoUrl,
-      faviconDarkSvgDataUrl: defaultAssets.faviconDarkUrl,
-      faviconLightSvgDataUrl: defaultAssets.faviconLightUrl,
-      icon192DataUrl,
-      icon512DataUrl,
-    })
-    setStatus('✓ 已恢复官方默认高反差徽章与雾霭蓝主题')
+    setError('')
+    setStatus('已预览默认品牌，保存后生效。')
   }
 
   async function handleApplyBrand() {
     if (applyPhase === 'applying') return
+    setStatus('')
     setApplyPhase('applying')
     setError('')
     let icon192DataUrl = ''
@@ -349,11 +332,10 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         imageUrlToPngDataUrl(pwaAppIconUrl, 192),
         imageUrlToPngDataUrl(pwaAppIconUrl, 512),
       ])
-    } catch {}
-    setTimeout(() => {
-      onApplyLogo?.({
+      await onApplyLogo({
         brandName: brandName.trim() || 'Image Studio',
-        paletteId,
+        paletteId: palette.id,
+        followAccent,
         badgeStyle,
         accentColor,
         geometry,
@@ -369,24 +351,26 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
         icon192DataUrl,
         icon512DataUrl,
       })
-      setApplyPhase('applied')
-      setStatus('✓ 已同步全站与桌面/手机 App 安装图标（manifest 与启动台图标已实时更新）')
-      setTimeout(() => setApplyPhase('idle'), 2200)
-    }, 220)
+      setStatus('品牌已保存。已安装的桌面应用图标不会改变。')
+    } catch (err) {
+      setError(`保存失败：${err.message || '请检查连接后重试'}`)
+    } finally {
+      setApplyPhase('idle')
+    }
   }
 
   return (
-    <WorkflowModal label="品牌定制与全站换肤工坊" onClose={onClose}>
+    <WorkflowModal label="品牌定制与全站换肤工坊" onClose={onClose} busy={applyPhase === 'applying'}>
       <section className="workflow-dialog logo-studio-dialog">
         <header className="td-modal-header">
           <div>
             <h2>品牌标识与深浅双模换肤（White-Label）</h2>
-            <p>自动生成「浅色底 / 深色底」双版本标志随日夜主题无缝切换，支持上传企业自有 SVG/PNG 并同步全站触点。</p>
+            <p>自动生成「浅色底 / 深色底」双版本标志随日夜主题无缝切换，支持上传企业自有 SVG/PNG （上传图片保留原色）。</p>
           </div>
-          <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
+          <button type="button" className="td-close-btn" aria-label="关闭" disabled={applyPhase === 'applying'} onClick={onClose}>×</button>
         </header>
 
-        <div className="logo-studio-body">
+        <div className="logo-studio-body" inert={applyPhase === 'applying' ? '' : undefined} onClickCapture={() => setStatus('')} onChangeCapture={() => setStatus('')}>
           <aside className="logo-preview-pane">
             <div className="logo-dual-preview">
               <div className="logo-theme-card browser-tab-mock" aria-label="浏览器标签页 16×16 真实比例预览">
@@ -432,7 +416,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
             </label>
 
             <div className="td-field">
-              <span>全站主强调色（按钮与选中态自动对齐对比度）</span>
+              <span>品牌主色</span>
               <div className="brand-swatch-row">
                 {BRAND_ACCENT_PRESETS.map((item) => (
                   <button
@@ -489,14 +473,13 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
                   <label className="td-field-inline">
                     <span>图标色板</span>
                     <select
-                      value={paletteId}
-                      onChange={(e) => {
-                        const nextId = e.target.value
-                        setPaletteId(nextId)
-                        const matched = LOGO_PALETTES.find((p) => p.id === nextId)
-                        if (matched?.brandAccent) setAccentColor(matched.brandAccent)
+                      value={followAccent ? 'follow' : paletteId}
+                      onChange={e => {
+                        setFollowAccent(e.target.value === 'follow')
+                        if (e.target.value !== 'follow') setPaletteId(e.target.value)
                       }}
                     >
+                      <option value="follow">跟随品牌主色</option>
                       {LOGO_PALETTES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                     </select>
                   </label>
@@ -548,7 +531,7 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
                   <button type="button" className="secondary-btn slim">浏览本地文件…</button>
                 </div>
                 {customUploadedUrl && (
-                  <p className="workflow-muted">已载入自定义品牌图像，点击右下角「应用全站品牌」即可立即生效。</p>
+                  <p className="workflow-muted">已载入自定义品牌图像，点击右下角「保存品牌」即可立即生效。</p>
                 )}
               </div>
             )}
@@ -576,15 +559,12 @@ export default function BrandLogoModal({ currentLogo, onApplyLogo, onClose }) {
           </div>
           <button
             type="button"
-            disabled={applyPhase === 'applying'}
-            className={`primary-btn brand-apply-btn ${applyPhase === 'applied' ? 'btn-success-state' : ''}`}
+            disabled={applyPhase === 'applying' || (sourceMode === 'upload' && !customUploadedUrl)}
+            className="primary-btn brand-apply-btn"
             onClick={handleApplyBrand}
           >
             {applyPhase === 'applying'
-              ? '⟳ 正在同步全站…'
-              : applyPhase === 'applied'
-                ? '✓ 已同步应用全站'
-                : '应用全站品牌'}
+              ? '正在保存…' : '保存品牌'}
           </button>
         </footer>
       </section>
