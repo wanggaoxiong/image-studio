@@ -2093,7 +2093,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       const nextPlan = rec.plan_tier && (TIER_RANK[rec.plan_tier] || 0) > (TIER_RANK[ws.plan_tier] || 0)
         ? rec.plan_tier
         : ws.plan_tier
-      const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
+      const unlockWhiteLabel = nextPlan === ws.plan_tier ? ws.white_label_enabled : Number(nextPlan === 'enterprise')
       const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
       const clearSeedExp = nextPlan !== 'seed' ? null : ws.seed_expires_at
 
@@ -2194,7 +2194,7 @@ export function createStudioDatabases(dataDir, options = {}) {
 
       const TIER_RANK = { seed: 0, pro: 1, team: 2, enterprise: 3 }
       const nextPlan = planTier && (TIER_RANK[planTier] || 0) > (TIER_RANK[ws.plan_tier] || 0) ? planTier : ws.plan_tier
-      const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
+      const unlockWhiteLabel = nextPlan === ws.plan_tier ? ws.white_label_enabled : Number(nextPlan === 'enterprise')
       const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
 
       const payId = generateSortableId('pay')
@@ -2271,7 +2271,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       else buckets.topup += safeCredits
       const nextBalance = buckets.promo + buckets.monthly + buckets.topup
       const nextPlan = safeTier || ws.plan_tier
-      const unlockWhiteLabel = ['pro', 'team', 'enterprise'].includes(nextPlan) ? 1 : ws.white_label_enabled
+      const unlockWhiteLabel = nextPlan === ws.plan_tier ? ws.white_label_enabled : Number(nextPlan === 'enterprise')
       const unlockTenantByok = ['team', 'enterprise'].includes(nextPlan) ? 1 : ws.allow_tenant_byok
 
       coreDb.prepare(`

@@ -366,7 +366,7 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   })
   assert.equal(blockedCorpByok.status, 403)
 
-  // Platform SuperAdmin upgrades Acme workspace to `team` plan (unlocks Corporate BYOK + White-Label!)
+  // Platform SuperAdmin upgrades Acme workspace to `team` plan (unlocks Corporate BYOK, not Enterprise branding)
   const upgradeWs = await callApi('/api/admin/tenants/update', {
     method: 'POST',
     cookie: superCookie,
@@ -429,6 +429,15 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   assert.equal(corpGen.json.cost.keyTrack, 'tenant_byok')
   assert.equal(lastAuthHeaderSeen, 'acme-corporate-vault-secret-8888')
 
+  const brand = { brandName: 'Acme 奢品视觉工坊', accentColor: '#4B7BF5' }
+  const saveBrand = (cookie, workspaceId) => callApi('/api/brand', { method: 'POST', cookie, body: { workspaceId, brandSettings: brand } })
+  assert.equal((await saveBrand(jayCookie, agencyWsId)).status, 403)
+  assert.equal((await callApi('/api/workspaces/current/sso', { cookie: jayCookie })).status, 403)
+  assert.equal((await callApi('/api/admin/tenants/update', { method: 'POST', cookie: superCookie,
+    body: { workspaceId: agencyWsId, planTier: 'enterprise' } })).status, 200)
+  assert.equal((await saveBrand(jayCookie, 'other-space')).status, 409)
+  assert.equal((await callApi('/api/auth/status', { cookie: jayCookie })).json.brandSettings?.brandName === brand.brandName, false)
+
   // 9. Enterprise OIDC / SSO Standard Entry (PKCE S256 Discovery -> Authorize -> Callback -> JIT Provisioning)
   const saveSso = await callApi('/api/workspaces/current/sso', {
     method: 'POST',
@@ -470,11 +479,10 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   assert.equal(aliceStatus.json.activeWorkspace.id, agencyWsId)
 
   // 10. Multi-Win Viral Flywheel: Face-Saving White-Label Live-Copy Delivery Card + WeChat Client Lock-In
-  await callApi('/api/brand', {
-    method: 'POST',
-    cookie: jayCookie,
-    body: { brandSettings: { brandName: 'Acme 奢品视觉工坊', accentColor: '#4B7BF5' } },
-  })
+  assert.equal((await saveBrand(aliceSsoCookie, agencyWsId)).status, 403)
+  assert.equal((await saveBrand(jayCookie, agencyWsId)).status, 200)
+  assert.equal((await callApi('/api/auth/status', { cookie: aliceSsoCookie })).json.brandSettings.brandName, brand.brandName)
+  assert.notEqual((await callApi('/api/auth/status', { cookie: superCookie })).json.brandSettings?.brandName, brand.brandName)
 
   const liveShare = await callApi('/api/shares', {
     method: 'POST',

@@ -1743,8 +1743,8 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
 
     const PLAN_DEFAULTS = {
       seed: { allowTenantByok: 0, allowPersonalByok: 1, whiteLabelEnabled: 0 },
-      pro: { allowTenantByok: 0, allowPersonalByok: 1, whiteLabelEnabled: 1 },
-      team: { allowTenantByok: 1, allowPersonalByok: 1, whiteLabelEnabled: 1 },
+      pro: { allowTenantByok: 0, allowPersonalByok: 1, whiteLabelEnabled: 0 },
+      team: { allowTenantByok: 1, allowPersonalByok: 1, whiteLabelEnabled: 0 },
       enterprise: { allowTenantByok: 1, allowPersonalByok: 1, whiteLabelEnabled: 1 },
     }
     const nextPlan = patch.planTier && PLAN_DEFAULTS[patch.planTier] ? patch.planTier : ws.plan_tier
@@ -1753,7 +1753,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const nextAllowPool = patch.allowPlatformPool !== undefined ? (patch.allowPlatformPool ? 1 : 0) : ws.allow_platform_pool
     const nextAllowTenantByok = patch.allowTenantByok !== undefined ? (patch.allowTenantByok ? 1 : 0) : (planPreset ? planPreset.allowTenantByok : ws.allow_tenant_byok)
     const nextAllowPersonalByok = patch.allowPersonalByok !== undefined ? (patch.allowPersonalByok ? 1 : 0) : (planPreset ? planPreset.allowPersonalByok : ws.allow_personal_byok)
-    const nextWhiteLabel = patch.whiteLabelEnabled !== undefined ? (patch.whiteLabelEnabled ? 1 : 0) : (planPreset ? planPreset.whiteLabelEnabled : ws.white_label_enabled)
+    const nextWhiteLabel = nextPlan !== 'enterprise' ? (nextPlan === ws.plan_tier ? ws.white_label_enabled : 0) : patch.whiteLabelEnabled !== undefined ? (patch.whiteLabelEnabled ? 1 : 0) : (planPreset ? planPreset.whiteLabelEnabled : ws.white_label_enabled)
     const nextStatus = patch.status && ['active', 'suspended'].includes(patch.status) ? patch.status : ws.status
     const topupMicros = Math.round(Number(patch.topupCreditsMicros || 0))
     const nextBalance = Math.max(0, Number(ws.credit_balance_micros || 0) + topupMicros)

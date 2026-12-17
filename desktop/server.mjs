@@ -1,3 +1,4 @@
+import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
 import { desktopLicense, enforcePeriod, renew, subscription } from './lib/entitlements.mjs'
 import { createLocalModels, generateLocal } from './providers/local.mjs'
 import { createLifecycle, deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
@@ -605,6 +606,7 @@ async function readSystemVersionPayload({ includeSourceBuild = true } = {}) {
       version,
       channel,
       studioMode,
+      offline,
       canViewSourceBuild: false,
       releases: {
         latestReleaseUrl,
@@ -908,6 +910,12 @@ function assertServerConfigEditable(webAuth) {
   }
 }
 
+function currentProduct(auth, managementHost = false) {
+  const period = isSaasMode && auth?.activeWorkspace ? subscription(studioDb.coreDb, auth.activeWorkspace.id) : null
+  const license = isAuthMode ? null : desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY)
+  return productPolicy({ mode: studioMode, auth, managementHost, period, license })
+}
+
 function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request = null) {
   const activeWs = webAuth?.activeWorkspace || null
   const workspaceId = isSaasMode ? (activeWs?.id || '') : ''
@@ -919,13 +927,10 @@ function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request
   const memberCap = Number(activeWs?.memberMonthlyLimitMicros || webAuth?.user?.monthlyQuotaMicros || 0)
 
   const local = localModels.current
+  checkGeneration(currentProduct(webAuth), body, request?.url?.split('?')[0], local?.kind)
   if (local || body.localModelId) {
     if (!local || body.localModelId !== local.id || body.sessionConnection) {
       throw Object.assign(new Error('推理来源已改变，请刷新工作台后确认。'), { status: 409 })
-    }
-    if (!isAuthMode && Number.parseInt(String(body.n), 10) > 1 && process.env.STUDIO_REQUIRE_PRO_BATCH === '1' &&
-        desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY).status !== 'active') {
-      throw Object.assign(new Error('本机批量推理需有效专业版授权，单张生成与项目导出不受影响。'), { status: 403 })
     }
     if (request?.url?.split('?')[0] === '/api/images/compare') throw Object.assign(new Error('本机引擎不支持跨模型对比'), { status: 400 })
     return { effectiveConfig: { provider: local.kind, model: local.kind === 'native' ? local.model.slice(0, -65) : local.model, local, capabilityModel: 'studio-byom' },
@@ -1664,6 +1669,8 @@ async function handleRequest(request, response) {
 
     // 6. Web & Multi-Tenant SaaS Authentication Endpoints (`/api/auth/*`)
     const webAuth = isAuthMode ? authRbac.authenticateRequest(request) : null
+    const managementHost = !opsAdminHost || isOpsDomainReq || isLoopbackHostHeader(requestHost, actualPort)
+    const product = () => currentProduct(webAuth, managementHost)
     const isSecureReq = request.headers['x-forwarded-proto'] === 'https' || trustCloudflareTunnel
     const clientIpHint = resolveClientIp(request)
 
@@ -1673,6 +1680,7 @@ async function handleRequest(request, response) {
       const effectiveBrand = (activeWs?.whiteLabelEnabled && activeWs?.brandSettings) ? activeWs.brandSettings : settings.brandSettings
       sendJson(response, 200, {
         studioMode,
+        product: product(),
         isSaasMode,
         hostRole: isOpsDomainReq ? 'ops' : 'app',
         preferAsyncJobs: trustCloudflareTunnel || isSaasMode,
@@ -1680,7 +1688,7 @@ async function handleRequest(request, response) {
         hasPlatformOwner: isAuthMode ? authRbac.hasOwnerInitialized() : true,
         authenticated: isAuthMode ? Boolean(webAuth) : true,
         requiresPasswordChange: Boolean(webAuth?.user?.mustChangePassword),
-        user: webAuth?.user || (isAuthMode ? null : { id: 'local', username: 'local', displayName: '本机工作台', role: 'owner', isPlatformSuperadmin: true, status: 'active', monthlyQuotaMicros: 0 }),
+        user: webAuth?.user || (isAuthMode ? null : { id: 'local', username: 'local', displayName: '本机工作台', role: 'owner', isPlatformSuperadmin: false, status: 'active', monthlyQuotaMicros: 0 }),
         activeWorkspace: activeWs,
         workspaces: webAuth?.user ? authRbac.listUserWorkspaces(webAuth.user.id) : [],
         period: isSaasMode && activeWs ? { workspaceId: activeWs.id, ...subscription(studioDb.coreDb, activeWs.id) } : null,
@@ -1850,6 +1858,9 @@ async function handleRequest(request, response) {
     }
 
     // 7.5 Multi-Tenant Workspaces, Invites, Tenant Shared BYOK & Enterprise OIDC SSO (`/api/workspaces*`)
+    if (!isSaasMode && (requestPathname === '/api/workspaces' || requestPathname.startsWith('/api/workspaces/'))) {
+      throw Object.assign(new Error('此部署不使用云端工作空间。'), { status: 403 })
+    }
     if (requestPathname === '/api/workspaces' && request.method === 'GET') {
       const uid = webAuth?.user?.id || ''
       sendJson(response, 200, {
@@ -1934,6 +1945,7 @@ async function handleRequest(request, response) {
     }
 
     if (requestPathname === '/api/workspaces/current/sso') {
+      requireFeature(product().sso)
       const wsId = webAuth?.activeWorkspace?.id || ''
       if (request.method === 'GET') {
         authRbac.assertPermission(webAuth, 'users:manage')
@@ -1968,6 +1980,7 @@ async function handleRequest(request, response) {
       const vPayload = await readSystemVersionPayload({ includeSourceBuild: false })
       sendJson(response, 200, {
         ok: true,
+        product: product(),
         appBuildId: vPayload.appBuildId,
         period: isSaasMode && webAuth?.activeWorkspace ? { workspaceId: webAuth.activeWorkspace.id, ...subscription(studioDb.coreDb, webAuth.activeWorkspace.id) } : null,
         version: vPayload.version,
@@ -1981,20 +1994,17 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'GET' && requestPathname === '/api/system/version') {
-      const canSeeSourceBuild = !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin)
+      const canSeeSourceBuild = product().platform
       sendJson(response, 200, await readSystemVersionPayload({ includeSourceBuild: canSeeSourceBuild }))
       return
     }
 
     if (request.method === 'POST' && requestPathname === '/api/brand') {
       const body = await parseJsonBody(request)
-      // In SaaS mode, Workspace Owners with whiteLabelEnabled save to their own workspace brand without mutating platform brand!
-      if (isSaasMode && webAuth?.activeWorkspace && !webAuth?.user?.isPlatformSuperadmin) {
-        if (webAuth.effectiveRole !== 'owner' && webAuth.effectiveRole !== 'admin') {
-          throw Object.assign(new Error('仅空间管理员可修改品牌白标配置。'), { status: 403 })
-        }
-        if (!webAuth.activeWorkspace.whiteLabelEnabled) {
-          throw Object.assign(new Error('当前空间套餐尚未解锁专属白标品牌权益，请升级 Pro / Team 套餐（或完成 3 次审稿链客户互动解锁）。'), { status: 403 })
+      requireFeature(product().brand, '需要企业版和对应的管理员权限。')
+      if (isSaasMode) {
+        if (body.workspaceId !== webAuth.activeWorkspace.id) {
+          throw Object.assign(new Error('空间已改变，请重新打开品牌设置。'), { status: 409 })
         }
         studioDb.coreDb.prepare('UPDATE workspaces SET brand_json = ?, updated_at = ? WHERE id = ?')
           .run(JSON.stringify(body.brandSettings || null), new Date().toISOString(), webAuth.activeWorkspace.id)
@@ -2358,7 +2368,7 @@ async function handleRequest(request, response) {
             effectiveRates: retailRates,
             retailMultiplier: 1.0,
             wholesaleRedacted: true,
-            canEdit: !isSaasMode && ['owner', 'admin'].includes(webAuth?.user?.role),
+            canEdit: false,
           })
           return
         }
@@ -2374,12 +2384,13 @@ async function handleRequest(request, response) {
           defaultRetailMicros,
           effectiveRates: wholesaleEffective,
           retailMultiplier,
-          canEdit: true,
+          canEdit: product().platform,
         })
         return
       }
       if (request.method === 'POST') {
-        if (isAuthMode) authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: isSaasMode })
+        requireFeature(product().platform)
+        authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: true })
         const body = await parseJsonBody(request)
         const patch = {}
         if (body.rateOverrides !== undefined) patch.rateOverrides = body.rateOverrides || {}
@@ -2917,6 +2928,7 @@ async function handleRequest(request, response) {
 
     // 16. Admin & Platform SuperAdmin Console Routes (`/api/admin/*`)
     if (requestPathname.startsWith('/api/admin/')) {
+      requireFeature(allowAdminRoute(product(), requestPathname))
       if (opsAdminHost && !isOpsDomainReq && !isLoopbackHostHeader(requestHost, actualPort)) {
         sendJson(response, 403, { error: '平台超管接口仅允许通过专属管理域名 (OPS_ADMIN_HOST) 访问。' }); return
       }
@@ -2984,6 +2996,7 @@ async function handleRequest(request, response) {
       }
       if (requestPathname === '/api/admin/local-model' && request.method === 'POST') {
         const input = await parseJsonBody(request)
+        if (input.kind === 'native' && input.action !== 'disable') requireFeature(product().native, '原生推理需要本机专业授权。')
         if (input.action !== 'probe' && (activeRunningJobs || pendingJobWaiters.length || activeWrites > 1)) {
           throw Object.assign(new Error('请等待在途任务完成后再切换'), { status: 409 })
         }
@@ -3008,7 +3021,7 @@ async function handleRequest(request, response) {
         }
         const summary = operationSummary(studioDb.coreDb)
         const disk = statfsSync(dataDir)
-        sendJson(response, 200, { studioMode, offline, license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+        sendJson(response, 200, { studioMode, offline, product: product(), license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
           running: activeRunningJobs, limit: localModels.current?.kind === 'native' ? 1 : maxConcurrentJobs, summary, bootRecovery,
@@ -3241,7 +3254,7 @@ async function handleRequest(request, response) {
       }
 
       if (request.method === 'GET' && requestPathname === '/api/admin/overview') {
-        const versionInfo = await readSystemVersionPayload()
+        const versionInfo = await readSystemVersionPayload({ includeSourceBuild: product().platform })
         const settings = studioDb.getSystemSettings()
         let guardian = null
         try { guardian = await callGuardianSidecar('GET', '/internal/status') } catch (err) { guardian = { error: err.message } }

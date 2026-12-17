@@ -81,7 +81,7 @@ export default function ServiceCenter({ onClose }) {
 }
 
 function ModelSource({ info, refresh }) {
-  const [kind, setKind] = useState(info.local?.kind || 'images')
+  const [kind, setKind] = useState(info.local?.kind === 'native' && !info.product.native ? 'images' : info.local?.kind || 'images')
   const [port, setPort] = useState(info.local?.port || 8080)
   const [cpu, setCpu] = useState(info.local?.cpu || false)
   const [devices, setDevices] = useState(null)
@@ -117,7 +117,7 @@ function ModelSource({ info, refresh }) {
     <p>仅文生图，标准尺寸，不扣平台算力。只选择你信任的本机引擎。外部服务由你维护，Studio 只启停自己启动的进程。失败不会切回云端。</p>
     <label>引擎<select value={kind} onChange={e => { setKind(e.target.value); setPort(e.target.value === 'comfy' ? 8188 : 8080); setModels([]); setModel('') }}>
       <option value="images">兼容 Images API · Base64 PNG</option>
-      {window.desktopBridge?.native && <option value="native">原生推理 · stable-diffusion.cpp</option>}
+      {info.product.native && window.desktopBridge?.native && <option value="native">原生推理 · stable-diffusion.cpp</option>}
       <option value="comfy">ComfyUI · SD / SDXL 单文件模型</option>
     </select></label>
     {kind === 'comfy' && <p>使用固定工作流。停止时撤销指定排队任务，已运行的推理仍可能在 ComfyUI 完成并保存。</p>}

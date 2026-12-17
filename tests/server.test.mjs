@@ -164,7 +164,7 @@ test('isolated API integration (no real cloud requests)', async (t) => {
     form.delete('sessionToken')
     assert.equal((await fetch(`${origin}/api/download-file`, { method: 'POST', body: form })).status, 401)
   })
-  await t.test('system version endpoint returns build metadata, release links and commands without secrets', async () => {
+  await t.test('system version endpoint returns public release info without source commands', async () => {
     assert.equal((await fetch(`${origin}/api/system/version`)).status, 401)
     const cross = await fetch(`${origin}/api/system/version`, {
       headers: { 'X-Image-Studio-Token': token, Origin: 'https://untrusted.example' },
@@ -178,18 +178,13 @@ test('isolated API integration (no real cloud requests)', async (t) => {
     assert.equal(versionData.name, 'image-studio')
     assert.equal(versionData.productName, 'Image Studio')
     assert.equal(versionData.version, '1.5.0')
-    assert.equal(versionData.gitTag, 'v1.5.0')
-    assert.equal(versionData.gitShortSha, '0123456')
-    assert.equal(versionData.repository, 'wanggaoxiong/image-studio')
+    assert.equal(versionData.canViewSourceBuild, false)
     assert.equal(versionData.releases.latestReleaseUrl, 'https://github.com/wanggaoxiong/image-studio/releases/latest')
-    assert.deepEqual(
-      versionData.buildCommands.map((item) => item.id),
-      ['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'ubuntu-selfhost', 'aca-cloud'],
-    )
+    assert.deepEqual(versionData.buildCommands, [])
+    assert.equal(versionData.repository, undefined)
     const serialized = JSON.stringify(versionData)
     assert.equal(serialized.includes('FAKE-TEST-KEY'), false)
     assert.equal(serialized.includes(config), false)
-    assert.match(versionData.buildCommands.find((item) => item.id === 'ubuntu-selfhost').gitCommand, /ubuntu-install\.sh|docker compose/)
   })
   await t.test('SSRF guard blocks private networks, cloud IMDS, localhost and 30x redirects across save, import and BYOK', async () => {
     const ssrfTargets = [

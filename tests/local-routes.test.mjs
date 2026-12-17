@@ -37,6 +37,15 @@ test('BYOM: isolated offline desktop HTTP lifecycle, no key, no charge or fallba
     assert.equal(res.status, expected, `${url}: ${JSON.stringify(data).slice(0,300)}`)
     return data
   }
+  const status = await call('auth/status')
+  assert.equal(status.product.edition, 'Local Free')
+  assert.equal(status.user.isPlatformSuperadmin, false)
+  for (const route of ['admin/cockpit','admin/build-script','admin/overview','admin/users']) await call(route, null, 403)
+  await call('brand', { brandSettings: { brandName:'Not saved' } }, 403)
+  await call('admin/settings', { brandSettings: { brandName:'Not saved' } }, 403)
+  assert.notEqual((await call('auth/status')).brandSettings?.brandName, 'Not saved')
+  await call('finops/rates', { rateOverrides: {} }, 403)
+  await call('admin/local-model', { action:'probe', kind:'native' }, 403)
   await call('admin/releases', null, 403)
   await call('images/generate', { prompt: 'test' }, 409)
   const draft = { port: engine.address().port, kind: 'images', model: 'custom' }
@@ -44,6 +53,8 @@ test('BYOM: isolated offline desktop HTTP lifecycle, no key, no charge or fallba
   const { localModelId } = await call('config')
   assert.ok(localModelId)
   const body = { localModelId, prompt: 'sample', projectId: 'p', size: '1024x1024' }
+  for (const route of ['jobs', 'images/generate','images/edit']) await call(route, { ...body, n:2 }, 403)
+  assert.equal(calls, 0)
   await call('admin/service', { action: 'pause' })
   await call('jobs', body, 503)
   await call('admin/service', { action: 'resume' })

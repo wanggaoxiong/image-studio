@@ -341,8 +341,8 @@ test('Phase 3 Web RBAC, Idempotent Usage Ledger, BYOK, Freeze/Delete Guards, WeC
     cookie: adminCookie,
     body: { rateOverrides: { 'gpt-image-2.5-flare': 18_000, 'gpt-image-2.6': 40_000 } },
   })
-  assert.equal(saveRates.status, 200)
-  assert.equal(saveRates.json.effectiveRates['gpt-image-2.5-flare'], 18_000)
+  assert.equal(saveRates.status, 403) // Private administrators are not platform operators.
+  assert.equal((await callApi('/api/admin/cockpit', { cookie: ownerCookie })).status, 403)
 
   const arenaCompare = await callApi('/api/images/compare', {
     method: 'POST',

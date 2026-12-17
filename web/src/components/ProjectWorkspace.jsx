@@ -10,6 +10,7 @@ import ToolbarMenu from './workflow/ToolbarMenu.jsx'
 import WorkflowModal from './workflow/WorkflowModal.jsx'
 import ProjectManager from './workflow/ProjectManager.jsx'
 import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
+import AppearanceDialog from './workflow/AppearanceDialog.jsx'
 import BrandLogoModal from './workflow/BrandLogoModal.jsx'
 import AppDownloadModal, { writePwaInstallMeta } from './workflow/AppDownloadModal.jsx'
 import OwnerAdminConsole from './workflow/OwnerAdminConsole.jsx'
@@ -51,16 +52,13 @@ function detectInitialOrgView() {
 function readInitialTheme() {
   try { return localStorage.getItem('image-studio-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
 }
-function readInitialLogo() {
-  try { return JSON.parse(localStorage.getItem('image-studio-brand-logo') || 'null') } catch { return null }
-}
-
 export default function ProjectWorkspace() {
   const [jobsOpen, setJobsOpen] = useState(false)
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [headerTarget,setHeaderTarget]=useState(null)
   const [theme,setTheme]=useState(readInitialTheme)
-  const [brandLogo,setBrandLogo]=useState(readInitialLogo)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
+  const [personalAccent, setPersonalAccent] = useState('')
   const [logoModalOpen,setLogoModalOpen]=useState(false)
   const [downloadHubOpen,setDownloadHubOpen]=useState(false)
   const [rateModalOpen,setRateModalOpen]=useState(false)
@@ -126,19 +124,33 @@ export default function ProjectWorkspace() {
   const effectiveMemberRole = activeWs?.memberRole || authInfo?.user?.role || 'owner'
   const expired = isSaasMode && activeWs?.id === authInfo?.period?.workspaceId && authInfo?.period?.status === 'read_only'
   const isViewerOnly = isWebTeamMode && (effectiveMemberRole === 'viewer' || expired)
-  const isPlatformSuperadmin = !isWebTeamMode || Boolean(authInfo?.user?.isPlatformSuperadmin) || (authInfo?.studioMode === 'web' && authInfo?.user?.role === 'owner')
-  const canCustomBrand = isPlatformSuperadmin || (Boolean(activeWs?.whiteLabelEnabled) && ['owner', 'admin'].includes(effectiveMemberRole))
+  const product = authInfo?.product
+  const isPlatformSuperadmin = product?.platform === true
+  const canCustomBrand = product?.brand === true
+  const appearanceKey = `studio-accent:${authInfo?.user?.id || 'guest'}`
+  useEffect(() => {
+    let active = true
+    setPersonalAccent('')
+    async function load() {
+      const color = window.desktopBridge?.accent ? await window.desktopBridge.accent() : localStorage.getItem(appearanceKey)
+      if (active && /^#[a-f0-9]{6}$/i.test(color)) setPersonalAccent(color)
+    }
+    load().catch(() => {})
+    return () => { active = false }
+  }, [appearanceKey])
+  const brandLogo = useMemo(() => authInfo?.brandSettings || (personalAccent ? { accentColor: personalAccent } : null),
+    [authInfo?.brandSettings, personalAccent])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem('image-studio-theme', theme) } catch {}
     const colorVal = theme === 'dark' ? '#141416' : '#F7F7F8'
     document.querySelectorAll("meta[name='theme-color']").forEach((el) => el.setAttribute('content', colorVal))
-    const accentVars = deriveBrandAccentCssVars(brandLogo?.accentColor || '#4B7BF5', theme)
+    const accentVars = deriveBrandAccentCssVars(personalAccent || brandLogo?.accentColor || '#4B7BF5', theme)
     for (const [k, v] of Object.entries(accentVars)) {
       document.documentElement.style.setProperty(k, v)
     }
-  }, [brandLogo?.accentColor, theme])
+  }, [brandLogo?.accentColor, personalAccent, theme])
 
   // Cross-sandbox installed-device auto-registration + root `data-standalone` flag for iOS Standalone top-blur & bottom-dock clearance!
   useEffect(() => {
@@ -446,15 +458,13 @@ export default function ProjectWorkspace() {
             body: JSON.stringify({ token: invToken }),
           }).catch(() => null)
           if (joinRes?.ok) {
-            const joined = await joinRes.json()
-            authData = { ...authData, activeWorkspace: joined.activeWorkspace, workspaces: joined.workspaces }
+            authData = await (await apiFetch('/api/auth/status')).json()
           }
           setPendingInviteToken('')
           try { window.history.replaceState(null, '', '/') } catch {}
         }
 
         setAuthInfo(authData)
-        if (authData.brandSettings?.svgDataUrl) setBrandLogo(authData.brandSettings)
         if (isRemoteAuth && (!authData.authenticated || authData.requiresPasswordChange)) {
           setStatus(authData.requiresPasswordChange ? '请设置新口令' : '请登录工作台')
           return
@@ -659,7 +669,7 @@ export default function ProjectWorkspace() {
     })
     const data = await res.json()
     if (!res.ok || !data.ok || !data.brandSettings) throw new Error(data.error || '未收到保存确认')
-    setBrandLogo(data.brandSettings)
+    setAuthInfo(prev => prev?.activeWorkspace?.id === activeWs?.id ? { ...prev, brandSettings: data.brandSettings } : prev)
     const manifest = document.querySelector("link[rel='manifest']")
     if (manifest && !isSaasMode) manifest.href = `/manifest.webmanifest?v=${encodeURIComponent(data.brandHash)}`
   }
@@ -676,15 +686,11 @@ export default function ProjectWorkspace() {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '切换空间失败')
-      const nextAuth = {
-        ...authInfo,
-        activeWorkspace: data.activeWorkspace,
-        workspaces: data.workspaces || authInfo?.workspaces || [],
-      }
+      const statusRes = await apiFetch('/api/auth/status')
+      if (!statusRes.ok) throw new Error('请刷新以重新读取空间权限')
+      const nextAuth = await statusRes.json()
+      if (nextAuth.activeWorkspace?.id !== targetWorkspaceId) throw new Error('空间已变更，请刷新工作台')
       setAuthInfo(nextAuth)
-      if (data.activeWorkspace?.whiteLabelEnabled && data.activeWorkspace?.brandSettings?.svgDataUrl) {
-        setBrandLogo(data.activeWorkspace.brandSettings)
-      }
       await bootWorkspace(nextAuth)
     } catch (err) {
       setError(`切换空间未成功：${err.message}`)
@@ -728,7 +734,8 @@ export default function ProjectWorkspace() {
       if (!res?.ok || disposed) return
       const pulse = await res.json().catch(() => null)
       if (!pulse || disposed) return
-      if (pulse.period) setAuthInfo(prev => prev?.activeWorkspace?.id === pulse.period.workspaceId ? { ...prev, period: pulse.period } : prev)
+      if (pulse.product) setAuthInfo(prev => prev?.authenticated && (prev.activeWorkspace?.id || '') === pulse.product.workspaceId
+        ? { ...prev, period: pulse.period, product: pulse.product } : prev)
 
       if (!initialBuildIdRef.current && pulse.appBuildId) {
         initialBuildIdRef.current = pulse.appBuildId
@@ -752,7 +759,6 @@ export default function ProjectWorkspace() {
           apiFetch('/api/auth/status').then((r) => (r.ok ? r.json() : null)).then((next) => {
             if (next && !disposed) {
               setAuthInfo(next)
-              if (next.brandSettings) setBrandLogo(next.brandSettings)
             }
           }).catch(() => {})
         }
@@ -827,7 +833,7 @@ export default function ProjectWorkspace() {
     setProject(null)
     setProjects([])
     setReady(false)
-    setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null } : curr))
+    setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null, activeWorkspace: null, product: null, brandSettings: null } : curr))
   }
 
   // Cross-device updates must not replace a local edit made while a remote load was pending.
@@ -983,7 +989,7 @@ export default function ProjectWorkspace() {
           <span>{effectiveBrandName}</span>
         </button>
 
-        {isWebTeamMode && activeWs && (isSaasMode || (authInfo?.workspaces?.length || 0) > 1) && (
+        {isSaasMode && activeWs && (
           <ToolbarMenu
             ariaLabel="切换工作空间"
             align="left"
@@ -1025,7 +1031,7 @@ export default function ProjectWorkspace() {
           <label className="popover-field">快速切换项目<select aria-label="打开项目" value={project?.id || ''} disabled={!ready || busy || switching} onChange={event=>{close();switchProject(event.target.value)}}><option value="" disabled>打开项目…</option>{project && !projects.some(item=>item.id===project.id) && <option value={project.id}>{name || '未命名项目'}</option>}{projects.filter(item=>!item.deletedAt).map(item=><option key={item.id} value={item.id}>{item.name} · {item.assetCount || 0} 素材 / {item.resultCount || 0} 结果</option>)}</select></label>
           <button aria-label="保存项目" disabled={!project || switching || isViewerOnly} onClick={()=>{close();save().catch(()=>{})}}>立即保存 <kbd>⌘S</kbd></button>
           <button disabled={!project || switching || isViewerOnly} onClick={()=>{close();setRenameDraft(name);setRenaming(true)}}>重命名项目</button>
-          {isWebTeamMode && activeWs?.kind === 'team' && project && (
+          {isSaasMode && activeWs?.kind === 'team' && project && (
             <button
               disabled={switching || isViewerOnly}
               onClick={() => {
@@ -1040,7 +1046,7 @@ export default function ProjectWorkspace() {
           <div className="popover-divider"/>
           <button disabled={!ready || busy || switching || isViewerOnly} onClick={()=>{close();switchProject('')}}>新建项目</button>
           <button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
-          {isPhoneViewport && isWebTeamMode && activeWs && (authInfo?.workspaces?.length || 0) > 0 && (
+          {isPhoneViewport && isSaasMode && activeWs && (authInfo?.workspaces?.length || 0) > 0 && (
             <>
               <div className="popover-divider"/>
               <span className="popover-heading">所属空间（{activeWs.name}）</span>
@@ -1089,10 +1095,10 @@ export default function ProjectWorkspace() {
           )}
           <TodayStatusBadge
             summary={todaySummary}
-            canEditRateCard={!isWebTeamMode || isPlatformSuperadmin}
+            canEditRateCard={isPlatformSuperadmin}
             onOpenRateCard={() => setRateModalOpen(true)}
             onOpenBilling={
-              isWebTeamMode && activeWs
+              isSaasMode && activeWs
                 ? () => (activeWs.kind === 'personal' ? setPersonalAccountOpen(true) : setWorkspaceSettingsOpen(true))
                 : null
             }
@@ -1114,16 +1120,14 @@ export default function ProjectWorkspace() {
 
           <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
             {close => {
-              const hasGovernanceGroup = canCustomBrand || (!isSaasMode || isPlatformSuperadmin) || (!isWebTeamMode || isPlatformSuperadmin) || isPlatformSuperadmin
               return (
                 <>
                   <div className="popover-identity-card">
                     <div className="popover-identity-main">
                       <strong>{authInfo?.user?.displayName || authInfo?.user?.username || '本机工作台'}</strong>
                       <small>
-                        {isWebTeamMode && activeWs
-                          ? `${activeWs.name} · ${(activeWs.planTier || 'pro').toUpperCase()}`
-                          : `${effectiveBrandName} · 本地专业版`}
+                        {activeWs?.name || effectiveBrandName} · {product?.edition || '正在核对授权'}
+                        {activeWs?.planTier === 'seed' && '（体验）'}{expired && '（只读）'}
                       </small>
                     </div>
                     <span className="popover-role-pill">
@@ -1151,35 +1155,30 @@ export default function ProjectWorkspace() {
                       <kbd>{theme === 'dark' ? '浅色' : '深色'}</kbd>
                     </button>
                   )}
-                  {isWebTeamMode && activeWs?.kind === 'personal' && (
+                  {isSaasMode && activeWs?.kind === 'personal' && (
                     <button onClick={()=>{close();setPersonalAccountOpen(true)}}>
                       <span>我的会员与算力账单</span>
                       <kbd>{activeWs.planTier}</kbd>
                     </button>
                   )}
-                  {isWebTeamMode && activeWs && activeWs.kind !== 'personal' && (
+                  {isSaasMode && activeWs && activeWs.kind !== 'personal' && (
                     <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
                       <span>企业空间与成员账本</span>
                       <kbd>{activeWs.planTier}</kbd>
                     </button>
                   )}
 
-                  {hasGovernanceGroup && <div className="popover-divider"/>}
-                  {isPlatformSuperadmin && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
-                  {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>品牌与全站换肤</button>}
-                  {(!isSaasMode || isPlatformSuperadmin) && (
-                    <button onClick={()=>{close();setRateModalOpen(true)}}>模型算力定价</button>
-                  )}
+                  <div className="popover-divider"/>
+                  <button onClick={()=>{close();setAppearanceOpen(true)}}>个人外观</button>
+                  {product?.service && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
+                  {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>企业品牌与换肤</button>}
+                  <button onClick={()=>{close();setVersionOpen(true)}}>关于与更新</button>
                   {isPlatformSuperadmin && (
                     <button onClick={()=>{close();setOpsStandalone(true);try{window.history.pushState(null,'','/ops')}catch{}}}>
                       <span>创始人运营驾驶舱</span>
                       <kbd>/ops</kbd>
                     </button>
                   )}
-                  {(!isWebTeamMode || isPlatformSuperadmin) && (
-                    <button onClick={()=>{close();setVersionOpen(true)}}>版本与源码编译</button>
-                  )}
-
                   {isWebTeamMode && (
                     <>
                       <div className="popover-divider"/>
@@ -1240,13 +1239,14 @@ export default function ProjectWorkspace() {
             onGenerationSettled={refreshTodaySummary}
             onSwitchToProDesktop={() => setMobileProOverride(true)}
             onOpenAccount={
-              isWebTeamMode && activeWs
+              isSaasMode && activeWs
                 ? () => (activeWs.kind === 'personal' ? setPersonalAccountOpen(true) : setWorkspaceSettingsOpen(true))
                 : null
             }
           />
         ) : (
           <App
+            product={product}
             headerTarget={headerTarget}
             pricing={isWebTeamMode || todaySummary?.localModelId ? todaySummary || {} : null}
             brandLogo={brandLogo}
@@ -1309,7 +1309,13 @@ export default function ProjectWorkspace() {
       )}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
-      {logoModalOpen && <BrandLogoModal currentLogo={brandLogo} onApplyLogo={applyCustomLogo} onClose={()=>setLogoModalOpen(false)}/>}
+      {appearanceOpen && <AppearanceDialog value={personalAccent} fallback={authInfo?.brandSettings?.accentColor || '#4B7BF5'}
+        onClose={() => setAppearanceOpen(false)} onSave={async color => {
+          if (window.desktopBridge?.accent) await window.desktopBridge.accent(color)
+          else localStorage.setItem(appearanceKey, color)
+          setPersonalAccent(color)
+        }} />}
+      {logoModalOpen && canCustomBrand && <BrandLogoModal key={activeWs?.id || 'local'} currentLogo={authInfo?.brandSettings} onApplyLogo={applyCustomLogo} onClose={()=>setLogoModalOpen(false)}/>}
       {downloadHubOpen && (
         <AppDownloadModal
           brandLogo={brandLogo}
@@ -1322,7 +1328,7 @@ export default function ProjectWorkspace() {
           onClose={() => setDownloadHubOpen(false)}
         />
       )}
-      {rateModalOpen && <RateCardModal onClose={()=>setRateModalOpen(false)} onSaved={()=>refreshTodaySummary()}/>}
+      {rateModalOpen && isPlatformSuperadmin && <RateCardModal onClose={()=>setRateModalOpen(false)} onSaved={()=>refreshTodaySummary()}/>}
       {personalAccountOpen && activeWs && (
         <PersonalAccountModal
           workspace={activeWs}
@@ -1331,8 +1337,8 @@ export default function ProjectWorkspace() {
           onClose={() => setPersonalAccountOpen(false)}
         />
       )}
-      {workspaceSettingsOpen && activeWs && (
-        <WorkspaceSettingsModal
+      {workspaceSettingsOpen && isSaasMode && activeWs && (
+        <WorkspaceSettingsModal key={activeWs.id} canSso={product?.sso === true}
           workspace={activeWs}
           user={authInfo?.user}
           onWorkspaceChanged={refreshAuthAndWorkspaces}
@@ -1342,7 +1348,7 @@ export default function ProjectWorkspace() {
           }}
         />
       )}
-      {serviceOpen && isPlatformSuperadmin && <ServiceCenter onClose={()=>setServiceOpen(false)}/>}
+      {serviceOpen && product?.service && <ServiceCenter onClose={()=>setServiceOpen(false)}/>}
       {adminOpen && isPlatformSuperadmin && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 

@@ -233,8 +233,20 @@ ipcMain.handle('projects:close-ready', async (event, ok) => {
   if (quitRequested) app.quit()
   else mainWindow.close()
 })
+ipcMain.handle('studio:accent', (event, color) => {
+  assertSender(event)
+  const file = path.join(app.getPath('userData'), 'personal-accent.txt')
+  if (color === undefined) return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+  if (typeof color !== 'string' || (color && !/^#[a-f0-9]{6}$/i.test(color))) throw new Error('无效颜色')
+  fs.writeFileSync(file, color, { mode: 0o600 })
+})
 ipcMain.handle('studio:native', async (event, action, id) => {
   assertSender(event)
+  const { desktopLicense } = await import('./lib/entitlements.mjs')
+  const { productPolicy, requireFeature } = await import('./lib/product-policy.mjs')
+  const license = desktopLicense(app.getPath('userData'), process.env.STUDIO_LICENSE_PUBLIC_KEY)
+  // Permit cleanup of previously installed weights even after expiry.
+  if (action !== 'remove') requireFeature(productPolicy({ mode: 'desktop', license }).native, '原生引擎需要有效的专业授权。')
   const engine = await import(pathToFileURL(path.join(__dirname, 'lib/native-engine.mjs')).href)
   if (action === 'hardware') return engine.hardware()
   if (workspaceBusy || fileExports.busy) throw new Error('请等待任务和导出结束。')

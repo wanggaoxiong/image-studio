@@ -2159,7 +2159,7 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -3637,6 +3637,11 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
     if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError('请先完成当前连接设置。'); return }
     if (outputValidationError) { setRequestError(outputValidationError); return }
 
+    const runCount = mode === 'generate' ? resultCount : isMultiSubjectScope ? regionsToRun.length : runnableItems.length * (workflow === 'redesign' ? resultCount : 1)
+    if (!product?.batch && runCount > 1) {
+      setRequestError('当前版本一次可处理一张图片，请只选一项，或在服务管理中心导入专业授权。')
+      return
+    }
     const estimate = estimateRun(regionsToRun)
     if (!estimate) {
       onGenerationSettled?.()
@@ -4582,14 +4587,14 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
                     >
                       AI 材质印字
                     </button>
-                    <button
+                    {product?.compare && <button
                       type="button"
                       disabled={isRunning || readOnly}
                       className="intent-chip"
                       onClick={() => setWorkflowDialog('arena')}
                     >
                       多模型对比
-                    </button>
+                    </button>}
                   </>
                 ) : (
                   workflowOptions.filter((item) => item.value !== 'generate').map((item) => (
@@ -4749,7 +4754,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
                 <OutputSettings
                   model={capabilityModel} size={size} quality={quality} background={background}
                   resultCount={resultCount} resolvedSize={resolvedSizeValue} customDraft={customSizeDraft}
-                  multiResult={supportsMultiResult && !usesReferenceInputs && !isMultiSubjectScope}
+                  multiResult={product?.batch && supportsMultiResult && !usesReferenceInputs && !isMultiSubjectScope}
                   disabled={isRunning || readOnly} perItemSize={shouldUsePerItemPreservedCutoutSize}
                   canFitOriginal={Boolean(activeItem?.width && activeItem?.height)}
                   onSizeChange={(value) => {
@@ -5014,7 +5019,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
           )}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} layersMap={layersMap} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly || approving} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
-          {workflowDialog==='arena' && <CompareArenaModal projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {product?.compare && workflowDialog==='arena' && <CompareArenaModal projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={artworkLayers(activeBatchResult, layersMap)} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
@@ -5094,7 +5099,7 @@ function App({ headerTarget, brandLogo = null, rateOverrides = {}, pricing = nul
                       }}
                     </ToolbarMenu>
                     <ToolbarMenu label="更多操作" className="workbar-more" title="对比竞技场、版本与历史管理">
-                      {close=><><button disabled={isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('arena')}}>多模型对比竞技场</button><button onClick={()=>{close();setWorkflowDialog('versions')}}>版本 / 最近删除</button><div className="popover-divider"/><button className="danger" disabled={!history.length || historyBusy || isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('clear-history')}}>清空历史</button></>}
+                      {close=><>{product?.compare && <button disabled={isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('arena')}}>多模型对比竞技场</button>}<button onClick={()=>{close();setWorkflowDialog('versions')}}>版本 / 最近删除</button><div className="popover-divider"/><button className="danger" disabled={!history.length || historyBusy || isRunning || readOnly} onClick={()=>{close();setWorkflowDialog('clear-history')}}>清空历史</button></>}
                     </ToolbarMenu>
                   </div>
                 </div>

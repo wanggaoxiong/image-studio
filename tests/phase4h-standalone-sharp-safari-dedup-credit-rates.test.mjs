@@ -76,7 +76,7 @@ test('Static UI Gates: Standalone Web App blur-free viewport, preset sheet top-r
   assert.match(arenaSrc, /Boolean\(d\.canViewUsd\)/)
   assert.match(stripSrc, /const showUsd = Boolean\(summary\?\.canViewUsd\)/)
   assert.match(appSrc, /showUsd=\{serviceMeta\?\.canViewUsd === true\}/)
-  assert.match(workspaceSrc, /canEditRateCard=\{!isWebTeamMode \|\| isPlatformSuperadmin\}/)
+  assert.match(workspaceSrc, /canEditRateCard=\{isPlatformSuperadmin\}/)
 })
 
 test('End-to-End SaaS Simulation: Cross-sandbox installed-device sync + Founder configurable per-model Credit pricing + Non-Founder Credits-only enforcement', async (t) => {

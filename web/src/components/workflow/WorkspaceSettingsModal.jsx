@@ -12,7 +12,7 @@ const PLAN_LABELS = {
   enterprise: 'Enterprise 企业旗舰版',
 }
 
-export default function WorkspaceSettingsModal({
+export default function WorkspaceSettingsModal({ canSso,
   workspace,
   user,
   onWorkspaceChanged,
@@ -104,10 +104,10 @@ export default function WorkspaceSettingsModal({
       if (isWsAdmin) {
         const [iRes, sRes] = await Promise.all([
           apiFetch('/api/workspaces/current/invites'),
-          apiFetch('/api/workspaces/current/sso'),
+          canSso ? apiFetch('/api/workspaces/current/sso') : null,
         ])
         if (iRes.ok) setInvites((await iRes.json()).invites || [])
-        if (sRes.ok) {
+        if (sRes?.ok) {
           const sd = (await sRes.json()).sso
           setSsoConfig(sd)
           if (sd) {
@@ -295,7 +295,7 @@ export default function WorkspaceSettingsModal({
               ['members', '成员配额', '免密邀请 / 限额'],
               ['billing', '算力账本', '余额 / 消费明细'],
               ['byok', '企业 BYOK', '共享密钥托管'],
-              ...(isWsAdmin ? [['sso', '企业 SSO', 'OIDC 单点登录']] : []),
+              ...(canSso ? [['sso', '企业 SSO', 'OIDC 单点登录']] : []),
               ['multi', '子空间', '品牌资产隔离'],
             ].map(([k, title, sub]) => (
               <button
@@ -536,7 +536,7 @@ export default function WorkspaceSettingsModal({
               </div>
             )}
 
-            {tab === 'sso' && (
+            {canSso && tab === 'sso' && (
               <div className="td-section-stack">
                 <form className="td-card" onSubmit={handleSaveSso}>
                   <strong>企业 OIDC 单点登录</strong>

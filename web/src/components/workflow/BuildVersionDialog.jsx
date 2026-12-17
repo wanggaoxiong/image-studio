@@ -44,7 +44,7 @@ export default function BuildVersionDialog({ onClose }) {
         if (!response.ok) throw new Error(data?.error || `加载失败（${response.status}）`)
         if (!ignore) setInfo(data)
       } catch (cause) {
-        if (!ignore) setError(cause.message || '无法读取版本与构建信息。')
+        if (!ignore) setError(cause.message || '无法读取关于与更新信息。')
       } finally {
         if (!ignore) setLoading(false)
       }
@@ -71,12 +71,12 @@ export default function BuildVersionDialog({ onClose }) {
   const commands = info?.buildCommands || []
 
   return (
-    <WorkflowModal label="版本与构建" onClose={onClose}>
+    <WorkflowModal label="关于与更新" onClose={onClose}>
       <section className="workflow-dialog build-version-dialog">
         <header>
           <div>
-            <h2>{info?.productName || 'Image Studio'} · 版本与构建</h2>
-            <p>查看当前运行版本信息、下载发布产物与跨平台一键编译或部署命令。</p>
+            <h2>{info?.productName || 'Image Studio'} · 关于与更新</h2>
+            <p>查看当前版本与可用安装包。</p>
           </div>
           <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
@@ -84,7 +84,12 @@ export default function BuildVersionDialog({ onClose }) {
         {loading && <p className="workflow-muted" role="status">正在读取当前实例版本信息…</p>}
         {error && <p className="project-save-error" role="alert">{error}</p>}
 
-        {info && (
+        {info && !info.canViewSourceBuild && <div className="build-release-bar">
+          <strong>v{info.version} · {info.channel}</strong>
+          {info.offline ? <span>纯本地模式，不联网检查更新</span> :
+            <button onClick={() => openExternalUrl(info.releases.latestReleaseUrl)}>查看官方发布版本</button>}
+        </div>}
+        {info?.canViewSourceBuild && (
           <>
             <section className="build-meta-grid" aria-label="当前版本元数据">
               <div>
