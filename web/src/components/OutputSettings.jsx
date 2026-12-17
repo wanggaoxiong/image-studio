@@ -31,6 +31,13 @@ export default function OutputSettings({
   const error = validateSize(model, resolvedSize)
   return (
     <section className="output-settings" aria-label="输出参数">
+      {caps.known && <details className="output-model-summary">
+        <summary>{caps.label} · 查看能力</summary>
+        <span>{caps.id} · {caps.qualities.map(q => qualityLabels[q]).join(' / ')}</span>
+        <span>{[caps.customSize && '自定义尺寸', caps.transparent && '透明 PNG', caps.features?.edit && '图像编辑',
+          caps.features?.mask && '蒙版精修', caps.features?.multiImageEdit && '多图参考'].filter(Boolean).join(' · ')}</span>
+        {caps.id.startsWith('gpt-image-2.6') && <span>按 2.6 兼容预设展示，实际支持范围以当前部署为准。扩展参数在连接设置中单独配置。</span>}
+      </details>}
       {!caps.known && <p className="output-warning">模型能力未识别。若使用自定义部署名，请在连接设置中选择对应的实际模型。</p>}
       <fieldset disabled={disabled} className="output-fieldset">
         <div className="control-grid compact-pill-controls output-2x2-grid">

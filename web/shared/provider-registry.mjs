@@ -77,11 +77,12 @@ export const PROVIDERS = Object.freeze({
 export const PROVIDER_IDS = Object.freeze(Object.keys(PROVIDERS))
 
 const BUILTIN_MODEL_DEFINITIONS = [
-  {
-    id: 'gpt-image-2.6',
+  // Deployment-specific presets share Studio's 2.6 compatibility envelope. Keep the actual deployment ID on the wire.
+  ...['gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'].map(id => ({
+    id,
     provider: 'azure-openai',
     status: 'active',
-    label: 'GPT Image 2.6 · 旗舰全能',
+    label: `GPT Image 2.6${id.endsWith('-flare') ? ' Flare' : id.endsWith('-sunburst') ? ' Sunburst' : ''}`,
     customSize: true,
     transparent: true,
     sizes: [...LARGE_SIZES, 'auto'],
@@ -91,7 +92,7 @@ const BUILTIN_MODEL_DEFINITIONS = [
     allowDatedAlias: true,
     extraParamsSupported: true,
     features: { generate: true, edit: true, mask: true, multiImageEdit: true, usageReporting: true },
-  },
+  })),
   {
     id: 'gpt-image-2.5-flare',
     provider: 'azure-openai',
@@ -316,6 +317,7 @@ export function resolveModelCapabilities(model = '', customModels = []) {
     provider: entry.provider,
     known: true,
     isCustom: Boolean(entry.isCustom),
+    features: { ...entry.features },
     customSize: entry.customSize,
     limits: entry.limits,
     transparent: entry.transparent,

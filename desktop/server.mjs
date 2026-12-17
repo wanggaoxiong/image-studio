@@ -31,6 +31,7 @@ const sharedDir = existsSync(path.join(__dirname, 'shared/model-capabilities.mjs
   : new URL('../web/shared/', import.meta.url)
 
 const { getModelCapabilities, canonicalModel, validateImageOptions, resolveComparisonOptions } = await import(new URL('model-capabilities.mjs', sharedDir).href)
+const { endpointIdentity } = await import(new URL('connection-groups.mjs', sharedDir).href)
 const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraParams } = await import(new URL('provider-registry.mjs', sharedDir).href)
 const { estimateTaskCost } = await import(new URL('finops-estimator.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
@@ -148,6 +149,12 @@ function normalizeEditableConfig(input = {}, customModels = getCustomModels()) {
     authHeader: String(input.authHeader || '').trim(),
     extraParams,
   }
+}
+
+// A saved connection may supply credentials for another deployment only at the same provider and exact API root.
+function sameEndpoint(source, target) {
+  const previous = source && endpointIdentity(source)
+  return Boolean(previous && previous.key === endpointIdentity(target)?.key)
 }
 
 function normalizeProfile(input = {}, customModels = getCustomModels()) {
@@ -2215,8 +2222,10 @@ async function handleRequest(request, response) {
       const runtimeConfig = await getRuntimeConfig()
       const draft = normalizeEditableConfig(body, runtimeConfig.customModels)
       const existingProfile = runtimeConfig.storedProfilesRaw.find((p) => p.id === draft.profileId)
-      const effectiveKey = draft.apiKey || (!isAuthMode || webAuth?.user?.isPlatformSuperadmin ? existingProfile?.apiKey || runtimeConfig.apiKey : '')
+      const source = existingProfile || (draft.profileId === 'env-default' ? runtimeConfig : null)
+      const effectiveKey = draft.apiKey || ((!isAuthMode || webAuth?.user?.isPlatformSuperadmin) && sameEndpoint(source, draft) ? source.apiKey : '')
       assertSafeEndpointUrl(draft.baseUrl)
+      if (!effectiveKey) throw Object.assign(new Error('测试新端点需要填写 API Key。'), { status: 400 })
       const probeResult = await probeProviderConnection({
         provider: draft.provider,
         baseUrl: draft.baseUrl,
@@ -2241,7 +2250,7 @@ async function handleRequest(request, response) {
         name: incoming.profileName || currentProfile?.name || `环境 ${stored.profiles.length + 1}`,
         provider: incoming.provider,
         baseUrl: incoming.baseUrl,
-        apiKey: incoming.apiKey || currentProfile?.apiKey || '',
+        apiKey: incoming.apiKey || (sameEndpoint(currentProfile, incoming) ? currentProfile.apiKey : ''),
         model: incoming.model,
         capabilityModel: incoming.capabilityModel,
         apiVersion: incoming.apiVersion,
@@ -2251,6 +2260,12 @@ async function handleRequest(request, response) {
       })
 
       assertSafeEndpointUrl(nextProfile.baseUrl)
+      if (body.addDeployment && (!shouldCreateNew || !sameEndpoint(currentProfile, incoming))) {
+        throw Object.assign(new Error('同端点添加模型不能更换 Endpoint 或协议。'), { status: 409 })
+      }
+      if (body.addDeployment && stored.profiles.some(p => sameEndpoint(p, incoming) && p.model === incoming.model)) {
+        throw Object.assign(new Error('该端点已保存此模型，请在列表中直接选择。'), { status: 409 })
+      }
       if (!nextProfile.apiKey) {
         throw Object.assign(new Error('请输入模型 API Key'), { status: 400 })
       }
@@ -2275,6 +2290,7 @@ async function handleRequest(request, response) {
       const profileId = String(body.profileId || '').trim()
       const exists = stored.profiles.find((profile) => profile.id === profileId)
       if (!exists) throw Object.assign(new Error('未找到对应的连接环境'), { status: 404 })
+      if (!exists.apiKey || !exists.baseUrl) throw Object.assign(new Error('请先在连接设置中补全此模型的配置。'), { status: 409 })
 
       await saveStoredConfig({ version: 2, activeProfileId: profileId, profiles: stored.profiles })
       const runtimeConfig = await getRuntimeConfig()

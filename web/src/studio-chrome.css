@@ -73,3 +73,17 @@
 .toolbar-menu-trigger:focus-visible,.workbar-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @keyframes recovery-in{from{opacity:0}to{opacity:1}}
 @media(max-width:1300px){.studio-appbar{gap:8px;padding-inline:12px}.compact-brand{font-size:15.5px;padding-right:10px}.studio-appbar .project-switcher{max-width:190px}.project-current-name{max-width:160px}.appbar-right .connection-menu{max-width:200px}.studio-workbar{gap:6px}.workbar-actions{gap:5px}.studio-workbar .stage-tab{padding:0 10px}}
+
+/* Saved drawing deployments, grouped by protocol and API root. */
+.toolbar-popover.endpoint-menu { width:min(355px,calc(100vw - 16px)); max-height:min(580px,calc(100dvh - 86px)); }
+.endpoint-group { display:grid; gap:3px; min-width:0; }
+.endpoint-heading { display:grid; gap:2px; padding:9px 10px 5px; font-size:12px; overflow-wrap:anywhere; }
+.endpoint-heading small,.endpoint-menu button small { display:block; font-size:11px; color:var(--muted); font-weight:400; }
+.endpoint-menu button span,.endpoint-group .settings-profile-item { min-width:0; overflow-wrap:anywhere; white-space:normal; }
+.endpoint-menu button[aria-pressed=true] { background:var(--brand-accent-soft)!important; color:var(--brand-accent-deep); opacity:1; }
+.endpoint-menu button b { color:var(--brand-accent); }
+.endpoint-presets { display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:12px; }
+.endpoint-presets button { border:1px solid var(--line); border-radius:8px; padding:6px 9px; color:var(--text); background:var(--panel-2); }
+.output-settings details.output-model-summary { display:block; color:var(--muted); font-size:11.5px; line-height:1.6; margin-block:0 6px; }
+.output-settings details.output-model-summary summary { cursor:pointer; }
+.output-settings details.output-model-summary span { display:block; overflow-wrap:anywhere; }

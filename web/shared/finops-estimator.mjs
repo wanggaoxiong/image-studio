@@ -8,6 +8,9 @@ export const CREDIT_MICROS = 10_000
 // Baseline per-image catalog pricing in USD micros (1024x1024 medium/auto baseline).
 export const MODEL_BASE_PRICE_MICROS = Object.freeze({
   'gpt-image-2.6': 45_000,
+  // Keep the previous unknown-model estimate until the operator explicitly sets variant rates.
+  'gpt-image-2.6-flare': 35_000,
+  'gpt-image-2.6-sunburst': 35_000,
   'gpt-image-2.5-sunburst': 42_000,
   'gpt-image-2.5-flare': 28_000,
   'gpt-image-2': 35_000,

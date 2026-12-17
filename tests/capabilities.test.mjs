@@ -5,7 +5,7 @@ import {
   fitDimensions, isExperimentalSize,
 } from '../web/shared/model-capabilities.mjs'
 
-for (const model of ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst']) {
+for (const model of ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst','gpt-image-2.6-flare','gpt-image-2.6-sunburst']) {
   test(`${model}: transparent + all quality levels`, () => {
     const caps = getModelCapabilities(model)
     assert.equal(caps.transparent, true)

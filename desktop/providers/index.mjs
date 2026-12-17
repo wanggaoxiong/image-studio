@@ -249,10 +249,13 @@ function buildAzurePreviewDeploymentEndpoint(pathname, runtimeConfig) {
 }
 
 function mergeSafeExtraParams(runtimeConfig, payload) {
-  return {
+  const params = {
     ...sanitizeExtraParams(runtimeConfig?.extraParams),
     ...sanitizeExtraParams(payload?.extraParams),
   }
+  // Connection extras must not change a validated deployment, the quote or the requested image count.
+  for (const field of ['model','prompt','image','image[]','mask','size','quality','background','n','output_format']) delete params[field]
+  return params
 }
 
 async function parseJsonOrThrow(response, providerLabel) {

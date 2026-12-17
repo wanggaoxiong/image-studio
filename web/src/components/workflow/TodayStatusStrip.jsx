@@ -5,6 +5,8 @@ import { apiFetch } from '../../api.js'
 import { creditsToMicros, formatCreditsFromMicros, formatUsdFromMicros, microsToCredits, MODEL_BASE_PRICE_MICROS, usdToMicros } from '../../../shared/finops-estimator.mjs'
 
 const MODEL_FRIENDLY_NAMES = {
+  'gpt-image-2.6-flare': 'GPT Image 2.6 Flare',
+  'gpt-image-2.6-sunburst': 'GPT Image 2.6 Sunburst',
   'gpt-image-2.6': 'GPT-Image 2.6（新一代旗舰）',
   'gpt-image-2.5-sunburst': 'GPT-Image 2.5 Sunburst（高精质感）',
   'gpt-image-2.5-flare': 'GPT-Image 2.5 Flare（高速高性价比）',

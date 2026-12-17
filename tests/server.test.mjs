@@ -137,6 +137,36 @@ test('isolated API integration (no real cloud requests)', async (t) => {
       assert.equal(multipart.includes('input_fidelity'), false)
     }
   })
+  await t.test('2.6 deployments: add, switch, alias, JSON generation and multipart edit on the original endpoint', async () => {
+    const flare = await post('/api/config', profile('Flare', 'gpt-image-2.6-flare'))
+    const add = { profileId:flare.activeProfileId, baseUrl:endpoint, model:'gpt-image-2.6-sunburst',
+      profileName:'Sunburst', saveAsNew:true, addDeployment:true, extraParams:{ n:5, model:'ignored', example_mode:'sample' } }
+    assert.equal((await request('/api/config', { ...add, baseUrl:endpoint + '/another' })).status, 409)
+    const sun = await post('/api/config', add)
+    assert.equal((await request('/api/config', add)).status, 409)
+    assert.equal(sun.profiles.length, flare.profiles.length + 1)
+    assert.notEqual(sun.activeProfileId, flare.activeProfileId)
+    for (const target of [flare, sun]) {
+      const selected = await post('/api/config/select', { profileId:target.activeProfileId })
+      assert.equal(selected.capabilityModel, target.model)
+      await post('/api/images/generate', { prompt:'mock', size:'3840x2160', quality:'max', background:'transparent' })
+      const payload = JSON.parse(upstreamCalls.at(-1).body)
+      assert.equal(payload.model, target.model)
+      assert.equal(payload.n, 1)
+      assert.equal(payload.example_mode, target === flare ? undefined : 'sample')
+      assert.equal(payload.quality,'max')
+      assert.equal(payload.size,'3840x2160')
+      assert.equal(payload.background,'transparent')
+      await post('/api/images/edit', { prompt:'mock', quality:'xhigh', size:'1536x864', background:'transparent',
+        image:{ dataUrl:'data:image/png;base64,ZmFrZQ==', name:'test.png' } })
+      const form = upstreamCalls.at(-1).body
+      for (const value of [target.model,'1536x864','xhigh','transparent']) assert.ok(form.includes(value))
+      assert.equal(form.includes('sample'), target === sun)
+    }
+    const alias = await post('/api/config', { ...profile('Alias','studio-custom'), capabilityModel:'gpt-image-2.6-flare' })
+    assert.equal(alias.model, 'studio-custom')
+    assert.equal(alias.capabilityModel, 'gpt-image-2.6-flare')
+  })
   await t.test('invalid output options are rejected before contacting upstream', async () => {
     const before = upstreamCalls.length
     for (const size of ['3840x3840', '1025x1024', '3840x1024', '256x256']) {

@@ -1,5 +1,6 @@
 import { artworkLayers, assertDeliverable, editableLayers, toggleApproval, visibleLayers } from './artwork.mjs'
 import {createPortal} from 'react-dom'
+import { endpointIdentity, groupConnections } from '../shared/connection-groups.mjs'
 import ToolbarMenu from './components/workflow/ToolbarMenu.jsx'
 import WorkflowModal from './components/workflow/WorkflowModal.jsx'
 import {industrySceneOptions} from '../shared/industry-scenes.mjs'
@@ -640,6 +641,7 @@ function createConfigDraft(meta, profileId) {
   return {
     profileId: profile?.id || '',
     profileName: profile?.name || '',
+    authHeader: profile?.authHeader || '',
     provider: profile?.provider || meta?.provider || 'azure-openai',
     baseUrl: profile?.baseUrl || meta?.baseUrl || '',
     apiKey: '',
@@ -2212,7 +2214,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const [size, setSize] = useState(() => initialWorkspace.size ?? baseSizeOptions[0])
   const [customSizeDraft, setCustomSizeDraft] = useState(() => initialWorkspace.customSizeDraft ?? createCustomSizeDraft())
   const [quality, setQuality] = useState(() => initialWorkspace.quality ?? 'high')
-  const [resultCount, setResultCount] = useState(() => initialWorkspace.resultCount ?? 1)
+  const [preferredCount, setResultCount] = useState(() => initialWorkspace.resultCount ?? 1)
+  const resultCount = product?.batch ? preferredCount : 1
   const [background, setBackground] = useState(() => initialWorkspace.background ?? 'opaque')
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState(() => initialWorkspace.activeWorkspaceTab ?? 'compare')
   const [batchFiles, setBatchFiles] = useState(() => initialWorkspace.batchFiles ?? [])
@@ -2286,10 +2289,13 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const workflowMeta = getWorkflowMeta(workflow)
   const mode = workflowMeta.mode
   const sizeOptions = useMemo(() => getSizeOptionsForModel(capabilityModel), [capabilityModel])
+  const connectionGroups = useMemo(() => groupConnections(serverServiceMeta?.canEdit ? serverServiceMeta.profiles : []), [serverServiceMeta])
   const selectedSettingsProfile = useMemo(
-    () => getConfigProfile(serviceMeta, settingsProfileId),
+    () => serviceMeta?.profiles?.find(p => p.id === settingsProfileId),
     [serviceMeta, settingsProfileId],
   )
+  const reuseSavedKey = Boolean(selectedSettingsProfile?.hasApiKey && endpointIdentity(configDraft)?.key &&
+    endpointIdentity(configDraft).key === endpointIdentity(selectedSettingsProfile)?.key)
   const supportsMultiResult = workflow === 'generate' || workflow === 'redesign'
   const isCustomSizeSelected = size === customSizeOptionValue
 
@@ -2306,8 +2312,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   },[canvasUndo,isRunning,workflowDialog])
   const workspaceSnapshot = useMemo(() => ({
     schemaVersion: 1, trash, delivery, exportPreferences,
-    workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus
-  }), [trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
+    workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount: preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus
+  }), [trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
   const durableWorkspaceDeps = useMemo(() => ({
     trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope,
     subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background,
@@ -3008,7 +3014,17 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     setConfigNotice('')
   }
 
+  const addDeployment = source => {
+    setSessionByokMode(false)
+    setSettingsProfileId(source.id)
+    setConfigDraft({ ...createConfigDraft(serverServiceMeta, source.id), addDeployment:true,
+      profileName: '', model:'', capabilityModel:'', extraParamsText:'' })
+    setConfigNotice('添加同端点模型：沿用当前连接的地址和密钥，不覆盖原模型。请填写已部署的名称。')
+    setSettingsOpen(true)
+  }
+
   const handleCreateProfileDraft = () => {
+    setSessionByokMode(serverServiceMeta?.canEdit === false)
     setSettingsProfileId('')
     setConfigDraft({
       profileId: '',
@@ -3019,7 +3035,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       capabilityModel: capabilityModel || 'gpt-image-2.5-flare',
       apiVersion: '',
     })
-    setConfigNotice('正在创建新的连接环境。保存后会自动设为当前使用环境。')
+    setConfigNotice('正在创建新的连接环境。新端点请单独填写密钥。')
   }
 
   const handleConfigTest = async () => {
@@ -3051,6 +3067,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     setConfigNotice('')
     setRequestError('')
     try {
+      if (!configDraft.model.trim()) throw new Error('请填写模型或部署名称')
       const parsedExtraParams = configDraft.extraParamsText?.trim()
         ? JSON.parse(configDraft.extraParamsText)
         : {}
@@ -3071,7 +3088,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
         body: JSON.stringify({
           ...configDraft,
           extraParams: parsedExtraParams,
-          saveAsNew: Boolean(options.saveAsNew),
+          profileName: configDraft.profileName.trim() || configDraft.model.trim(),
+          saveAsNew: Boolean(configDraft.addDeployment || options.saveAsNew),
         }),
       })
       const payload = await response.json()
@@ -3084,7 +3102,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       setSavedConnection(connectionFromService(payload))
       setSettingsProfileId(payload.activeProfileId || '')
       setConfigDraft(createConfigDraft(payload, payload.activeProfileId))
-      setConfigNotice('连接设置已保存，后续请求会使用新的 Azure 配置。')
+      setConfigNotice('连接设置已保存。')
+      onGenerationSettled?.()
       setSettingsOpen(false)
       setGlobalStatus('连接设置已更新')
     } catch (error) {
@@ -3094,8 +3113,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     }
   }
 
-  const handleProfileActivate = async () => {
-    if (!settingsProfileId || (settingsProfileId === serverServiceMeta?.activeProfileId && !sessionByokMeta)) {
+  const handleProfileActivate = async (profileId = settingsProfileId) => {
+    if (isRunning || configBusy || !profileId || (profileId === serverServiceMeta?.activeProfileId && !sessionByokMeta)) {
       return
     }
     setConfigBusy(true)
@@ -3108,7 +3127,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          profileId: settingsProfileId,
+          profileId,
         }),
       })
       const payload = await response.json()
@@ -3124,9 +3143,11 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       setConfigDraft(createConfigDraft(payload, payload.activeProfileId))
       setConfigNotice('已切换到所选连接环境。')
       setSettingsOpen(false)
-      setGlobalStatus('连接环境已切换')
+      setGlobalStatus(`已切换至 ${payload.model}`)
+      onGenerationSettled?.()
     } catch (error) {
-      setConfigNotice(error.message || '环境切换失败')
+      if (settingsOpen) setConfigNotice(error.message || '环境切换失败')
+      else setRequestError(error.message || '模型切换失败，仍使用原连接')
     } finally {
       setConfigBusy(false)
     }
@@ -4497,7 +4518,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       <div className="board">
         {headerTarget && createPortal(<>
           {(isRunning || hasStatusDetail) && <button aria-label={hasStatusDetail?'查看执行详情':'当前执行状态'} className={`compact-task-status ${isFailureStatus?'failed':''}`} disabled={!hasStatusDetail} onClick={()=>setStatusDetailOpen(true)} title={requestError || globalStatus}><span aria-hidden="true">{isFailureStatus?'!':'●'}</span>{isRunning?'正在处理':globalStatus}</button>}
-          <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" disabled={isRunning || configBusy}>
+          <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" popoverClassName="endpoint-menu" disabled={isRunning || configBusy}>
             {close => (
               serviceMeta?.canEdit === false ? (
                 <>
@@ -4515,10 +4536,28 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                 </>
               ) : (
                 <>
-                  <span className="popover-heading">当前连接</span>
-                  <strong>{serviceMeta?.activeProfileName || '尚未配置'}</strong>
-                  <span>{serviceMeta?.model || '请选择模型部署'}</span>
-                  <small>{serviceMeta?.baseUrl || '配置 Endpoint 和 API Key 后开始'}</small>
+                  {sessionByokMeta && <span className="popover-heading">正在使用会话密钥 · 切换将结束本次临时连接</span>}
+                  {connectionGroups.map(group => (
+                    <section key={group.key} className="endpoint-group" aria-label={group.label}>
+                      <div className="endpoint-heading">
+                        <strong title={group.label}>{group.label}</strong>
+                        <small>{PROVIDERS[group.provider]?.label || group.provider}</small>
+                      </div>
+                      {group.profiles.map(profile => {
+                        const active = !sessionByokMeta && profile.isActive
+                        return <button key={profile.id} type="button" aria-pressed={active}
+                          disabled={active || !profile.hasApiKey || profile.source === 'env-default'}
+                          onClick={() => { close(); handleProfileActivate(profile.id) }}>
+                          <span><strong>{profile.model}</strong>
+                            {(profile.name !== profile.model || !profile.hasApiKey) && <small>{profile.name}{!profile.hasApiKey ? ' · 待配置' : ''}</small>}
+                          </span>
+                          {active && <b>✓</b>}
+                        </button>
+                      })}
+                    </section>
+                  ))}
+                  {serverServiceMeta?.profiles?.find(p => p.isActive && p.hasApiKey && p.source === 'saved-config') && !sessionByokMeta &&
+                    <button onClick={() => { close(); addDeployment(getConfigProfile(serverServiceMeta, serverServiceMeta.activeProfileId)) }}>同端点添加模型</button>}
                   {connectionChanged && <div className="connection-history-note"><span>项目上次使用</span><strong>{savedConnection.activeProfileName || '原连接'} · {savedConnection.model}</strong><small>{savedConnection.baseUrl}</small><p>本次使用当前连接，历史结果保持不变。</p></div>}
                   <div className="popover-divider"/>
                   <button onClick={() => { close(); openSettings() }}>连接设置</button>
@@ -5620,22 +5659,16 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                 </div>
 
                 <div className="settings-profile-list">
-                  {(serviceMeta?.profiles || []).map((profile) => (
-                    <button
-                      key={profile.id}
-                      className={
-                        profile.id === settingsProfileId
-                          ? 'settings-profile-item active'
-                          : 'settings-profile-item'
-                      }
-                      onClick={() => handleProfilePick(profile.id)}
-                      type="button"
-                    >
-                      <strong>{profile.name}</strong>
-                      <span>{profile.model}</span>
-                      <small>{profile.baseUrl}</small>
-                    </button>
-                  ))}
+                  {connectionGroups.map(group => <section className="endpoint-group" key={group.key}>
+                    <div className="endpoint-heading"><strong>{group.label}</strong><small>{PROVIDERS[group.provider]?.label}</small></div>
+                    {group.profiles.map(profile => <button type="button" key={profile.id}
+                      className={`settings-profile-item${profile.id === settingsProfileId ? ' active' : ''}`}
+                      onClick={() => handleProfilePick(profile.id)}>
+                      <strong>{profile.isActive && '✓ '}{profile.name}</strong><span>{profile.model}</span>
+                    </button>)}
+                  </section>)}
+                  {serverServiceMeta?.canEdit && selectedSettingsProfile?.source === 'saved-config' && !sessionByokMode &&
+                    <button className="toolbar-link" onClick={() => addDeployment(selectedSettingsProfile)}>同端点添加模型</button>}
                 </div>
               </aside>
 
@@ -5690,7 +5723,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                   <label className="field compact-field">
                     <span>Provider 协议</span>
                     <select
-                      aria-label="Provider 协议"
+                      aria-label="Provider 协议" disabled={configDraft.addDeployment}
                       value={configDraft.provider || 'azure-openai'}
                       onChange={(event) => handleConfigFieldChange('provider', event.target.value)}
                     >
@@ -5721,6 +5754,13 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                       {MODEL_IDS.map((id) => <option key={id} value={id} />)}
                     </datalist>
                   </label>
+                  {!configDraft.addDeployment && !sessionByokMode && selectedSettingsProfile?.source === 'saved-config' && selectedSettingsProfile.model !== configDraft.model &&
+                    <small className="settings-span-2">「保存并设为当前」将替换 {selectedSettingsProfile.model}。如需保留两个模型，请选择「另存为新环境」。</small>}
+                  {configDraft.addDeployment && <div className="settings-span-2 endpoint-presets">
+                    <span>填写部署名</span>
+                    {['gpt-image-2.6-flare','gpt-image-2.6-sunburst'].map(id => <button type="button" key={id}
+                      onClick={() => handleConfigFieldChange('model', id)}>{id}</button>)}
+                  </div>}
                   {configDraft.model.trim() && !canonicalModel(configDraft.model) ? (
                     <label className="field compact-field settings-span-2">
                       <span>实际模型</span>
@@ -5740,7 +5780,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                       autoComplete="off"
                       autoCorrect="off"
                       className="text-input"
-                      name="image-tools-endpoint"
+                      name="image-tools-endpoint" readOnly={configDraft.addDeployment}
                       onChange={(event) => handleConfigFieldChange('baseUrl', event.target.value)}
                       placeholder="https://your-resource.openai.azure.com/openai/v1"
                       spellCheck={false}
@@ -5784,7 +5824,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                       placeholder={
                         sessionByokMode
                           ? '请输入仅当前浏览器会话使用的 API Key'
-                          : selectedSettingsProfile?.maskedApiKey
+                          : reuseSavedKey && selectedSettingsProfile?.maskedApiKey
                             ? `留空则沿用当前环境已有 Key（${selectedSettingsProfile.maskedApiKey}）`
                             : '请输入当前环境的 API Key'
                       }
@@ -5794,6 +5834,9 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                     />
                   </label>
 
+                  {configDraft.capabilityModel?.startsWith('gpt-image-2.6') && <small className="settings-span-2">
+                    2.6 兼容预设 · 支持自定义尺寸、透明背景、蒙版与多图编辑。只填写此部署明确支持的扩展字段，留空不发送。
+                  </small>}
                   <label className="field compact-field settings-span-2">
                     <span>扩展透传参数 JSON（可选 · 如 GPT-Image 2.6 / FLUX 自定义字段）</span>
                     <input
@@ -5859,7 +5902,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                   className="toolbar-link danger"
                   disabled={
                     configBusy ||
-                    !settingsProfileId ||
+                    configDraft.addDeployment || !settingsProfileId ||
                     settingsProfileId === 'env-default' ||
                     (serviceMeta?.profiles?.length || 0) <= 1
                   }
@@ -5880,24 +5923,24 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                   className="secondary-btn slim"
                   disabled={
                     configBusy ||
-                    !settingsProfileId ||
+                    configDraft.addDeployment || !settingsProfileId ||
                     settingsProfileId === serviceMeta?.activeProfileId
                   }
-                  onClick={handleProfileActivate}
+                  onClick={() => handleProfileActivate()}
                   type="button"
                 >
                   使用所选环境
                 </button>
                 <button
                   className="secondary-btn slim"
-                  disabled={configBusy}
+                  disabled={configBusy || configDraft.addDeployment}
                   onClick={() => handleConfigSave({ saveAsNew: true })}
                   type="button"
                 >
                   另存为新环境
                 </button>
                 <button className="primary-btn slim" disabled={configBusy} onClick={() => handleConfigSave()} type="button">
-                  {configBusy ? '保存中…' : '保存并设为当前'}
+                  {configBusy ? '保存中…' : configDraft.addDeployment ? '添加并设为当前' : '保存并设为当前'}
                 </button>
               </div>
             </div>

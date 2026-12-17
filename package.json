@@ -43,6 +43,7 @@
     "test": "node scripts/run-tests.mjs",
     "test:offline": "node scripts/run-tests.mjs --offline",
     "check": "node --check desktop/main.cjs && node --check desktop/server.mjs && npm test && npm run build:web",
+    "verify:endpoints": "node tests/e2e/verify-endpoints.mjs",
     "verify:editions": "node tests/e2e/verify-editions.mjs",
     "verify:native": "node tests/e2e/verify-native.mjs",
     "verify:workflow": "node tests/e2e/verify-workflow.mjs",
