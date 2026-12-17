@@ -46,6 +46,7 @@ const offline = process.env.STUDIO_OFFLINE === '1'
 if (offline && (isAuthMode || host !== '127.0.0.1')) throw new Error('纯本地模式仅适用于本机桌面服务')
 const isSaasMode = studioMode === 'saas'
 const staticDir = process.env.STATIC_DIR || path.resolve(__dirname, '..', 'web', 'dist')
+const opsDir = process.env.OPS_STATIC_DIR || path.resolve(staticDir, '..', 'ops-dist')
 const configPath = process.env.CONFIG_PATH || path.resolve(__dirname, '..', '.local', 'image-studio.config.json')
 const dataDir = process.env.DATA_DIR || process.env.USER_DATA_DIR || path.dirname(configPath)
 const vaultOptions = { keyDir: dataDir }
@@ -478,18 +479,20 @@ function sanitizeDownloadFilename(filename, fallback = 'download.bin') {
   return safe || fallback
 }
 
-async function serveStatic(request, response) {
+async function serveStatic(request, response, ops = false) {
+  const rootDir = ops ? opsDir : staticDir
   const requestUrl = new URL(request.url || '/', `http://${host}:${port}`)
-  let targetPath = requestUrl.pathname === '/'
-    ? path.join(staticDir, 'index.html')
-    : path.join(staticDir, decodeURIComponent(requestUrl.pathname))
+  const pathname = ops ? requestUrl.pathname.replace(/^\/ops(?=\/|$)/, '') || '/' : requestUrl.pathname
+  let targetPath = pathname === '/'
+    ? path.join(rootDir, 'index.html')
+    : path.join(rootDir, decodeURIComponent(pathname))
 
   const normalizedPath = path.resolve(targetPath)
   const isContained = (root, candidate) => {
     const relative = path.relative(root, candidate)
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
   }
-  if (!isContained(path.resolve(staticDir), normalizedPath)) {
+  if (!isContained(path.resolve(rootDir), normalizedPath)) {
     response.writeHead(403)
     response.end('Forbidden')
     return true
@@ -498,11 +501,11 @@ async function serveStatic(request, response) {
   try {
     const targetStat = await stat(normalizedPath)
     targetPath = targetStat.isDirectory() ? path.join(normalizedPath, 'index.html') : normalizedPath
-    if (!isContained(await realpath(staticDir), await realpath(targetPath))) {
+    if (!isContained(await realpath(rootDir), await realpath(targetPath))) {
       response.writeHead(403); response.end('Forbidden'); return true
     }
     const body = await readFile(targetPath)
-    const relativeStatic = path.relative(path.resolve(staticDir), targetPath).replaceAll(path.sep, '/')
+    const relativeStatic = path.relative(path.resolve(rootDir), targetPath).replaceAll(path.sep, '/')
     const isNoCacheFile =
       path.extname(targetPath) === '.html' ||
       relativeStatic === 'sw.js' ||
@@ -521,8 +524,9 @@ async function serveStatic(request, response) {
     response.end(body)
     return true
   } catch {
+    if (ops) { response.writeHead(404); response.end('Operations build unavailable'); return true }
     try {
-      const indexBody = await readFile(path.join(staticDir, 'index.html'))
+      const indexBody = await readFile(path.join(rootDir, 'index.html'))
       response.writeHead(200, {
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-cache',
@@ -920,7 +924,12 @@ function assertServerConfigEditable(webAuth) {
 function currentProduct(auth, managementHost = false) {
   const period = isSaasMode && auth?.activeWorkspace ? subscription(studioDb.coreDb, auth.activeWorkspace.id) : null
   const license = isAuthMode ? null : desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY)
-  return productPolicy({ mode: studioMode, auth, managementHost, period, license })
+  const policy = productPolicy({ mode: studioMode, auth, managementHost, period, license })
+  if (!isAuthMode) {
+    policy.canImportLicense = Boolean(process.env.STUDIO_LICENSE_PUBLIC_KEY)
+    policy.licensePreview = process.env.STUDIO_LICENSE_PREVIEW === '1'
+  }
+  return policy
 }
 
 function resolveEffectiveGenerationContext(runtimeConfig, body, webAuth, request = null) {
@@ -1691,6 +1700,7 @@ async function handleRequest(request, response) {
       const effectiveBrand = (isSaasMode && activeWs?.whiteLabelEnabled && activeWs?.brandSettings) ? activeWs.brandSettings : settings.brandSettings
       sendJson(response, 200, {
         studioMode,
+        version: (await readSystemVersionPayload({ includeSourceBuild: false })).version,
         product: product(),
         isSaasMode,
         hostRole: isOpsDomainReq ? 'ops' : 'app',
@@ -3431,7 +3441,12 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'GET' && !isApiRequest) {
-      await serveStatic(request, response)
+      const opsPath = requestPathname === '/ops' || requestPathname.startsWith('/ops/')
+      const ops = opsPath || (isSaasMode && isOpsDomainReq && ['/', '/index.html'].includes(requestPathname))
+      if (ops && (!isSaasMode || !managementHost)) {
+        sendJson(response, 404, { error: '当前部署或域名不提供运营后台。' }); return
+      }
+      await serveStatic(request, response, ops)
       return
     }
 

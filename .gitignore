@@ -5,6 +5,7 @@ dist
 *.log
 web/node_modules
 web/dist
+web/ops-dist
 .local
 .venv-docs
 

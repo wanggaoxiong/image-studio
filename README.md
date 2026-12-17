@@ -2,6 +2,12 @@
 
 独立的 Electron + React AI 图像生成、编辑与交付工作台，支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。三阶段架构演进蓝图见 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
 
+## 2.0.0-rc.3 · 版本与授权、独立运营前端
+
+- 系统 → 版本与授权：查看当前产品、可用权限和期限。仅带发行公钥的桌面包可导入或续期。Image Studio Preview 是隔离的限时验收包，不是正式客户授权。
+- `npm run build:web` 同时构建工作台和独立的运营前端；`npm run bundle:server` 生成完整运行包及可单独托管的 ops 静态包。仅 SaaS 平台运营账号可使用 `/ops/`。私有部署继续通过系统菜单管理成员和服务。
+- 打包、离线签发和上线检查详见 [部署与授权说明](deploy/editions.md)。预发环境使用 `npm run check:saas` 做只读检查。真实支付与商业签发由发行方在受控环境对接。
+
 ## 2.0.0-rc.1 · 四种产品的候选版
 
 - **1.8.1**：官方 SVG、ICNS、ICO 与 PWA 图标统一；参数化标志默认跟随主色，可独立选色。品牌保存以写入回执为准。

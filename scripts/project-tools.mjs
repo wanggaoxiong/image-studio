@@ -59,7 +59,7 @@ function main() {
         npm(['run', 'build'], path.join(root, 'web'))
       },
       verify(output, build) {
-        const result = verifyArtifacts(output, build)
+        const result = verifyArtifacts(output, { ...build, productName: distribution.productName })
         if (distribution.stable) verifyDistribution(output, result, build.platform)
         return { ...result, distribution: distribution.stable ? 'verified-signature' : 'candidate' }
       },

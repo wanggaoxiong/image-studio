@@ -18,6 +18,7 @@ export function productPolicy({ mode, license, auth, period, managementHost = tr
   return {
     edition, deployment: desktop ? 'Desktop' : privateWeb ? 'Private' : cloud ? 'SaaS' : 'Unknown',
     workspaceId: ws?.id || '',
+    ...(workspace ? { planTier: ws.planTier } : {}),
     platform, service: desktop || platform || (privateOwner && managementHost),
     privateMembers: privateWeb && managementHost && signedIn && ['owner','admin'].includes(auth.user.role),
     brand: enterprise && (desktop || privateOwner || (manager && ws.whiteLabelEnabled === true)),

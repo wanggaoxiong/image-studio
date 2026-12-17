@@ -2,6 +2,24 @@
 
 版本号统一来自 package.json。仓库中无业务数据、签发私钥、模型权重或第三方引擎。运行 `npm run check` 后，`npm run bundle:source` 输出可编译源码，`npm run bundle:server` 输出附带 Web 静态资源的 Node 24 服务包。默认目标已存在则拒绝覆盖。解压后运行 `node scripts/verify-source.mjs` 核对清单；发行人身份另行验证。正式上线前应在预发环境演练迁移、恢复和模型调用。
 
+## RC3 验收与发布边界
+
+**本机验收**：安装依赖、构建前端并准备 `tests/e2e` 后，执行 `npm run verify:commercial`。验证 Free → 取消 → Pro → 无效文件不覆盖 → Enterprise → 重启，及独立后台首次初始化、套餐变更与工作台权限。使用临时目录、合成订单和自动化文件选择，不访问真实项目。
+
+**可安装的授权验收版**：在无正式签发配置的预发布源码中运行 `node scripts/pack-license-preview.mjs`。产生独立应用 `Image Studio Preview` 及本次构建配套的 `preview-licenses`，签名材料仅在内存生成。数据目录名 `image-studio-license-preview`，不读取标准应用的项目。依次从「系统 → 版本与授权」选择 `pro.json`、`renew.json`、`enterprise.json`。到期时间分别为构建时起 14、28、28 天，续期替换而非累加。仅适用于该次验收包。下一次构建使用另一把公钥，重新导入新样例。它不替代 Apple 公证、Windows 签名或发行方授权。验收包仍可连接外部模型，请勿输入生产密钥。
+
+**离线签发**：只在受控签发主机操作。先核对发行公钥与用于打包的 `STUDIO_LICENSE_PUBLIC_KEY` 一致。签名文件、订单 JSON、归档目录均放在仓库外；不得把私钥或客户订单交给客户端、Web 服务或构建任务。使用专用 Ed25519 签名文件（本机仅所有者可读）、SPKI PEM 公钥、受限的持久化订单归档目录。订单例：`{"orderId":"ORDER-1001","subject":"customer-001","edition":"pro","expiresAt":"2027-12-31T16:00:00Z"}`。有效档位为 `pro` 和 `enterprise`；永久授权须显式使用 `null`。客户编号不要用个人信息。
+
+```sh
+node scripts/issue-license.mjs /issuer/private.pem /issuer/public.pem /orders/approved.json /issuer/archive
+```
+
+只有签发后回验成功才输出 `license-订单号.json`。同一归档目录同订单号拒绝覆盖；续期使用新订单号，填入**绝对截止时间**。仅交付签发后的 JSON，首次导入和替换前均需确认。离线签名不等于设备绑定、强制联网撤销或可信时间，不负责判断付款是否成功。请备份发行密钥和订单档案，升级需沿用原公钥。
+
+**独立运营前端**：`npm run build:ops` 仅构建 `web/ops-dist`，`npm run build:web` 同时构建 `web/dist` 和 `web/ops-dist`。`npm run bundle:server -- output/runtime` 的服务 ZIP 已带两者；额外的 `Image-Studio-ops-*.zip` 是独立静态前端，不含工作台和数据库。默认由同一 SaaS 进程托管 `/ops/`，也可解压到单独静态站根目录，保留 `ops/` 子目录，将 `/` 重定向到 `/ops/`，并将同源 `/api/` 反代到同一 SaaS 服务，保持管理域名。静态资源目录可通过 `OPS_STATIC_DIR` 单独挂载，指向包含 `index.html` 的目录。设置 `OPS_ADMIN_HOST` 后使用该域名登录；非运营账号无权访问后台接口。不要启动第二个写同一数据库的 Node 实例。工作台不再加载运营组件，打开后台使用新标签，不中断编辑。
+
+**预发检查**：在服务运行环境中执行 `node deploy/check-saas.mjs`。检查严格 SaaS 模式、三个独立域名、持久卷权限、配置路径、工作台与管理前端资源、构建版本等，不写库、不联网。不通过返回非零；通过也不代表证书、DNS、备份、支付或模型调用已经验证。容器运行时可用 `docker compose exec image-studio node deploy/check-saas.mjs`。另按 operations.md 执行上线演练。
+
 ## 2.0 候选版升级前必读
 
 | 形态 | 商业产品 | 当前管理边界 |

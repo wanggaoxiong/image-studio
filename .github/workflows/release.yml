@@ -84,7 +84,9 @@ jobs:
         run: |
           npm run bundle:server -- release/server
           DEST="$(mktemp -d)"
-          unzip -q 'release/server/*.zip' -d "$DEST"
+          unzip -q release/server/Image-Studio-server-*.zip -d "$DEST"
+          unzip -q release/server/Image-Studio-ops-*.zip -d "$DEST"
+          diff -qr "$DEST/ops" "$DEST/Image-Studio/web/ops-dist"
           node "$DEST/Image-Studio/scripts/verify-source.mjs"
       - uses: actions/upload-artifact@v4
         with:

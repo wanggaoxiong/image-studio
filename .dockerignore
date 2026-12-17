@@ -5,6 +5,7 @@ release
 output
 dist
 web/dist
+web/ops-dist
 .git
 .github
 .local

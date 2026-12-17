@@ -45,7 +45,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   // Strictly bypass API routes, public share snapshots, and service worker itself.
-  if (url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname.startsWith('/s/') || url.pathname === '/sw.js') {
+  if (url.pathname === '/ops' || url.pathname.startsWith('/ops/') || url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname.startsWith('/s/') || url.pathname === '/sw.js') {
     return
   }
 

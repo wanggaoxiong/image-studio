@@ -14,7 +14,7 @@ import PrivateMembers from './workflow/PrivateMembers.jsx'
 import AppearanceDialog from './workflow/AppearanceDialog.jsx'
 import BrandLogoModal from './workflow/BrandLogoModal.jsx'
 import AppDownloadModal, { writePwaInstallMeta } from './workflow/AppDownloadModal.jsx'
-import OwnerAdminConsole from './workflow/OwnerAdminConsole.jsx'
+import EditionCenter from './workflow/EditionCenter.jsx'
 import WorkspaceSettingsModal from './workflow/WorkspaceSettingsModal.jsx'
 import PersonalAccountModal from './workflow/PersonalAccountModal.jsx'
 import MobileLiteStudio from './workflow/MobileLiteStudio.jsx'
@@ -40,11 +40,6 @@ function detectUrlFirstLoginToken() {
   return m ? m[1] : ''
 }
 
-function detectInitialOpsView() {
-  if (typeof window === 'undefined') return false
-  return /^\/ops\/?$/.test(window.location.pathname)
-}
-
 function detectInitialOrgView() {
   if (typeof window === 'undefined') return false
   return /^\/org\/?$/.test(window.location.pathname)
@@ -65,7 +60,7 @@ export default function ProjectWorkspace() {
   const [downloadHubOpen,setDownloadHubOpen]=useState(false)
   const [rateModalOpen,setRateModalOpen]=useState(false)
   const [serviceOpen,setServiceOpen]=useState(false)
-  const [opsStandalone,setOpsStandalone]=useState(detectInitialOpsView)
+  const [editionOpen, setEditionOpen] = useState(false)
   const [workspaceSettingsOpen,setWorkspaceSettingsOpen]=useState(detectInitialOrgView)
   const [personalAccountOpen,setPersonalAccountOpen]=useState(false)
   const [isPhoneViewport,setIsPhoneViewport]=useState(()=>typeof window!=='undefined' && !window.desktopBridge && window.innerWidth<=767)
@@ -749,7 +744,11 @@ export default function ProjectWorkspace() {
       const pulse = await res.json().catch(() => null)
       if (!pulse || disposed) return
       if (pulse.product) setAuthInfo(prev => prev?.authenticated && (prev.activeWorkspace?.id || '') === pulse.product.workspaceId
-        ? { ...prev, period: pulse.period, product: pulse.product } : prev)
+        ? { ...prev, period: pulse.period, product: pulse.product,
+          ...(pulse.product.planTier && prev.activeWorkspace?.planTier !== pulse.product.planTier ? {
+            activeWorkspace: { ...prev.activeWorkspace, planTier: pulse.product.planTier },
+            workspaces: prev.workspaces?.map(ws => ws.id === pulse.product.workspaceId ? { ...ws, planTier: pulse.product.planTier } : ws),
+          } : {}) } : prev)
 
       if (!initialBuildIdRef.current && pulse.appBuildId) {
         initialBuildIdRef.current = pulse.appBuildId
@@ -979,19 +978,6 @@ export default function ProjectWorkspace() {
     )
   }
 
-  if (isPlatformSuperadmin && (opsStandalone || authInfo?.hostRole === 'ops')) {
-    return (
-      <OwnerAdminConsole
-        standalonePage
-        onSettingsChanged={refreshTodaySummary}
-        onClose={authInfo?.hostRole === 'ops' ? null : () => {
-          setOpsStandalone(false)
-          try { if (window.location.pathname === '/ops') window.history.pushState(null, '', '/') } catch {}
-        }}
-      />
-    )
-  }
-
   return (
     <div className={`project-workspace${isStandalonePwa ? ' is-standalone-pwa' : ''}`}>
       <header className="project-bar studio-appbar" aria-label="项目管理">
@@ -1144,7 +1130,7 @@ export default function ProjectWorkspace() {
                       <strong>{authInfo?.user?.displayName || authInfo?.user?.username || '本机工作台'}</strong>
                       <small>
                         {activeWs?.name || effectiveBrandName} · {product?.edition || '正在核对授权'}
-                        {activeWs?.planTier === 'seed' && '（体验）'}{expired && '（只读）'}
+                        {product?.licensePreview && '（验收版）'}{activeWs?.planTier === 'seed' && '（体验）'}{expired && '（只读）'}
                       </small>
                     </div>
                     <span className="popover-role-pill">
@@ -1186,13 +1172,14 @@ export default function ProjectWorkspace() {
                   )}
 
                   <div className="popover-divider"/>
+                  {product && <button onClick={()=>{close();setEditionOpen(true)}}>版本与授权</button>}
                   <button onClick={()=>{close();setAppearanceOpen(true)}}>个人外观</button>
                   {product?.privateMembers && <button onClick={()=>{close();setPrivateMembersOpen(true)}}>私有部署成员管理</button>}
                   {product?.service && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
                   {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>企业品牌与换肤</button>}
                   <button onClick={()=>{close();setVersionOpen(true)}}>关于与更新</button>
                   {isPlatformSuperadmin && (
-                    <button onClick={()=>{close();setOpsStandalone(true);try{window.history.pushState(null,'','/ops')}catch{}}}>
+                    <button onClick={()=>{close();window.open('/ops/', '_blank', 'noopener')}}>
                       <span>创始人运营驾驶舱</span>
                       <kbd>/ops</kbd>
                     </button>
@@ -1303,8 +1290,7 @@ export default function ProjectWorkspace() {
                   <button
                     className="secondary-btn"
                     onClick={() => {
-                      setOpsStandalone(true)
-                      try { window.history.pushState(null, '', '/ops') } catch {}
+                      window.open('/ops/', '_blank', 'noopener')
                     }}
                   >
                     运营驾驶舱 (/ops)
@@ -1327,6 +1313,14 @@ export default function ProjectWorkspace() {
       )}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
+      {editionOpen && product && <EditionCenter auth={authInfo} onClose={() => setEditionOpen(false)}
+        onProduct={next => setAuthInfo(prev => ({ ...prev, product: next }))}
+        onManage={() => {
+          setEditionOpen(false)
+          if (activeWs?.kind === 'personal') setPersonalAccountOpen(true)
+          else if (activeWs) setWorkspaceSettingsOpen(true)
+          else if (product.service) setServiceOpen(true)
+        }} />}
       {privateMembersOpen && product?.privateMembers && <PrivateMembers user={authInfo.user} onClose={() => setPrivateMembersOpen(false)} />}
       {appearanceOpen && <AppearanceDialog value={personalAccent} fallback={authInfo?.brandSettings?.accentColor || '#4B7BF5'}
         onClose={() => setAppearanceOpen(false)} onSave={async color => {

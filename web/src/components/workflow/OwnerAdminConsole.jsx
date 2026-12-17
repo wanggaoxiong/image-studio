@@ -37,7 +37,7 @@ function formatBytesHuman(bytes) {
 // 4) Member Invites & Access Control
 // 5) Smooth CI/CD Releases & Self-Healing Guardian Rollback + Clean-Slate Lock
 // 6) SuperAdmin-Exclusive Minimal Source Bundle & Multi-Platform Build Scripts
-export default function OwnerAdminConsole({ standalonePage = false, onClose, onSettingsChanged }) {
+export default function OwnerAdminConsole({ standalonePage = false, onClose, onLogout, onSettingsChanged }) {
   const [tab, setTab] = useState('cockpit')
   const [ratesOpen, setRatesOpen] = useState(false)
   const [overview, setOverview] = useState(null)
@@ -887,6 +887,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
           <button type="button" className="secondary-btn slim" disabled={busy} onClick={loadCockpitAndOverview}>
             刷新
           </button>
+          {onLogout && <button type="button" className="secondary-btn slim" disabled={busy} onClick={onLogout}>退出登录</button>}
           {onClose && (
             <button type="button" className="td-close-btn" onClick={onClose}>
               {standalonePage ? '← 工作台' : '关闭'}

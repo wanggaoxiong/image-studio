@@ -34,17 +34,14 @@ function resolveDesktopMasterKey(userDataDir) {
 }
 
 // Independent identities for the shipped app and its development instance.
-app.setName('Image Studio')
+const metadata = path.join(process.resourcesPath, 'build-info.json')
+const packagedInfo = app.isPackaged && fs.existsSync(metadata) ? JSON.parse(fs.readFileSync(metadata, 'utf8')) : {}
+const preview = packagedInfo.licensePreview === true
+app.setName(preview ? 'Image Studio Preview' : 'Image Studio')
 app.setPath('userData', process.env.IMAGE_STUDIO_USER_DATA_DIR || process.env.IMAGE_NEW_USER_DATA_DIR || path.join(app.getPath('appData'),
-  process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
+  preview ? 'image-studio-license-preview' : process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
 // Packaged builds trust only the verification key embedded at build time.
-function readLicenseKey() {
-  if (!app.isPackaged) return process.env.STUDIO_LICENSE_PUBLIC_KEY || ''
-  const metadata = path.join(process.resourcesPath, 'build-info.json')
-  if (!fs.existsSync(metadata)) return ''
-  return JSON.parse(fs.readFileSync(metadata, 'utf8')).licensePublicKey || ''
-}
-const licensePublicKey = readLicenseKey()
+const licensePublicKey = (app.isPackaged ? packagedInfo.licensePublicKey : process.env.STUDIO_LICENSE_PUBLIC_KEY) || ''
 const offlineFile = path.join(app.getPath('userData'), 'offline.enabled')
 const offline = process.env.STUDIO_OFFLINE === '1' || fs.existsSync(offlineFile)
 const history = createHistoryStore(app.getPath('userData'))
@@ -111,6 +108,7 @@ function startPackagedServer(reusePort = 0) {
     const child = spawn(process.execPath, [serverScript], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', STUDIO_MODE: 'desktop', STUDIO_OFFLINE: offline ? '1' : '0', PORT: String(port),
         STUDIO_LICENSE_PUBLIC_KEY: licensePublicKey,
+        STUDIO_LICENSE_PREVIEW: preview ? '1' : '0',
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
         CONFIG_PATH: path.join(app.getPath('userData'), 'image-studio.config.json'),
         USER_DATA_DIR: app.getPath('userData'), DATA_DIR: app.getPath('userData'),
@@ -302,8 +300,18 @@ ipcMain.handle('studio:local', async (event, action) => {
     const selection = await dialog.showOpenDialog(mainWindow, { title: '导入并替换本机授权', properties: ['openFile'],
       filters: [{ name: 'Image Studio 授权', extensions: ['json'] }] })
     if (selection.canceled) return ''
-    const { importLicense } = await import('./lib/entitlements.mjs')
-    importLicense(root, selection.filePaths[0], licensePublicKey)
+    const { prepareLicense, inspectLicense, installLicense, desktopLicense } = await import('./lib/entitlements.mjs')
+    const envelope = prepareLicense(selection.filePaths[0], licensePublicKey)
+    const next = inspectLicense(envelope, licensePublicKey)
+    const current = desktopLicense(root, licensePublicKey)
+    const describe = license => `${license.edition === 'enterprise' ? 'Enterprise' : 'Local Pro'} · ${license.expiresAt ? '有效至 ' + new Date(license.expiresAt).toLocaleString() : '永久有效'}`
+    const confirmation = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: ['取消', '确认导入'], defaultId: 0, cancelId: 0,
+      message: `${preview ? '验收版 · ' : ''}确认导入 ${describe(next)}？`,
+      detail: current.status === 'active' ? `当前：${describe(current)}。新授权将替换旧授权，有效期不会相加。` : '授权仅适用于本机工作台，不包含云端订阅或算力。',
+    })
+    if (confirmation.response !== 1) return ''
+    installLicense(root, envelope, licensePublicKey)
     return '授权已验证并保存。'
   }
   if (action === 'backup') {

@@ -1,12 +1,13 @@
 {
   "name": "image-studio-web",
-  "version": "2.0.0-rc.2",
+  "version": "2.0.0-rc.3",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "server": "node server.js",
-    "build": "vite build",
+    "build": "vite build && npm run build:ops",
+    "build:ops": "vite build ops --config vite.config.js --base /ops/ --outDir ../ops-dist --emptyOutDir",
     "preview": "vite preview"
   },
   "dependencies": {

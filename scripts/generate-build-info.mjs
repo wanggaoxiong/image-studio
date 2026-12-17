@@ -59,8 +59,14 @@ export function collectBuildInfo(root, options = {}) {
     licensePublicKey = key.export({ type: 'spki', format: 'pem' })
   }
   const channel = inferChannel(rawTag, options.channel || env.BUILD_CHANNEL || (pkg.version?.includes('-') ? 'prerelease' : ''))
+  const preview = env.STUDIO_LICENSE_PREVIEW === '1'
+  if (preview && (!licensePublicKey || channel !== 'prerelease' || !pkg.version.includes('-') ||
+    env.STUDIO_DISTRIBUTION === 'stable' || /^v\d+\.\d+\.\d+$/.test(rawTag))) {
+    throw new Error('授权验收包必须使用独立公钥和预发布版本，不能用于正式发行。')
+  }
 
   return {
+    ...(preview ? { licensePreview: true } : {}),
     ...(licensePublicKey ? { licensePublicKey } : {}),
     name: pkg.name || 'image-studio',
     productName: pkg.build?.productName || 'Image Studio',

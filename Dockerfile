@@ -45,6 +45,8 @@ COPY --chown=node:node deploy/guardian-sidecar.mjs deploy/studio-backup.mjs /app
 COPY --chown=node:node scripts/lib/source-bundle.mjs /app/scripts/lib/source-bundle.mjs
 COPY --chown=node:node web/shared /app/web/shared
 COPY --chown=node:node --from=web-builder /build/web/dist /app/web/dist
+COPY --chown=node:node --from=web-builder /build/web/ops-dist /app/web/ops-dist
+COPY --chown=node:node deploy/check-saas.mjs /app/deploy/
 
 USER node
 EXPOSE 8798

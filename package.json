@@ -1,6 +1,6 @@
 {
   "name": "image-studio",
-  "version": "2.0.0-rc.2",
+  "version": "2.0.0-rc.3",
   "private": true,
   "description": "Independent Image Studio with multi-model AI image generation and editing capabilities",
   "author": "wanggaoxiong",
@@ -9,6 +9,9 @@
   "scripts": {
     "generate:build-info": "node scripts/generate-build-info.mjs",
     "generate:brand": "node scripts/ensure-brand-assets.mjs",
+    "verify:commercial": "node tests/e2e/verify-commercial.mjs",
+    "check:saas": "node deploy/check-saas.mjs",
+    "build:ops": "npm --prefix web run build:ops",
     "bundle:server": "node scripts/release-runtime.mjs",
     "bundle:source": "node scripts/create-source-bundle.mjs",
     "install:desktop": "node scripts/install-desktop-deps.mjs",

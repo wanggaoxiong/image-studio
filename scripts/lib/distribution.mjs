@@ -4,6 +4,10 @@ import { run } from './tooling.mjs'
 // Local candidates may be ad hoc. A stable tag must never silently fall back to an unsigned package.
 export function distributionOptions(platform, env = process.env) {
   const stable = /^v\d+\.\d+\.\d+$/.test(env.BUILD_GIT_TAG || '') || env.STUDIO_DISTRIBUTION === 'stable'
+  if (env.STUDIO_LICENSE_PREVIEW === '1') {
+    if (stable || !env.STUDIO_LICENSE_PUBLIC_KEY?.trim()) throw new Error('Preview requires a test key and a non-stable build')
+    return { stable, productName: 'Image Studio Preview', args: ['--config.appId=com.wanggaoxiong.imagestudio.preview', '--config.productName=Image Studio Preview'] }
+  }
   if (!stable) return { stable, args: [] }
   if (!env.STUDIO_LICENSE_PUBLIC_KEY?.trim()) throw new Error('Stable distribution requires an issuer public key')
   const args = ['--config.forceCodeSigning=true']

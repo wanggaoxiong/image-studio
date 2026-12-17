@@ -24,12 +24,18 @@ export function desktopLicense(root, publicKey) {
 }
 
 // Validate before replacing the prior license. Never import a public key from the license file.
-export function importLicense(root, file, publicKey) {
+export function prepareLicense(file, publicKey) {
   if (!publicKey) deny('当前构建未配置授权验证公钥。')
   const stat = fs.lstatSync(file)
   if (!stat.isFile() || stat.size > 65536) deny('请选择不超过 64 KB 的授权文件。')
   let envelope
   try { envelope = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { deny('无法读取授权文件。') }
+  const license = inspectLicense(envelope, publicKey)
+  if (license.status !== 'active') deny('授权已到期，未替换现有授权。')
+  return { payload: envelope.payload, signature: envelope.signature }
+}
+
+export function installLicense(root, envelope, publicKey) {
   const license = inspectLicense(envelope, publicKey)
   if (license.status !== 'active') deny('授权已到期，未替换现有授权。')
   const tmp = path.join(root, `.license-${randomUUID()}.tmp`)
@@ -38,6 +44,10 @@ export function importLicense(root, file, publicKey) {
     fs.renameSync(tmp, path.join(root, 'studio-license.json'))
   } finally { fs.rmSync(tmp, { force:true }) }
   return license
+}
+
+export function importLicense(root, file, publicKey) {
+  return installLicense(root, prepareLicense(file, publicKey), publicKey)
 }
 
 export function subscription(db, workspaceId, now = Date.now()) {
