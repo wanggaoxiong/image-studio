@@ -64,3 +64,13 @@ test('SaaS preflight validates separate assets and persists no configuration or 
     const result=preflight({...env,...bad},dir); assert.equal(result.ok,false);assert.doesNotMatch(JSON.stringify(result),/example-only|\.example\.test/)
   }
 })
+
+test('preflight CLI exits nonzero from an aliased release directory on bad settings', { skip:process.platform==='win32' }, async t=>{
+  const { symlinkSync }=await import('node:fs')
+  const { spawnSync }=await import('node:child_process')
+  const alias=join(temp(t),'current')
+  symlinkSync(process.cwd(),alias,'dir')
+  const result=spawnSync(process.execPath,[join(alias,'deploy/check-saas.mjs')],{env:{STUDIO_MODE:'web'}, encoding:'utf8'})
+  assert.equal(result.status,1)
+  assert.equal(JSON.parse(result.stdout).ok,false)
+})

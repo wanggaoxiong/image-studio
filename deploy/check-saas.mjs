@@ -40,7 +40,7 @@ export function preflight(env, base = root) {
   } catch { errors.push('缺少有效的构建信息') }
   return { ok: !errors.length, errors, warnings }
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = preflight(process.env)
   console.log(JSON.stringify(result,null,2))
   if (!result.ok) process.exitCode = 1

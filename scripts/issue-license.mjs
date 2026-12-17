@@ -36,7 +36,7 @@ export function issueOrder(keyPath, publicPath, orderPath, archive) {
   fs.writeFileSync(path.join(archive,name),JSON.stringify(envelope,null,2),{mode:0o600,flag:'wx',flush:true})
   return name
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     if (process.argv.length !== 6) throw Error('用法：node scripts/issue-license.mjs 签名文件 发行公钥 订单.json 已存在的订单库目录')
     console.log('已签发并回验：',issueOrder(...process.argv.slice(2)))

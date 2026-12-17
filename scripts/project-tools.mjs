@@ -75,6 +75,6 @@ export function main(args = process.argv.slice(2)) {
     })
   } finally { fs.closeSync(fd); fs.unlinkSync(lock) }
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { main() } catch (error) { console.error(`[tools] ${error.message}`); process.exitCode = error.exitCode || 1 }
 }
