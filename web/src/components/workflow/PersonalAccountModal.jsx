@@ -210,7 +210,7 @@ export default function PersonalAccountModal({
                   <span>当前会员版本</span>
                   {ledger?.subscription?.endsAt && <small>云端创作至 {new Date(ledger.subscription.endsAt).toLocaleDateString()} · {({active:'有效', grace:'宽限期', read_only:'已到期，可导出'})[ledger.subscription.status]}</small>}
                   <strong>{PERSONAL_PLAN_NAMES[wallet.planTier] || 'Starter 体验版'}</strong>
-                  <small className="workflow-muted">{isProOrAbove ? '✓ 已解锁多模型盲测 / 4K / 白标审稿' : '基础创作 · 升级 Pro 解锁全系旗舰能力'}</small>
+                  <small className="workflow-muted">{isProOrAbove ? '✓ 支持多模型盲测与高清创作' : '体验空间 · 具体用量以当前权益为准'}</small>
                 </div>
                 <div className="td-kpi-box is-primary">
                   <span>可用总算力</span>

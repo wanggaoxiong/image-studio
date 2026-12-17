@@ -35,7 +35,7 @@ const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraPara
 const { estimateTaskCost } = await import(new URL('finops-estimator.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
 const { compileLayeredSceneSpec } = await import(new URL('layered-canvas.mjs', sharedDir).href)
-const { renderDefaultStudioMarkSvg, resolveBrandFaviconSvgString } = await import(new URL('brand-logo.mjs', sharedDir).href)
+const { resolveEffectiveBrandAssets, resolveBrandFaviconSvgString } = await import(new URL('brand-logo.mjs', sharedDir).href)
 
 const port = Number(process.env.PORT || 8798)
 const host = process.env.HOST || '127.0.0.1'
@@ -534,7 +534,7 @@ async function serveStatic(request, response) {
 
 function computeBrandHash(brand) {
   if (!brand || typeof brand !== 'object') return 'default'
-  const raw = JSON.stringify([brand.brandName || '', brand.accentColor || '', brand.geometry || '', (brand.svgDataUrl || '').slice(0, 240), (brand.icon192DataUrl || '').slice(-64)])
+  const raw = JSON.stringify(brand)
   return createHash('sha256').update(raw).digest('hex').slice(0, 12)
 }
 
@@ -1589,7 +1589,7 @@ async function handleRequest(request, response) {
         } else if (typeof brand?.svgDataUrl === 'string' && brand.svgDataUrl.startsWith('data:image/svg+xml;utf8,')) {
           svgBody = decodeURIComponent(brand.svgDataUrl.slice('data:image/svg+xml;utf8,'.length))
         } else {
-          svgBody = renderDefaultStudioMarkSvg(brand?.accentColor || '#4B7BF5', 'dark', { compactFavicon: false })
+          svgBody = decodeURIComponent(resolveEffectiveBrandAssets(brand, 'dark').logoUrl.split(',')[1])
         }
         const buf = Buffer.from(svgBody, 'utf8')
         response.writeHead(200, {
@@ -1611,6 +1611,10 @@ async function handleRequest(request, response) {
       let pngBuffer = null
       if (typeof storedPngUrl === 'string' && storedPngUrl.startsWith('data:image/png;base64,')) {
         try { pngBuffer = dataUrlToBuffer(storedPngUrl).buffer } catch { pngBuffer = null }
+      }
+      if (!pngBuffer && !brand) {
+        const file = targetSize === 180 ? 'apple-touch-icon.png' : `studio-${targetSize}.png`
+        pngBuffer = await readFile(path.join(staticDir, file)).catch(() => null)
       }
       if (!pngBuffer) {
         pngBuffer = renderStudioIconPngBuffer(targetSize, brand?.accentColor || '#4B7BF5')
@@ -1677,7 +1681,7 @@ async function handleRequest(request, response) {
     if (requestPathname === '/api/auth/status' && request.method === 'GET') {
       const settings = studioDb.getSystemSettings()
       const activeWs = webAuth?.activeWorkspace || null
-      const effectiveBrand = (activeWs?.whiteLabelEnabled && activeWs?.brandSettings) ? activeWs.brandSettings : settings.brandSettings
+      const effectiveBrand = (isSaasMode && activeWs?.whiteLabelEnabled && activeWs?.brandSettings) ? activeWs.brandSettings : settings.brandSettings
       sendJson(response, 200, {
         studioMode,
         product: product(),
@@ -1694,6 +1698,7 @@ async function handleRequest(request, response) {
         period: isSaasMode && activeWs ? { workspaceId: activeWs.id, ...subscription(studioDb.coreDb, activeWs.id) } : null,
         allowByok: activeWs ? activeWs.allowPersonalByok : settings.allowByok,
         brandSettings: effectiveBrand,
+        brandHash: computeBrandHash(effectiveBrand),
         otpSelfSignupEnabled: isSaasMode,
         otpChannels: authRbac.getPublicOtpCapabilities(),
         installedDevices: studioDb.getInstalledDevices(webAuth?.user?.id || 'local'),
@@ -1896,6 +1901,14 @@ async function handleRequest(request, response) {
       return
     }
 
+    // Read-only plans retain their own ledger and admin export, but no new invitations or model changes.
+    if (requestPathname.startsWith('/api/workspaces/current/') && requestPathname !== '/api/workspaces/current/accept-invite') {
+      const access = product()
+      const read = request.method === 'GET'
+      if (requestPathname === '/api/workspaces/current/byok') requireFeature(access.sharedByok)
+      else requireFeature(read ? access.workspaceAdmin : access.manageMembers)
+    }
+
     if (requestPathname === '/api/workspaces/current/members' && request.method === 'GET') {
       const wsId = webAuth?.activeWorkspace?.id || ''
       if (!wsId) { sendJson(response, 200, { members: [] }); return }
@@ -1985,7 +1998,8 @@ async function handleRequest(request, response) {
         period: isSaasMode && webAuth?.activeWorkspace ? { workspaceId: webAuth.activeWorkspace.id, ...subscription(studioDb.coreDb, webAuth.activeWorkspace.id) } : null,
         version: vPayload.version,
         channel: vPayload.channel,
-        brandHash: vPayload.brandHash,
+        brandHash: isSaasMode && webAuth.activeWorkspace?.whiteLabelEnabled && webAuth.activeWorkspace.brandSettings
+          ? computeBrandHash(webAuth.activeWorkspace.brandSettings) : vPayload.brandHash,
         ratesRevision: vPayload.ratesRevision,
         configRevision: vPayload.configRevision,
         canViewUsd: !isAuthMode || Boolean(webAuth?.user?.isPlatformSuperadmin),
@@ -2075,10 +2089,10 @@ async function handleRequest(request, response) {
     if (requestPathname === '/api/billing/ledger' && request.method === 'GET') {
       if (isAuthMode && !webAuth?.user) throw Object.assign(new Error('请先登录查看算力账单。'), { status: 401 })
       const wsId = parsedUrl.searchParams.get('workspaceId') || webAuth?.activeWorkspace?.id || ''
-      if (wsId && webAuth?.activeWorkspace && wsId !== webAuth.activeWorkspace.id && !webAuth?.user?.isPlatformSuperadmin) {
+      if (!isSaasMode || !wsId || wsId !== webAuth?.activeWorkspace?.id) {
         throw Object.assign(new Error('无权查看其他空间的算力明细。'), { status: 403 })
       }
-      const isWsAdmin = ['owner', 'admin'].includes(webAuth?.effectiveRole) || Boolean(webAuth?.user?.isPlatformSuperadmin)
+      const isWsAdmin = product().workspaceAdmin
       const limit = Number(parsedUrl.searchParams.get('limit') || 40)
       sendJson(response, 200, { subscription: subscription(studioDb.coreDb, wsId), ...studioDb.getCustomerBillingLedger({
         workspaceId: wsId,
@@ -2093,6 +2107,7 @@ async function handleRequest(request, response) {
       if (!isAuthMode || !webAuth?.user) throw Object.assign(new Error('请先登录后再兑换激活码。'), { status: 401 })
       const body = await parseJsonBody(request)
       const wsId = body.workspaceId || webAuth.activeWorkspace?.id || ''
+      requireFeature(product().workspaceAdmin && wsId === webAuth.activeWorkspace.id)
       const result = studioDb.redeemActivationCode({
         code: body.code,
         workspaceId: wsId,

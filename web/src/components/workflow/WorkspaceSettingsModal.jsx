@@ -12,14 +12,21 @@ const PLAN_LABELS = {
   enterprise: 'Enterprise 企业旗舰版',
 }
 
-export default function WorkspaceSettingsModal({ canSso,
+export default function WorkspaceSettingsModal({
+  product,
   workspace,
   user,
   onWorkspaceChanged,
   onClose,
 }) {
-  const isWsAdmin = ['owner', 'admin'].includes(workspace?.memberRole) || Boolean(user?.isPlatformSuperadmin)
-  const [tab, setTab] = useState('members')
+  const isWsAdmin = product?.workspaceAdmin
+  const canSso = product?.sso
+  const canKeys = product?.sharedByok
+  const canInvite = product?.manageMembers
+  const [tab, setTab] = useState(isWsAdmin ? 'members' : 'billing')
+  useEffect(() => {
+    if ((tab === 'members' && !isWsAdmin) || (tab === 'sso' && !canSso) || (tab === 'byok' && !canKeys)) setTab('billing')
+  }, [tab, isWsAdmin, canSso, canKeys])
   const [members, setMembers] = useState([])
   const [invites, setInvites] = useState([])
   const [ledger, setLedger] = useState(null)
@@ -82,13 +89,13 @@ export default function WorkspaceSettingsModal({ canSso,
     setError('')
     try {
       const [mRes, bRes, lRes] = await Promise.all([
-        apiFetch('/api/workspaces/current/members'),
-        apiFetch('/api/workspaces/current/byok'),
+        isWsAdmin ? apiFetch('/api/workspaces/current/members') : null,
+        canKeys ? apiFetch('/api/workspaces/current/byok') : null,
         apiFetch('/api/billing/ledger?limit=50'),
       ])
-      if (mRes.ok) setMembers((await mRes.json()).members || [])
+      if (mRes?.ok) setMembers((await mRes.json()).members || [])
       if (lRes.ok) setLedger(await lRes.json())
-      if (bRes.ok) {
+      if (bRes?.ok) {
         const bd = (await bRes.json()).tenantByok
         setTenantByok(bd)
         if (bd) {
@@ -130,7 +137,7 @@ export default function WorkspaceSettingsModal({ canSso,
     } catch (err) {
       setError(err.message || '读取空间设置失败')
     }
-  }, [isWsAdmin, workspace?.id])
+  }, [isWsAdmin, canKeys, canSso, workspace?.id])
 
   useEffect(() => { loadData() }, [loadData])
 
@@ -292,9 +299,9 @@ export default function WorkspaceSettingsModal({ canSso,
         <div className="td-console-shell">
           <nav className="td-console-nav" role="tablist" aria-label="空间设置分区">
             {[
-              ['members', '成员配额', '免密邀请 / 限额'],
+              ...(isWsAdmin ? [['members', '成员配额', '免密邀请 / 限额']] : []),
               ['billing', '算力账本', '余额 / 消费明细'],
-              ['byok', '企业 BYOK', '共享密钥托管'],
+              ...(canKeys ? [['byok', '企业 BYOK', '共享密钥托管']] : []),
               ...(canSso ? [['sso', '企业 SSO', 'OIDC 单点登录']] : []),
               ['multi', '子空间', '品牌资产隔离'],
             ].map(([k, title, sub]) => (
@@ -316,9 +323,9 @@ export default function WorkspaceSettingsModal({ canSso,
             {error && <div className="td-alert error" role="alert">{error}</div>}
             {notice && <div className="td-alert ok" role="status">{notice}</div>}
 
-            {tab === 'members' && (
+            {isWsAdmin && tab === 'members' && (
               <div className="td-section-stack">
-                {isWsAdmin && (
+                {canInvite && (
                   <form className="td-card" onSubmit={handleCreateInvite}>
                     <strong>邀请成员加入</strong>
                     <div className="td-form-grid-3">
@@ -359,7 +366,7 @@ export default function WorkspaceSettingsModal({ canSso,
                   </form>
                 )}
 
-                {isWsAdmin && invites.filter((i) => !i.revokedAt && i.usedCount < i.maxUses).length > 0 && (
+                {canInvite && invites.filter((i) => !i.revokedAt && i.usedCount < i.maxUses).length > 0 && (
                   <div className="td-card">
                     <strong>待使用的有效邀请（{invites.filter((i) => !i.revokedAt && i.usedCount < i.maxUses).length} 条）</strong>
                     <div className="td-list">
@@ -486,7 +493,7 @@ export default function WorkspaceSettingsModal({ canSso,
               )
             })()}
 
-            {tab === 'byok' && (
+            {canKeys && tab === 'byok' && (
               <div className="td-section-stack">
                 <form className="td-card" onSubmit={handleSaveTenantByok}>
                   <div className="td-card-head">

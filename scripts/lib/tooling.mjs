@@ -185,6 +185,7 @@ export function verifyElectron(root) {
 
 export const brandFiles = platform => [
   'build/icon.ico', 'build/icon.svg', 'web/public/favicon.svg',
+  'web/public/apple-touch-icon.png', 'web/public/studio-192.png', 'web/public/studio-512.png',
   ...[16, 32, 64, 128, 256, 512, 1024].map(size => `build/png/icon-${size}.png`),
   ...(platform === 'darwin' ? ['build/icon.icns'] : []),
 ]

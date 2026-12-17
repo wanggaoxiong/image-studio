@@ -2344,7 +2344,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       : 0
     const lowThreshold = totalInflow > 0 ? Math.max(200_000, Math.round(totalInflow * 0.15)) : 200_000
 
-    const creditTransactions = workspaceId
+    const creditTransactions = workspaceId && isWorkspaceAdmin
       ? coreDb.prepare(`
           SELECT id, kind, bucket, delta_micros AS deltaMicros, balance_after_micros AS balanceAfterMicros,
                  plan_tier_after AS planTierAfter, title, created_at AS createdAt

@@ -1,3 +1,4 @@
+import { RateCardModal } from './TodayStatusStrip.jsx'
 import ServiceCenter from './ServiceCenter.jsx'
 import SubscriptionPanel from './SubscriptionPanel.jsx'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
@@ -38,6 +39,7 @@ function formatBytesHuman(bytes) {
 // 6) SuperAdmin-Exclusive Minimal Source Bundle & Multi-Platform Build Scripts
 export default function OwnerAdminConsole({ standalonePage = false, onClose, onSettingsChanged }) {
   const [tab, setTab] = useState('cockpit')
+  const [ratesOpen, setRatesOpen] = useState(false)
   const [overview, setOverview] = useState(null)
   const [cockpit, setCockpit] = useState(null)
   const [tracesData, setTracesData] = useState({ items: [], stats24h: {} })
@@ -879,6 +881,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onS
         </div>
         <div className="workflow-toolbar">
           {standalonePage && <button type="button" className="secondary-btn slim" onClick={() => setServiceOpen(true)}>服务管理中心</button>}
+          <button type="button" className="secondary-btn slim" onClick={() => setRatesOpen(true)}>模型算力定价</button>
+          {ratesOpen && <RateCardModal onClose={() => setRatesOpen(false)} onSaved={onSettingsChanged}/>}
           {serviceOpen && <ServiceCenter onClose={() => setServiceOpen(false)}/>}
           <button type="button" className="secondary-btn slim" disabled={busy} onClick={loadCockpitAndOverview}>
             刷新

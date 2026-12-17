@@ -38,9 +38,13 @@ app.setName('Image Studio')
 app.setPath('userData', process.env.IMAGE_STUDIO_USER_DATA_DIR || process.env.IMAGE_NEW_USER_DATA_DIR || path.join(app.getPath('appData'),
   process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
 // Packaged builds trust only the verification key embedded at build time.
-const licensePublicKey = app.isPackaged
-  ? JSON.parse(fs.readFileSync(path.join(process.resourcesPath, 'build-info.json'), 'utf8')).licensePublicKey || ''
-  : process.env.STUDIO_LICENSE_PUBLIC_KEY || ''
+function readLicenseKey() {
+  if (!app.isPackaged) return process.env.STUDIO_LICENSE_PUBLIC_KEY || ''
+  const metadata = path.join(process.resourcesPath, 'build-info.json')
+  if (!fs.existsSync(metadata)) return ''
+  return JSON.parse(fs.readFileSync(metadata, 'utf8')).licensePublicKey || ''
+}
+const licensePublicKey = readLicenseKey()
 const offlineFile = path.join(app.getPath('userData'), 'offline.enabled')
 const offline = process.env.STUDIO_OFFLINE === '1' || fs.existsSync(offlineFile)
 const history = createHistoryStore(app.getPath('userData'))

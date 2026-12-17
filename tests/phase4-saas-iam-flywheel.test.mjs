@@ -479,6 +479,12 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   assert.equal(aliceStatus.json.activeWorkspace.id, agencyWsId)
 
   // 10. Multi-Win Viral Flywheel: Face-Saving White-Label Live-Copy Delivery Card + WeChat Client Lock-In
+  assert.equal(aliceStatus.json.product.edition, 'Enterprise')
+  assert.equal(aliceStatus.json.product.brand, false)
+  assert.equal((await callApi('/api/workspaces/current/members', { cookie:aliceSsoCookie })).status, 403)
+  assert.equal((await callApi('/api/workspaces/current/byok', { cookie:aliceSsoCookie })).status, 403)
+  assert.deepEqual((await callApi('/api/billing/ledger', { cookie:aliceSsoCookie })).json.creditTransactions, [])
+  assert.equal((await callApi('/api/billing/ledger?workspaceId=other', { cookie:jayCookie })).status, 403)
   assert.equal((await saveBrand(aliceSsoCookie, agencyWsId)).status, 403)
   assert.equal((await saveBrand(jayCookie, agencyWsId)).status, 200)
   assert.equal((await callApi('/api/auth/status', { cookie: aliceSsoCookie })).json.brandSettings.brandName, brand.brandName)

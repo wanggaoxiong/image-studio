@@ -43,6 +43,8 @@ def save_pngs(base: Image.Image) -> None:
     for size in icon_sizes:
         file_path = PNG_DIR / f"icon-{size}.png"
         base.resize((size, size), Image.LANCZOS).save(file_path)
+    for size in [192, 512]:
+        base.resize((size, size), Image.LANCZOS).save(WEB_PUBLIC_DIR / f"studio-{size}.png")
     base.resize((180, 180), Image.LANCZOS).save(WEB_PUBLIC_DIR / "apple-touch-icon.png")
 
     iconset_mapping = {

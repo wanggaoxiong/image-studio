@@ -1753,7 +1753,10 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const nextAllowPool = patch.allowPlatformPool !== undefined ? (patch.allowPlatformPool ? 1 : 0) : ws.allow_platform_pool
     const nextAllowTenantByok = patch.allowTenantByok !== undefined ? (patch.allowTenantByok ? 1 : 0) : (planPreset ? planPreset.allowTenantByok : ws.allow_tenant_byok)
     const nextAllowPersonalByok = patch.allowPersonalByok !== undefined ? (patch.allowPersonalByok ? 1 : 0) : (planPreset ? planPreset.allowPersonalByok : ws.allow_personal_byok)
-    const nextWhiteLabel = nextPlan !== 'enterprise' ? (nextPlan === ws.plan_tier ? ws.white_label_enabled : 0) : patch.whiteLabelEnabled !== undefined ? (patch.whiteLabelEnabled ? 1 : 0) : (planPreset ? planPreset.whiteLabelEnabled : ws.white_label_enabled)
+    // Retain old non-enterprise branding for display only until an explicit plan migration.
+    const nextWhiteLabel = nextPlan !== 'enterprise'
+      ? (nextPlan === ws.plan_tier ? ws.white_label_enabled : 0)
+      : Number(patch.whiteLabelEnabled ?? planPreset?.whiteLabelEnabled ?? ws.white_label_enabled)
     const nextStatus = patch.status && ['active', 'suspended'].includes(patch.status) ? patch.status : ws.status
     const topupMicros = Math.round(Number(patch.topupCreditsMicros || 0))
     const nextBalance = Math.max(0, Number(ws.credit_balance_micros || 0) + topupMicros)
@@ -1888,12 +1891,12 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
       ? coreDb.prepare(`
           SELECT s.* FROM sso_connections s
           JOIN workspaces w ON w.id = s.workspace_id
-          WHERE s.email_domain = ? AND s.enabled = 1 AND w.status = 'active'
+          WHERE s.email_domain = ? AND s.enabled = 1 AND w.status = 'active' AND w.plan_tier = 'enterprise'
         `).get(domain)
       : coreDb.prepare(`
           SELECT s.* FROM sso_connections s
           JOIN workspaces w ON w.id = s.workspace_id
-          WHERE s.slug = ? AND s.enabled = 1 AND w.status = 'active'
+          WHERE s.slug = ? AND s.enabled = 1 AND w.status = 'active' AND w.plan_tier = 'enterprise'
         `).get(clean)
     if (!row) {
       throw Object.assign(new Error('未找到匹配的企业单点登录（SSO）配置，请核对企业域名或联系 IT 管理员。'), { status: 404 })
@@ -1909,7 +1912,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const conn = coreDb.prepare(`
       SELECT s.* FROM sso_connections s
       JOIN workspaces w ON w.id = s.workspace_id
-      WHERE s.slug = ? AND s.enabled = 1 AND w.status = 'active'
+      WHERE s.slug = ? AND s.enabled = 1 AND w.status = 'active' AND w.plan_tier = 'enterprise'
     `).get(String(slug || '').trim().toLowerCase())
     if (!conn) throw Object.assign(new Error('企业 SSO 连接不存在或已停用。'), { status: 404 })
 
@@ -1935,7 +1938,8 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
 
   async function completeOidcCallback(slug, { code, state }, meta = {}, fetchFn = globalThis.fetch) {
     const cleanSlug = String(slug || '').trim().toLowerCase()
-    const conn = coreDb.prepare('SELECT * FROM sso_connections WHERE slug = ? AND enabled = 1').get(cleanSlug)
+    const conn = coreDb.prepare(`SELECT s.* FROM sso_connections s JOIN workspaces w ON w.id = s.workspace_id
+      WHERE s.slug = ? AND s.enabled = 1 AND w.status = 'active' AND w.plan_tier = 'enterprise'`).get(cleanSlug)
     if (!conn) throw Object.assign(new Error('SSO 配置不可用。'), { status: 404 })
 
     const stateRow = coreDb.prepare('SELECT * FROM sso_auth_states WHERE state = ? AND workspace_id = ? AND consumed_at IS NULL')

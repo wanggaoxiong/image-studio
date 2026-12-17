@@ -10,6 +10,7 @@ import ToolbarMenu from './workflow/ToolbarMenu.jsx'
 import WorkflowModal from './workflow/WorkflowModal.jsx'
 import ProjectManager from './workflow/ProjectManager.jsx'
 import BuildVersionDialog from './workflow/BuildVersionDialog.jsx'
+import PrivateMembers from './workflow/PrivateMembers.jsx'
 import AppearanceDialog from './workflow/AppearanceDialog.jsx'
 import BrandLogoModal from './workflow/BrandLogoModal.jsx'
 import AppDownloadModal, { writePwaInstallMeta } from './workflow/AppDownloadModal.jsx'
@@ -57,13 +58,13 @@ export default function ProjectWorkspace() {
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [headerTarget,setHeaderTarget]=useState(null)
   const [theme,setTheme]=useState(readInitialTheme)
+  const [privateMembersOpen, setPrivateMembersOpen] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [personalAccent, setPersonalAccent] = useState('')
   const [logoModalOpen,setLogoModalOpen]=useState(false)
   const [downloadHubOpen,setDownloadHubOpen]=useState(false)
   const [rateModalOpen,setRateModalOpen]=useState(false)
   const [serviceOpen,setServiceOpen]=useState(false)
-  const [adminOpen,setAdminOpen]=useState(false)
   const [opsStandalone,setOpsStandalone]=useState(detectInitialOpsView)
   const [workspaceSettingsOpen,setWorkspaceSettingsOpen]=useState(detectInitialOrgView)
   const [personalAccountOpen,setPersonalAccountOpen]=useState(false)
@@ -78,6 +79,8 @@ export default function ProjectWorkspace() {
   const [isStandalonePwa,setIsStandalonePwa]=useState(()=>typeof window!=='undefined' && Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true))
   const [otaUpdateReady,setOtaUpdateReady]=useState(null)
   const [nativeReleaseUpdate,setNativeReleaseUpdate]=useState(null)
+  const brandHashRef = useRef()
+  brandHashRef.current = authInfo?.brandHash
   const initialBuildIdRef=useRef('')
   const ratesRevisionRef=useRef(0)
   const configRevisionRef=useRef(0)
@@ -120,7 +123,7 @@ export default function ProjectWorkspace() {
     [lite, editorEpoch, project?.id])
   const isWebTeamMode = authInfo?.studioMode === 'web' || authInfo?.studioMode === 'saas'
   const isSaasMode = authInfo?.studioMode === 'saas'
-  const activeWs = authInfo?.activeWorkspace || null
+  const activeWs = isSaasMode ? authInfo?.activeWorkspace : null
   const effectiveMemberRole = activeWs?.memberRole || authInfo?.user?.role || 'owner'
   const expired = isSaasMode && activeWs?.id === authInfo?.period?.workspaceId && authInfo?.period?.status === 'read_only'
   const isViewerOnly = isWebTeamMode && (effectiveMemberRole === 'viewer' || expired)
@@ -680,7 +683,7 @@ export default function ProjectWorkspace() {
     })
     const data = await res.json()
     if (!res.ok || !data.ok || !data.brandSettings) throw new Error(data.error || '未收到保存确认')
-    setAuthInfo(prev => prev?.activeWorkspace?.id === activeWs?.id ? { ...prev, brandSettings: data.brandSettings } : prev)
+    setAuthInfo(prev => !isSaasMode || prev?.activeWorkspace?.id === activeWs?.id ? { ...prev, brandSettings: data.brandSettings, brandHash: data.brandHash } : prev)
     const manifest = document.querySelector("link[rel='manifest']")
     if (manifest && !isSaasMode) manifest.href = `/manifest.webmanifest?v=${encodeURIComponent(data.brandHash)}`
   }
@@ -761,15 +764,16 @@ export default function ProjectWorkspace() {
       // Layer 1: Zero-reload Credit Pricing & Config hot sync
       const ratesChanged = pulse.ratesRevision && pulse.ratesRevision !== ratesRevisionRef.current
       const configChanged = pulse.configRevision && pulse.configRevision !== configRevisionRef.current
-      if (ratesChanged || configChanged) {
+      const brandChanged = brandHashRef.current && pulse.brandHash && pulse.brandHash !== brandHashRef.current
+      if (ratesChanged || configChanged || brandChanged) {
         ratesRevisionRef.current = pulse.ratesRevision || ratesRevisionRef.current
         configRevisionRef.current = pulse.configRevision || configRevisionRef.current
         refreshTodaySummary()
         window.dispatchEvent(new CustomEvent('studio:rates-updated', { detail: pulse }))
-        if (configChanged) {
+        if (configChanged || brandChanged) {
           apiFetch('/api/auth/status').then((r) => (r.ok ? r.json() : null)).then((next) => {
             if (next && !disposed) {
-              setAuthInfo(next)
+              setAuthInfo(prev => prev?.user?.id === next.user?.id && prev?.activeWorkspace?.id === next.activeWorkspace?.id ? next : prev)
             }
           }).catch(() => {})
         }
@@ -1176,13 +1180,14 @@ export default function ProjectWorkspace() {
                   )}
                   {isSaasMode && activeWs && activeWs.kind !== 'personal' && (
                     <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
-                      <span>企业空间与成员账本</span>
+                      <span>{product?.workspaceAdmin ? '空间与成员管理' : '我的空间用量'}</span>
                       <kbd>{activeWs.planTier}</kbd>
                     </button>
                   )}
 
                   <div className="popover-divider"/>
                   <button onClick={()=>{close();setAppearanceOpen(true)}}>个人外观</button>
+                  {product?.privateMembers && <button onClick={()=>{close();setPrivateMembersOpen(true)}}>私有部署成员管理</button>}
                   {product?.service && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
                   {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>企业品牌与换肤</button>}
                   <button onClick={()=>{close();setVersionOpen(true)}}>关于与更新</button>
@@ -1322,6 +1327,7 @@ export default function ProjectWorkspace() {
       )}
       {managerOpen && <ProjectManager items={projects} currentId={project?.id} busy={busy || switching} error={error} onOpen={switchProject} onAction={manageProject} onRefresh={refreshProjects} onClose={()=>{if(!switching)setManagerOpen(false)}}/>}
       {versionOpen && <BuildVersionDialog onClose={()=>setVersionOpen(false)}/>}
+      {privateMembersOpen && product?.privateMembers && <PrivateMembers user={authInfo.user} onClose={() => setPrivateMembersOpen(false)} />}
       {appearanceOpen && <AppearanceDialog value={personalAccent} fallback={authInfo?.brandSettings?.accentColor || '#4B7BF5'}
         onClose={() => setAppearanceOpen(false)} onSave={async color => {
           if (window.desktopBridge?.accent) await window.desktopBridge.accent(color)
@@ -1351,7 +1357,7 @@ export default function ProjectWorkspace() {
         />
       )}
       {workspaceSettingsOpen && isSaasMode && activeWs && (
-        <WorkspaceSettingsModal key={activeWs.id} canSso={product?.sso === true}
+        <WorkspaceSettingsModal key={activeWs.id} product={product}
           workspace={activeWs}
           user={authInfo?.user}
           onWorkspaceChanged={refreshAuthAndWorkspaces}
@@ -1362,7 +1368,6 @@ export default function ProjectWorkspace() {
         />
       )}
       {serviceOpen && product?.service && <ServiceCenter onProduct={next => setAuthInfo(prev => ({ ...prev, product: next }))} onClose={()=>setServiceOpen(false)}/>}
-      {adminOpen && isPlatformSuperadmin && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 
     </div>
