@@ -1,24 +1,17 @@
 // Build one isolated QA identity. The transient test signer never enters the child process or any file.
 import fs from 'node:fs'
 import { generateKeyPairSync } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { main as runProjectTools } from './project-tools.mjs'
 import path from 'node:path'
 import { issueLicense } from './issue-license.mjs'
-const root = fileURLToPath(new URL('../', import.meta.url))
 if (process.env.STUDIO_DISTRIBUTION === 'stable' || process.env.STUDIO_LICENSE_PUBLIC_KEY || process.env.BUILD_GIT_TAG || process.env.GITHUB_REF_TYPE === 'tag') {
   throw Error('请在没有正式签发配置或发布标签的本地验收环境中构建')
 }
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const pem = publicKey.export({type:'spki',format:'pem'})
-const result = execFileSync(process.execPath,['scripts/project-tools.mjs','pack','--targets','dir','--skip-install'],{
-  cwd:root, encoding:'utf8', maxBuffer:8*1024*1024,
-  env:{...process.env, STUDIO_LICENSE_PREVIEW:'1',STUDIO_LICENSE_PUBLIC_KEY:pem},
-  stdio:['ignore','pipe','inherit'],
-})
-process.stdout.write(result)
-const output = result.match(/^\[done\] Verified artifacts: (.+)$/m)?.[1]?.trim()
-if (!output) throw Error('未找到本次验收包')
+process.env.STUDIO_LICENSE_PREVIEW='1'
+process.env.STUDIO_LICENSE_PUBLIC_KEY=pem
+const output = runProjectTools(['pack','--targets','dir','--skip-install'])
 const folder = path.join(output,'preview-licenses')
 fs.mkdirSync(folder)
 const now=Date.now()

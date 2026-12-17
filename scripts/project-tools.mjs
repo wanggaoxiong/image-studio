@@ -19,8 +19,8 @@ function prepareDependencies() {
   }
 }
 
-function main() {
-  const [command, ...argv] = process.argv.slice(2)
+export function main(args = process.argv.slice(2)) {
+  const [command, ...argv] = args
   if (!['doctor', 'bootstrap', 'pack'].includes(command)) throw new Error('Usage: node scripts/project-tools.mjs doctor|bootstrap|pack --platform mac|win --arch auto|arm64|x64')
   assertNode()
   checkTimeout()
@@ -53,7 +53,7 @@ function main() {
     npm(['test'], root)
     const distribution = distributionOptions(options.platform)
     const archive = verifiedElectronArchive(root, options)
-    performBuild(root, options, {
+    return performBuild(root, options, {
       buildWeb: () => {
         writeBuildInfo(root)
         npm(['run', 'build'], path.join(root, 'web'))
@@ -75,4 +75,6 @@ function main() {
     })
   } finally { fs.closeSync(fd); fs.unlinkSync(lock) }
 }
-try { main() } catch (error) { console.error(`[tools] ${error.message}`); process.exitCode = error.exitCode || 1 }
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main() } catch (error) { console.error(`[tools] ${error.message}`); process.exitCode = error.exitCode || 1 }
+}

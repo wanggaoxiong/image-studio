@@ -28,9 +28,9 @@ async function desktop() {
   const input=process.env.STUDIO_PREVIEW_LICENSES
   if (!opts.args.length && !input) throw Error('成品验收请指定 STUDIO_PREVIEW_LICENSES')
   const files={}
-  for (const edition of ['pro','enterprise']) {
+  for (const edition of ['pro','renew','enterprise']) {
     files[edition]=join(input || tmp,`${edition}.json`)
-    if (!input) await fs.writeFile(files[edition],issue(edition,new Date(Date.now()+3600000).toISOString()))
+    if (!input) await fs.writeFile(files[edition],issue(edition==='renew'?'pro':edition,new Date(Date.now()+(edition==='renew'?7200000:3600000)).toISOString()))
   }
   files.invalid=join(tmp,'invalid.json')
   await fs.writeFile(files.invalid,licenseFixture().issue())
@@ -57,13 +57,16 @@ async function desktop() {
     await choose(files.pro,false)
     await assert.rejects(fs.stat(join(dir,'studio-license.json')), {code:'ENOENT'})
     await choose(files.pro); await center.getByText('Local Pro',{exact:true}).waitFor();await shot(page,'local-pro')
+    const term=await center.locator('.edition-summary p').innerText()
+    await choose(files.renew)
+    await center.locator('.edition-summary p').filter({hasNotText:term}).waitFor()
     await choose(files.invalid); await center.getByRole('alert').filter({hasText:'签名无效'}).waitFor()
     await center.getByText('Local Pro',{exact:true}).waitFor()
     await choose(files.enterprise);await center.getByText('Enterprise',{exact:true}).waitFor()
     await app.close();app=null
     const reopened=await launch();await reopened.locator('.edition-center h3').filter({hasText:'Enterprise'}).waitFor()
     await shot(reopened,'enterprise')
-    console.log('Desktop: Free → cancel → Pro → reject invalid → Enterprise → restart OK')
+    console.log('Desktop: Free → cancel → Pro → renew → reject invalid → Enterprise → restart OK')
   } finally { await app?.close() }
 }
 async function cloud() {
