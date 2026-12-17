@@ -8,7 +8,7 @@ export default function ToolbarMenu({label,children,disabled=false,className='',
   const close=(restore=false)=>{setOpen(false);if(restore)trigger.current?.focus()}
   useEffect(()=>{
     if(!open)return
-    const place=()=>{const rect=trigger.current.getBoundingClientRect();setPosition({top:rect.bottom+7,...(align==='left'?{left:Math.max(8,rect.left)}:{right:Math.max(8,window.innerWidth-rect.right)})})}
+    const place=()=>{if(!trigger.current || !panel.current)return;const rect=trigger.current.getBoundingClientRect();setPosition({top:rect.bottom+7,...(align==='left'?{left:Math.max(8,rect.left)}:{right:Math.max(8,window.innerWidth-rect.right)})})}
     place()
     const pointer=event=>{if(!panel.current?.contains(event.target)&&!trigger.current?.contains(event.target))close()}
     const key=event=>{
@@ -22,7 +22,7 @@ export default function ToolbarMenu({label,children,disabled=false,className='',
     }
     const focus=event=>{if(!panel.current?.contains(event.target)&&!trigger.current?.contains(event.target))close()}
     document.addEventListener('pointerdown',pointer);document.addEventListener('keydown',key);document.addEventListener('focusin',focus);window.addEventListener('resize',place);window.addEventListener('scroll',place,true)
-    return()=>{document.removeEventListener('pointerdown',pointer);document.removeEventListener('keydown',key);document.removeEventListener('focusin',focus);window.addEventListener('resize',place);window.removeEventListener('scroll',place,true)}
+    return()=>{document.removeEventListener('pointerdown',pointer);document.removeEventListener('keydown',key);document.removeEventListener('focusin',focus);window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true)}
   },[open,align])
   useEffect(()=>{if(disabled)setOpen(false)},[disabled])
   return <><button ref={trigger} type="button" disabled={disabled} className={`toolbar-menu-trigger ${className}`.trim()} title={title} aria-label={ariaLabel || (typeof label==='string'?label:undefined)} aria-expanded={open} aria-controls={open?id:undefined} onClick={()=>setOpen(value=>!value)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();setOpen(true);requestAnimationFrame(()=>panel.current?.querySelector('button:not(:disabled),select:not(:disabled)')?.focus())}}}>{label}</button>{open && createPortal(<div ref={panel} id={id} className={`toolbar-popover ${popoverClassName}`.trim()} style={position} role="region" aria-label={typeof label==='string'?`${label}菜单`:'项目菜单'}>{children(()=>close(true))}</div>,document.body)}</>

@@ -1,7 +1,7 @@
 import {projectMenu,projectAction,renameProject,saveProject,switchProject,currentProjectId,connectionMenu,connectionSettings,workAction} from './studio-ui.mjs'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
-import {mkdtemp,mkdir} from 'node:fs/promises'
+import {mkdtemp,mkdir,rm} from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import {root,loadPlaywright,electronOptions,browserOptions} from './runtime.mjs'
@@ -50,4 +50,4 @@ try{
   assert.equal(await page.locator('.project-connection-info').count(),0)
   assert.equal(await page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled(),true)
   assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,userData,calls,checks:['save, save-as-new and activate require no duplicate confirmation','unsupported values preserved','manual correction unblocks requests','old project mismatch nonblocking','historical connection snapshots unchanged']},null,2))
-}finally{if(app){const exited=new Promise(resolve=>app.process().once('exit',resolve));await app.evaluate(({app})=>{setTimeout(()=>app.quit(),0)}).catch(()=>{});await exited}}
+}finally{if(app){const exited=new Promise(resolve=>app.process().once('exit',resolve));await app.evaluate(({app})=>{setTimeout(()=>app.quit(),0)}).catch(()=>{});await exited}await rm(userData,{recursive:true,force:true})}

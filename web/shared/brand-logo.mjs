@@ -254,7 +254,7 @@ export function renderBrandLogoSvg({
     ${motif}
   </g>
   ${monogramLayer}
-</svg>`
+</svg>`.replace(/[ \t]+$/gm, '')
 }
 
 export function resolveBadgeColorTokens({

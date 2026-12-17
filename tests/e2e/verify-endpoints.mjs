@@ -57,6 +57,8 @@ try {
     assert.equal(await page.getByLabel('输出质量', { exact:true }).inputValue(),'xhigh')
     assert.equal(await page.getByLabel('输出背景', { exact:true }).inputValue(),'transparent')
   }
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1240,820))
+  await page.waitForFunction(() => window.innerWidth <= 1240)
   await page.reload()
   await current(sun)
   assert.deepEqual(errors, [])
