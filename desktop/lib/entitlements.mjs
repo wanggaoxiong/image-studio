@@ -1,4 +1,4 @@
-import { createPublicKey, verify } from 'node:crypto'
+import { createPublicKey, randomUUID, verify } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -11,14 +11,33 @@ export function inspectLicense(envelope, publicKey, now = Date.now()) {
   if (key.asymmetricKeyType !== 'ed25519' || typeof envelope?.payload !== 'string' ||
       !verify(null, Buffer.from(envelope.payload), key, Buffer.from(envelope.signature || '', 'base64'))) deny('授权签名无效')
   const { product, edition, expiresAt, subject } = JSON.parse(envelope.payload)
-  if (product !== 'image-studio' || !['pro', 'enterprise'].includes(edition) || !subject ||
-      (expiresAt !== null && !Number.isFinite(Date.parse(expiresAt)))) deny('授权内容不完整')
+  if (product !== 'image-studio' || !['pro', 'enterprise'].includes(edition) || typeof subject !== 'string' || !subject.trim() ||
+      (expiresAt !== null && (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))))) deny('授权内容不完整')
   return { edition, expiresAt, status: expiresAt === null || Date.parse(expiresAt) > now ? 'active' : 'expired' }
 }
 export function desktopLicense(root, publicKey) {
-  if (!publicKey) return { status: 'community' }
-  try { return inspectLicense(JSON.parse(fs.readFileSync(path.join(root, 'studio-license.json'), 'utf8')), publicKey) }
+  const file = path.join(root, 'studio-license.json')
+  if (!fs.existsSync(file)) return { status: 'community' }
+  if (!publicKey) return { status: 'unconfigured' }
+  try { return inspectLicense(JSON.parse(fs.readFileSync(file, 'utf8')), publicKey) }
   catch { return { status: 'invalid' } }
+}
+
+// Validate before replacing the prior license. Never import a public key from the license file.
+export function importLicense(root, file, publicKey) {
+  if (!publicKey) deny('当前构建未配置授权验证公钥。')
+  const stat = fs.lstatSync(file)
+  if (!stat.isFile() || stat.size > 65536) deny('请选择不超过 64 KB 的授权文件。')
+  let envelope
+  try { envelope = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { deny('无法读取授权文件。') }
+  const license = inspectLicense(envelope, publicKey)
+  if (license.status !== 'active') deny('授权已到期，未替换现有授权。')
+  const tmp = path.join(root, `.license-${randomUUID()}.tmp`)
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ payload: envelope.payload, signature: envelope.signature }), { flag:'wx', mode:0o600, flush:true })
+    fs.renameSync(tmp, path.join(root, 'studio-license.json'))
+  } finally { fs.rmSync(tmp, { force:true }) }
+  return license
 }
 
 export function subscription(db, workspaceId, now = Date.now()) {

@@ -43,3 +43,28 @@ test('1.6.5: opt-in, idempotent subscription with grace, export, cancellation an
   assert.equal(renew(db, { ...period, orderId: 'test-02' }, 'admin', 18 * day).endsAt, 28 * day)
   assert.equal(db.prepare('SELECT credit_balance_micros n FROM workspaces').get().n, 200)
 })
+
+import { desktopLicense, importLicense } from '../desktop/lib/entitlements.mjs'
+import { licenseFixture } from './fixtures/license.mjs'
+import { collectBuildInfo } from '../scripts/generate-build-info.mjs'
+
+test('offline activation is atomic, honors the pinned issuer and preserves prior license on failure', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-entitlement-'))
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }))
+  const { key, issue } = licenseFixture()
+  const file = path.join(dir, 'activation.json')
+  const info = collectBuildInfo(process.cwd(), { env: { STUDIO_LICENSE_PUBLIC_KEY: key } })
+  assert.equal(info.licensePublicKey, key)
+  assert.equal(desktopLicense(dir, key).status, 'community')
+  fs.writeFileSync(file, issue())
+  assert.equal(importLicense(dir, file, key).edition, 'pro')
+  for (const invalid of ['invalid', 'x'.repeat(65537), issue('pro','2020-01-01'), issue('invalid'), licenseFixture().issue('enterprise')]) {
+    fs.writeFileSync(file, invalid)
+    assert.throws(() => importLicense(dir, file, key))
+    assert.equal(desktopLicense(dir, key).edition, 'pro')
+  }
+  fs.writeFileSync(file, issue('enterprise'))
+  importLicense(dir, file, key)
+  assert.equal(desktopLicense(dir, key).edition, 'enterprise')
+  assert.equal(desktopLicense(dir, '').status, 'unconfigured')
+})

@@ -127,6 +127,17 @@ export default function ProjectWorkspace() {
   const product = authInfo?.product
   const isPlatformSuperadmin = product?.platform === true
   const canCustomBrand = product?.brand === true
+  useEffect(() => {
+    if (product?.licenseStatus !== 'active' || !product.expiresAt) return
+    let wake
+    const schedule = () => {
+      const left = Date.parse(product.expiresAt) - Date.now()
+      if (left > 0) { wake = setTimeout(schedule, Math.min(left, 86400000)); return }
+      window.dispatchEvent(new Event('studio:license-expired'))
+    }
+    schedule()
+    return () => clearTimeout(wake)
+  }, [product?.licenseStatus, product?.expiresAt])
   const appearanceKey = `studio-accent:${authInfo?.user?.id || 'guest'}`
   useEffect(() => {
     let active = true
@@ -789,6 +800,7 @@ export default function ProjectWorkspace() {
     }
     document.addEventListener('visibilitychange', onWake)
     window.addEventListener('focus', checkSystemPulse)
+    window.addEventListener('studio:license-expired', checkSystemPulse)
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') checkSystemPulse()
     }, 180_000)
@@ -812,6 +824,7 @@ export default function ProjectWorkspace() {
       disposed = true
       document.removeEventListener('visibilitychange', onWake)
       window.removeEventListener('focus', checkSystemPulse)
+      window.removeEventListener('studio:license-expired', checkSystemPulse)
       clearInterval(intervalId)
     }
   }, [purgeServiceWorkerAndReload, refreshTodaySummary])
@@ -1348,7 +1361,7 @@ export default function ProjectWorkspace() {
           }}
         />
       )}
-      {serviceOpen && product?.service && <ServiceCenter onClose={()=>setServiceOpen(false)}/>}
+      {serviceOpen && product?.service && <ServiceCenter onProduct={next => setAuthInfo(prev => ({ ...prev, product: next }))} onClose={()=>setServiceOpen(false)}/>}
       {adminOpen && isPlatformSuperadmin && <OwnerAdminConsole onClose={()=>setAdminOpen(false)} onSettingsChanged={refreshTodaySummary}/>}
       {accessPrompt && <WorkflowModal label="解锁 Web 工作台" busy={accessBusy} onClose={()=>{}}><section className="workflow-dialog rename-dialog"><header><div><h2>解锁 Image Studio</h2><p>{accessPrompt}</p></div></header><form onSubmit={submitAccess}><label>访问口令<input aria-label="访问口令" autoFocus autoComplete="off" data-1p-ignore="true" data-lpignore="true" className="masked-secret-input" value={accessDraft} onChange={event=>setAccessDraft(event.target.value)} placeholder="输入访问口令"/></label>{accessError && <p className="project-save-error" role="alert">{accessError}</p>}<button className="primary-btn" disabled={!accessDraft.trim() || accessBusy} type="submit">{accessBusy?'正在验证…':'验证并进入工作台'}</button></form></section></WorkflowModal>}
 

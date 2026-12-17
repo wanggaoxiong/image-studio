@@ -37,6 +37,10 @@ function resolveDesktopMasterKey(userDataDir) {
 app.setName('Image Studio')
 app.setPath('userData', process.env.IMAGE_STUDIO_USER_DATA_DIR || process.env.IMAGE_NEW_USER_DATA_DIR || path.join(app.getPath('appData'),
   process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
+// Packaged builds trust only the verification key embedded at build time.
+const licensePublicKey = app.isPackaged
+  ? JSON.parse(fs.readFileSync(path.join(process.resourcesPath, 'build-info.json'), 'utf8')).licensePublicKey || ''
+  : process.env.STUDIO_LICENSE_PUBLIC_KEY || ''
 const offlineFile = path.join(app.getPath('userData'), 'offline.enabled')
 const offline = process.env.STUDIO_OFFLINE === '1' || fs.existsSync(offlineFile)
 const history = createHistoryStore(app.getPath('userData'))
@@ -102,6 +106,7 @@ function startPackagedServer(reusePort = 0) {
     const masterKey = resolveDesktopMasterKey(app.getPath('userData'))
     const child = spawn(process.execPath, [serverScript], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', STUDIO_MODE: 'desktop', STUDIO_OFFLINE: offline ? '1' : '0', PORT: String(port),
+        STUDIO_LICENSE_PUBLIC_KEY: licensePublicKey,
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
         CONFIG_PATH: path.join(app.getPath('userData'), 'image-studio.config.json'),
         USER_DATA_DIR: app.getPath('userData'), DATA_DIR: app.getPath('userData'),
@@ -244,7 +249,7 @@ ipcMain.handle('studio:native', async (event, action, id) => {
   assertSender(event)
   const { desktopLicense } = await import('./lib/entitlements.mjs')
   const { productPolicy, requireFeature } = await import('./lib/product-policy.mjs')
-  const license = desktopLicense(app.getPath('userData'), process.env.STUDIO_LICENSE_PUBLIC_KEY)
+  const license = desktopLicense(app.getPath('userData'), licensePublicKey)
   // Permit cleanup of previously installed weights even after expiry.
   if (action !== 'remove') requireFeature(productPolicy({ mode: 'desktop', license }).native, '原生引擎需要有效的专业授权。')
   const engine = await import(pathToFileURL(path.join(__dirname, 'lib/native-engine.mjs')).href)
@@ -288,6 +293,15 @@ ipcMain.handle('studio:local', async (event, action) => {
     return '正在保存项目…'
   }
   if (workspaceBusy || fileExports.busy) throw new Error('请等待任务和导出结束。')
+  if (action === 'license') {
+    if (!licensePublicKey || process.env.ELECTRON_START_URL) throw new Error('当前构建未配置离线授权验证。')
+    const selection = await dialog.showOpenDialog(mainWindow, { title: '导入并替换本机授权', properties: ['openFile'],
+      filters: [{ name: 'Image Studio 授权', extensions: ['json'] }] })
+    if (selection.canceled) return ''
+    const { importLicense } = await import('./lib/entitlements.mjs')
+    importLicense(root, selection.filePaths[0], licensePublicKey)
+    return '授权已验证并保存。'
+  }
   if (action === 'backup') {
     const selection = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] })
     if (selection.canceled) return ''

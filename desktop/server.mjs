@@ -3021,7 +3021,7 @@ async function handleRequest(request, response) {
         }
         const summary = operationSummary(studioDb.coreDb)
         const disk = statfsSync(dataDir)
-        sendJson(response, 200, { studioMode, offline, product: product(), license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+        sendJson(response, 200, { studioMode, offline, product: product(), canImportLicense: !isAuthMode && Boolean(process.env.STUDIO_LICENSE_PUBLIC_KEY), license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
           running: activeRunningJobs, limit: localModels.current?.kind === 'native' ? 1 : maxConcurrentJobs, summary, bootRecovery,

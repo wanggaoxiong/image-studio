@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { createPublicKey } from 'node:crypto'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -49,9 +50,18 @@ export function collectBuildInfo(root, options = {}) {
   const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch : ''
 
   const buildTime = String(options.buildTime || env.BUILD_TIME || new Date().toISOString()).trim()
+  const verificationKey = env.STUDIO_LICENSE_PUBLIC_KEY?.trim()
+  let licensePublicKey
+  if (verificationKey) {
+    if (!verificationKey.startsWith('-----BEGIN PUBLIC KEY-----')) throw new Error('Expected an Ed25519 public key')
+    const key = createPublicKey(verificationKey)
+    if (key.asymmetricKeyType !== 'ed25519') throw new Error('Invalid license public key type')
+    licensePublicKey = key.export({ type: 'spki', format: 'pem' })
+  }
   const channel = inferChannel(rawTag, options.channel || env.BUILD_CHANNEL)
 
   return {
+    ...(licensePublicKey ? { licensePublicKey } : {}),
     name: pkg.name || 'image-studio',
     productName: pkg.build?.productName || 'Image Studio',
     version: pkg.version || '0.0.0',

@@ -1,4 +1,5 @@
 // Synthetic executable exercises the desktop bridge and real process boundary, not image quality.
+import { licenseFixture } from '../fixtures/license.mjs'
 import { loadPlaywright, electronOptions } from './runtime.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -18,6 +19,9 @@ try {
   await registerEngine(dir, command, () => true)
   await installModel(dir, await writeSyntheticModel(dir))
   const opts = electronOptions(dir)
+  const { key, issue } = licenseFixture()
+  opts.env.STUDIO_LICENSE_PUBLIC_KEY = key
+  await fs.writeFile(path.join(dir, 'studio-license.json'), issue())
   opts.env.STUDIO_OFFLINE = '1'
   opts.env.IMAGE_STUDIO_MASTER_KEY = 'synthetic-test-only'.repeat(2)
   app = await pw._electron.launch(opts)

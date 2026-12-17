@@ -12,14 +12,18 @@ export async function serviceRequest(url, body) {
   return result
 }
 const states = { running: '运行中', draining: '正在清空队列', paused: '已暂停接单', maintenance: '升级维护中', stopping: '正在退出' }
-export default function ServiceCenter({ onClose }) {
+export default function ServiceCenter({ onClose, onProduct }) {
   const [info, setInfo] = useState(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   async function refresh(action) {
     setBusy(true)
     setMessage('')
-    try { setInfo(await serviceRequest('/api/admin/service', action && { action })) }
+    try {
+      const data = await serviceRequest('/api/admin/service', action && { action })
+      setInfo(data)
+      onProduct?.(data.product)
+    }
     catch (e) { setMessage(e.message) }
     finally { setBusy(false) }
   }
@@ -45,7 +49,11 @@ export default function ServiceCenter({ onClose }) {
         if (window.confirm(`当前 v${info.version}，发布页最新稳定版 ${release.tag}。打开官方发布页手动更新？`)) {
           await window.desktopBridge.openExternal('https://github.com/wanggaoxiong/image-studio/releases/latest')
         }
-      } else setMessage(await window.desktopBridge.local(action))
+      } else {
+        const result = await window.desktopBridge.local(action)
+        if (result && action === 'license') await refresh()
+        if (result) setMessage(result)
+      }
     } catch (e) { setMessage(e.message) } finally { setBusy(false) }
   }
   return <WorkflowModal label="服务管理中心" onClose={onClose} busy={busy}>
@@ -64,7 +72,11 @@ export default function ServiceCenter({ onClose }) {
           <button disabled={busy} onClick={() => refresh()}>刷新诊断</button><button onClick={exportAudit}>导出最近 500 条运维事件</button></div>
         {info.local?.kind === 'enterprise' && <p>企业固定网关 · {info.local.model} · 不计平台算力</p>}
         {info.studioMode === 'desktop' && <fieldset disabled={busy}><legend>桌面与数据 · {info.offline ? '纯本地' : '允许联网'}</legend>
-          <p>本机授权：{({ community: '社区版', active: info.license.edition, expired: '已到期', invalid: '未导入或签名无效' })[info.license.status]}</p>
+          <p>本机授权：<strong>{info.product.edition}</strong> · {({ community: '基础功能', active: info.license.expiresAt ? `有效至 ${new Date(info.license.expiresAt).toLocaleString()}` : '永久有效', expired: '已到期，保留单张创作和项目导出', invalid: '签名无效，请重新导入', unconfigured: '无法验证原授权，原文件已保留' })[info.license.status]}</p>
+          {!info.product.native && <p>Local Pro 支持批量生产、多模型对比与原生推理。基础版可单张使用 Images 或 ComfyUI。</p>}
+          {window.desktopBridge?.local && (info.canImportLicense
+            ? <button onClick={() => local('license')}>导入或续期离线授权</button>
+            : <p>此安装包未配置发行方验证公钥，无法激活付费授权。</p>)}
           <p>备份已保存的项目、模板和历史，不含密钥与模型。切换网络策略需要完全重启。</p>
           {window.desktopBridge?.local && <div className="service-actions">
             <button onClick={() => local('directory')}>打开数据目录</button><button onClick={() => local('backup')}>备份项目</button>
@@ -73,7 +85,7 @@ export default function ServiceCenter({ onClose }) {
             {!info.offline && <button onClick={() => local('update')}>检查桌面更新</button>}
           </div>}
         </fieldset>}
-        {info.localEnabled && <ModelSource info={info} refresh={refresh}/>}
+        {info.localEnabled && <ModelSource key={info.product.edition} info={info} refresh={refresh}/>}
       </>}
       {message && <p role="alert">{message}</p>}
     </section>
@@ -115,6 +127,7 @@ function ModelSource({ info, refresh }) {
   return <fieldset disabled={busy}><legend>自有推理 · BYOM</legend>
     <p>当前：{info.local ? `${info.local.kind} · ${info.local.kind === 'native' ? info.local.model.slice(0, -65) : info.local.model}` : info.offline ? '未选择本机模型' : '常规连接 / BYOK'}</p>
     <p>仅文生图，标准尺寸，不扣平台算力。只选择你信任的本机引擎。外部服务由你维护，Studio 只启停自己启动的进程。失败不会切回云端。</p>
+    {info.local?.kind === 'native' && !info.product.native && <p role="alert">原生推理已暂停。请续期或停用此模型，不会自动切换到云端。</p>}
     <label>引擎<select value={kind} onChange={e => { setKind(e.target.value); setPort(e.target.value === 'comfy' ? 8188 : 8080); setModels([]); setModel('') }}>
       <option value="images">兼容 Images API · Base64 PNG</option>
       {info.product.native && window.desktopBridge?.native && <option value="native">原生推理 · stable-diffusion.cpp</option>}
