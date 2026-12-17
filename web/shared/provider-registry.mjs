@@ -1,5 +1,5 @@
 // Declarative multi-provider and model registry for Image Studio (Phase 2 + Phase 3).
-// Supports OpenAI / Azure OpenAI (GPT-Image 1.5 / 2 / 2.5 / 2.6), Microsoft MAI Image,
+// Supports OpenAI / Azure OpenAI (GPT Image 2 and Flare / Sunburst deployments), Microsoft MAI Image,
 // Black Forest Labs FLUX, and dynamic user-defined Custom HTTP / OpenAI-compatible models.
 
 export const BASE_SIZES = ['1024x1024', '1536x1024', '1024x1536']
@@ -30,7 +30,7 @@ export const PROVIDERS = Object.freeze({
     endpointStyle: 'openai-images-v1',
     supportsByok: true,
     defaultBaseUrlPlaceholder: 'https://your-resource.openai.azure.com/openai/v1',
-    description: 'Azure OpenAI 图像生成与编辑接口（支持 GPT-Image 1.5 / 2 / 2.5 / 2.6 与部署映射）。',
+    description: 'Azure OpenAI 图像生成与编辑接口（支持 GPT Image 2、2.5 / 2.6 的 Flare 和 Sunburst 变体与部署映射）。',
   }),
   'openai': Object.freeze({
     id: 'openai',
@@ -78,11 +78,11 @@ export const PROVIDER_IDS = Object.freeze(Object.keys(PROVIDERS))
 
 const BUILTIN_MODEL_DEFINITIONS = [
   // Deployment-specific presets share Studio's 2.6 compatibility envelope. Keep the actual deployment ID on the wire.
-  ...['gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'].map(id => ({
+  ...['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'].map(id => ({
     id,
     provider: 'azure-openai',
     status: 'active',
-    label: `GPT Image 2.6${id.endsWith('-flare') ? ' Flare' : id.endsWith('-sunburst') ? ' Sunburst' : ''}`,
+    label: `GPT Image 2.6 ${id.endsWith('-flare') ? 'Flare' : 'Sunburst'}`,
     customSize: true,
     transparent: true,
     sizes: [...LARGE_SIZES, 'auto'],
@@ -141,7 +141,7 @@ const BUILTIN_MODEL_DEFINITIONS = [
   {
     id: 'gpt-image-1.5',
     provider: 'azure-openai',
-    status: 'active',
+    status: 'legacy',
     label: 'gpt-image-1.5',
     customSize: false,
     transparent: true,
@@ -200,8 +200,10 @@ const BUILTIN_MODEL_DEFINITIONS = [
   },
 ]
 
-export const MODEL_REGISTRY = Object.freeze([...BUILTIN_MODEL_DEFINITIONS])
-export const ACTIVE_MODEL_IDS = Object.freeze(BUILTIN_MODEL_DEFINITIONS.map((item) => item.id))
+// Legacy definitions resolve saved connections but are never offered as presets.
+const LEGACY_MODELS = BUILTIN_MODEL_DEFINITIONS.filter((item) => item.status === 'legacy')
+export const MODEL_REGISTRY = Object.freeze(BUILTIN_MODEL_DEFINITIONS.filter((item) => item.status !== 'legacy'))
+export const ACTIVE_MODEL_IDS = Object.freeze(MODEL_REGISTRY.filter((item) => item.status === 'active').map((item) => item.id))
 
 export function sanitizeExtraParams(raw) {
   if (!raw) return {}
@@ -275,7 +277,7 @@ export function listModels({ includePlanned = false, provider = '', customModels
     ? customModels.map((item) => { try { return normalizeCustomModelDefinition(item) } catch { return null } }).filter(Boolean)
     : []
   const merged = [
-    ...BUILTIN_MODEL_DEFINITIONS,
+    ...MODEL_REGISTRY,
     ...normalizedCustom.filter((cm) => !BUILTIN_MODEL_DEFINITIONS.some((bm) => bm.id === cm.id)),
   ]
   return merged.filter((entry) => {
@@ -289,6 +291,7 @@ export function findModelDefinition(model = '', { includePlanned = false, custom
   const normalized = String(model || '').trim()
   if (!normalized) return null
   const pool = listModels({ includePlanned, customModels })
+  pool.push(...LEGACY_MODELS)
   return pool.find((entry) => {
     if (normalized === entry.id) return true
     if (!entry.allowDatedAlias) return false

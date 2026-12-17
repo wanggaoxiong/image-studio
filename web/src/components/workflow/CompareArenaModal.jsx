@@ -9,10 +9,8 @@ import { estimateGeneration, requestQuote } from '../../generationReceipt.mjs'
 const GATEWAY_DRAWING_MODELS = [
   { model: 'gpt-image-2.5-flare', label: 'GPT-Image 2.5 Flare', badge: '高速低耗' },
   { model: 'gpt-image-2.5-sunburst', label: 'GPT-Image 2.5 Sunburst', badge: '高精光影' },
-  { model: 'gpt-image-2.6', label: 'GPT-Image 2.6', badge: '新一代旗舰' },
   { model: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare', badge: '需已部署' },
   { model: 'gpt-image-2.6-sunburst', label: 'GPT Image 2.6 Sunburst', badge: '需已部署' },
-  { model: 'gpt-image-1.5', label: 'GPT-Image 1.5', badge: '经典对照' },
 ]
 
 const RUBRIC_DIMS = [

@@ -29,6 +29,12 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   page.setDefaultTimeout(8500)
   await click('新建项目开始')
+  await page.locator('[name=image-tools-model]').fill('gpt-image-')
+  const expected = [flare, sun, 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2']
+  for (const selector of ['#image-model-options', 'select[aria-label="实际模型"]']) {
+    const values = await page.locator(selector).evaluate(el => Array.from(el.options, option => option.value))
+    assert.deepEqual(values.filter(id => id.startsWith('gpt-image-')), expected, selector)
+  }
   await add('https://one.example.invalid/openai/v1', flare)
   await page.getByRole('button',{ name:/^文生图：/ }).click()
   await page.getByLabel('输出质量', { exact:true }).selectOption('xhigh')

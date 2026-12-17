@@ -32,9 +32,17 @@ test('Phase 2 multi-model providers and custom model registration are active and
     assert.equal(getProviderDefinition(providerId)?.status, 'active', providerId)
   }
   const allIds = listModels().map((entry) => entry.id)
-  for (const activeId of ['gpt-image-2.6', 'mai-image-1', 'flux-1.1-pro', 'flux-kontext-pro']) {
+  for (const activeId of ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'mai-image-1', 'flux-1.1-pro', 'flux-kontext-pro']) {
     assert.ok(allIds.includes(activeId), activeId)
     assert.equal(canonicalModel(activeId), activeId)
     assert.equal(getModelCapabilities(activeId).known, true)
   }
+})
+
+test('GPT Image suggestions exclude bare 2.6 and legacy 1.5 without breaking old profiles', () => {
+  const expected = ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2']
+  assert.deepEqual(MODEL_IDS.filter(id => id.startsWith('gpt-image-')), expected)
+  assert.deepEqual(listModels({ provider: 'azure-openai', includePlanned: true }).map(entry => entry.id), expected)
+  assert.equal(canonicalModel('gpt-image-2.6'), '')
+  assert.equal(findModelDefinition('gpt-image-1.5')?.status, 'legacy')
 })
