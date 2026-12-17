@@ -254,3 +254,9 @@ E2E 默认使用项目中安装的 Electron 及 Playwright 管理的 Chromium，
 CI 配置在 macOS / Windows 上分别为 x64、arm64 构建独立产物，沿用同一 pack 检查流程。CI 的目标矩阵是配置，只有实际运行成功才算通过；跨架构产物还需要对应设备验收。UI 验证可在手动触发 CI 时选择启用，使用构建主机架构的源码 Electron，不代表另一架构已经运行验收。
 
 macOS 继续使用本地 ad-hoc 签名，未配置公证；Windows 尚未配置正式签名。本工具更新不会自动安装或替换用户正在使用的 Image New Studio。
+
+## 2.0 候选版与正式发行
+
+运行 `npm run check`，安装 tests/e2e 依赖后运行 `npm run verify:editions`、`npm run verify:endpoints`、`npm run verify:native`（原生合成引擎需 POSIX）。测试使用隔离配置；不代表上游真实模型、签名或生产验收。测试打包候选版时把 `IMAGE_STUDIO_EXECUTABLE` 指向可执行文件，`verify:editions` 将验证无公钥成品不信任运行时测试公钥。macOS 本地 `node scripts/project-tools.mjs pack --platform mac --arch arm64 --targets dir,zip,dmg`。图标已提交；手动重绘 `npm run generate:brand -- --force` 需 Python 3 + Pillow，macOS 使用 sips / iconutil，其他平台需 CairoSVG。发布前在 Mac 上重绘并核对 ICNS。
+
+`STUDIO_LICENSE_PUBLIC_KEY` 是签发方 **Ed25519 SPKI PEM 公钥**，打包时写入构建元数据；签名私钥不进客户端。未配置时只有 Local Free。构建候选包不会自动发布。正式 `BUILD_GIT_TAG=vX.Y.Z` 或 `STUDIO_DISTRIBUTION=stable` 开启发行门禁。由受控签名主机预配 Apple Developer ID、`STUDIO_MAC_IDENTITY`（非 `-`）、公证环境或 Windows 受信任签名，缺少时构建必须失败；不要将签名材料提交仓库。正式 Mac 需通过 codesign、stapler 和 spctl；Windows 应用和安装器需通过 Authenticode。仓库的通用托管 runner 未自带商业证书。发布工作流默认创建草稿，拒绝覆盖既有发布。正式交付前另需在各系统真机核验安装、旧版升级、原项目打开与导出、有效授权与过期、备份恢复和卸载保留数据。

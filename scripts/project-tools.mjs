@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertHost, assertNode, checkEnvironment, checkTimeout, prepareDependencyScope, npm, parseOptions, run, validateDependencies, verifyElectron, verifyWeb } from './lib/tooling.mjs'
-import { performBuild } from './lib/packaging.mjs'
+import { distributionOptions, verifyDistribution } from './lib/distribution.mjs'
+import { performBuild, verifyArtifacts } from './lib/packaging.mjs'
 import { installDependencies } from './install-deps.mjs'
 import { ensureBrandAssets } from './ensure-brand-assets.mjs'
 import { writeBuildInfo } from './generate-build-info.mjs'
@@ -50,15 +51,21 @@ function main() {
     run(process.execPath, ['--check', 'desktop/main.cjs'], { cwd: root })
     run(process.execPath, ['--check', 'desktop/server.mjs'], { cwd: root })
     npm(['test'], root)
+    const distribution = distributionOptions(options.platform)
     const archive = verifiedElectronArchive(root, options)
     performBuild(root, options, {
       buildWeb: () => {
         writeBuildInfo(root)
         npm(['run', 'build'], path.join(root, 'web'))
       },
+      verify(output, build) {
+        const result = verifyArtifacts(output, build)
+        if (distribution.stable) verifyDistribution(output, result, build.platform)
+        return { ...result, distribution: distribution.stable ? 'verified-signature' : 'candidate' }
+      },
       buildInstaller: args => {
         try {
-          run(process.execPath, [path.join(root, 'node_modules/electron-builder/cli.js'), ...args,
+          run(process.execPath, [path.join(root, 'node_modules/electron-builder/cli.js'), ...args, ...distribution.args, '--publish', 'never',
             ...(archive ? [`--config.electronDist=${archive.file}`] : [])], { cwd: root })
         } catch(error) {
           console.error('[hint] If builder reports ENETUNREACH / ETIMEDOUT, inspect the download step and your approved network/proxy. A ready doctor does not prove remote resources are reachable. Do not disable TLS or checksum verification.')

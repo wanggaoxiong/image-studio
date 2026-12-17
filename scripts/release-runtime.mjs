@@ -16,7 +16,7 @@ for (const prefix of ['', 'web/']) {
   if ([lock.version, lock.packages[''].version, json(`${prefix}package.json`).version].some(v => v !== version)) throw new Error('版本与锁文件不一致')
 }
 const info = json('build-info.json')
-if (info.version !== version || (info.gitTag && info.gitTag.split('-')[0] !== `v${version}`)) throw new Error('请重新生成与版本一致的构建信息')
+if (info.version !== version || (info.gitTag && info.gitTag !== `v${version}` && !info.gitTag.startsWith(`v${version}-`))) throw new Error('请重新生成与版本一致的构建信息')
 const names = sourceFiles(root).filter(file => /^(desktop\/(lib|providers)\/|desktop\/server\.mjs|web\/shared\/|deploy\/|scripts\/(verify-source|lib\/source-bundle)\.mjs|package\.json|docker-compose\.yml|\.env\.docker\.example)/.test(file))
 names.push('build-info.json')
 const dist = path.join(root, 'web/dist')

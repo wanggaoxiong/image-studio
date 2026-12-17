@@ -13,7 +13,7 @@ on:
       draft:
         description: "Publish as draft GitHub Release"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -40,15 +40,19 @@ jobs:
       - name: Resolve release metadata
         id: meta
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
+          elif [[ -n "${REQUESTED_TAG}" ]]; then
+            TAG="${REQUESTED_TAG}"
           else
             PKG_VER="$(node -p "require('./package.json').version")"
             TAG="v${PKG_VER}"
           fi
+          EXPECTED="v$(node -p "require('./package.json').version")"
+          [[ "$TAG" == "$EXPECTED" ]] || { echo "Release tag must equal $EXPECTED"; exit 1; }
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           if [[ "${TAG}" == *-* ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
@@ -134,6 +138,8 @@ jobs:
       - name: Generate build metadata, test, build and verify target artifacts
         env:
           BUILD_GIT_TAG: ${{ needs.verify-and-source-bundle.outputs.release_tag }}
+          STUDIO_LICENSE_PUBLIC_KEY: ${{ vars.STUDIO_LICENSE_PUBLIC_KEY }}
+          STUDIO_MAC_IDENTITY: ${{ vars.STUDIO_MAC_IDENTITY }}
         run: node scripts/project-tools.mjs pack --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --targets ${{ matrix.targets }} --skip-install
       - name: Collect release installer files
         shell: bash
@@ -189,8 +195,8 @@ jobs:
 
           | 平台 / 交付物 | 说明 |
           | --- | --- |
-          | macOS Apple Silicon (ARM64) | \`.dmg\` / \`.zip\`（ad-hoc 签名） |
-          | macOS Intel (x64) | \`.dmg\` / \`.zip\`（ad-hoc 签名） |
+          | macOS Apple Silicon (ARM64) | \`.dmg\` / \`.zip\`（候选版可为 ad-hoc，正式版须签名与公证） |
+          | macOS Intel (x64) | \`.dmg\` / \`.zip\`（候选版可为 ad-hoc，正式版须签名与公证） |
           | Windows x64 | NSIS \`.exe\` 安装器 |
           | Windows ARM64 (Surface) | NSIS \`.exe\` 安装器 |
           | Web / SaaS 服务包 | Node 24 · 已构建 Web · 无需 npm 安装 |
@@ -241,11 +247,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.verify-and-source-bundle.outputs.release_tag }}
           IS_PRERELEASE: ${{ needs.verify-and-source-bundle.outputs.is_prerelease }}
-          IS_DRAFT: ${{ inputs.draft == true }}
+          IS_DRAFT: ${{ github.event_name != 'workflow_dispatch' || inputs.draft == true }}
         run: |
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" --title "Image Studio ${RELEASE_TAG}" --notes-file release-notes.md
-            gh release upload "${RELEASE_TAG}" release-upload/* --clobber
+            echo 'Existing release found. Refusing to overwrite published or draft artifacts.'
+            exit 1
           else
             ARGS=(release create "${RELEASE_TAG}" release-upload/* --title "Image Studio ${RELEASE_TAG}" --notes-file release-notes.md)
             if [[ "${IS_PRERELEASE}" == "true" ]]; then

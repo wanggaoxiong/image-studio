@@ -2,6 +2,19 @@
 
 版本号统一来自 package.json。仓库中无业务数据、签发私钥、模型权重或第三方引擎。运行 `npm run check` 后，`npm run bundle:source` 输出可编译源码，`npm run bundle:server` 输出附带 Web 静态资源的 Node 24 服务包。默认目标已存在则拒绝覆盖。解压后运行 `node scripts/verify-source.mjs` 核对清单；发行人身份另行验证。正式上线前应在预发环境演练迁移、恢复和模型调用。
 
+## 2.0 候选版升级前必读
+
+| 形态 | 商业产品 | 当前管理边界 |
+|---|---|---|
+| Desktop | Local Free | 单张、个人外观、项目导出与备份、BYOK、Images / ComfyUI、服务与诊断 |
+| Desktop | Local Pro | 有效本机签名授权增加批量、多模型对比和原生引擎；不含白标 |
+| SaaS | Cloud Pro | seed 为体验空间，Pro / Team 为云端档位；多人空间按成员角色管理，非管理员仅查个人使用记录 |
+| SaaS / Private | Enterprise | SaaS 企业空间按白标开关和角色控制，企业 SSO 需企业档位；Private 是独立的受信任部署，所有者管理品牌与服务、管理员管理普通成员。签发 enterprise 本机许可可定制本地工作台 |
+
+平台运营不是客户套餐。仅 SaaS 平台运营身份可用 `/ops` 与平台定价、构建脚本。私有化使用已有 `STUDIO_MODE=web` 部署合同模式，不代表已实现私有化订阅验签。Web 和桌面不同时连接同一个项目库。未实现自动桌面云同步、商业支付签发、租户专属原生安装包。
+
+**升级影响**：先离线备份，并在副本验证原版项目与原授权；没有有效授权，原生推理和新批量请求暂停，不删除本机权重、原项目、授权和品牌。原生模型若仍选中，可在服务中心停用，不回退到付费服务。旧桌面授权需在打包时固定原验证公钥；缺公钥的包不能激活。既有非企业白标配置可保留展示但不再授予编辑权限，套餐迁移前核对合同。非企业 SSO 在本版不再接受登录，先确认备用管理员可登录并完成企业档位迁移。仅在隔离环境演练，未验收前不要升级生产。回退需停止服务，使用升级前同版本备份和原验证配置，不覆盖新数据。
+
 ## 桌面
 
 使用源码或桌面安装包。桌面版不要求平台账号。系统菜单 → 服务管理中心可查看版本、队列、异常预留与磁盘，暂停/恢复接单。暂停不影响已接单的任务，进程重启后恢复接单。普通退出最多等 30 秒，超时后下次启动核对账单；不要把响应丢失视作未调用。外部引擎永远不由 Studio 关闭。检查桌面更新为用户确认后打开官方发布页，不自动执行新二进制。
@@ -30,7 +43,7 @@ Node 服务包无需 npm 安装。在独立目录设置 `DATA_DIR` 和 `CONFIG_P
 
 按照 operations.md 部署。数据库 v9 追加订阅订单表；没有新订单的存量空间保持原行为。运营驾驶舱中使用真实唯一订单号开通/续期，重复同一订单不延长；与充值、兑换码、套餐等级分开。宽限期后云端创作只读，仍能读取、导出项目及停止任务，不删除作品。订阅目前由管理员确认，并非自动续扣。
 
-桌面基础功能默认不限制。可选 `STUDIO_REQUIRE_PRO_BATCH=1` 仅控制桌面 BYOM 多张请求。配置 `STUDIO_LICENSE_PUBLIC_KEY` 为受信任的 Ed25519 PEM 公钥，在数据目录放 `studio-license.json`，包含 `payload`（JSON 文本，字段 product=image-studio、subject、edition=pro 或 enterprise、expiresAt=ISO 时间或 null 代表永久）及 `signature`（发行方对 payload 原始 UTF-8 字节签名后的 Base64）。签发系统、可信时间及公钥分发由发行方负责，不在客户端持有私钥。无效或过期不影响单张生成和项目导出。
+2.0 不再使用 `STUDIO_REQUIRE_PRO_BATCH`。打包之前配置 `STUDIO_LICENSE_PUBLIC_KEY` 为受信任的 Ed25519 PEM 公钥，在服务管理中心导入授权 JSON，或在数据目录放 `studio-license.json`，包含 `payload`（JSON 文本，字段 product=image-studio、subject、edition=pro 或 enterprise、expiresAt=ISO 时间或 null 代表永久）及 `signature`（发行方对 payload 原始 UTF-8 字节签名后的 Base64）。签发系统、可信时间及公钥分发由发行方负责，不在客户端持有私钥。无效或过期不影响单张生成和项目导出。
 
 ## 1.8 桌面原生引擎
 

@@ -58,7 +58,7 @@ export function collectBuildInfo(root, options = {}) {
     if (key.asymmetricKeyType !== 'ed25519') throw new Error('Invalid license public key type')
     licensePublicKey = key.export({ type: 'spki', format: 'pem' })
   }
-  const channel = inferChannel(rawTag, options.channel || env.BUILD_CHANNEL)
+  const channel = inferChannel(rawTag, options.channel || env.BUILD_CHANNEL || (pkg.version?.includes('-') ? 'prerelease' : ''))
 
   return {
     ...(licensePublicKey ? { licensePublicKey } : {}),
