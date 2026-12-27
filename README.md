@@ -1,6 +1,18 @@
 # Image Studio
 
+**收到源码 ZIP？** 完整解压，双击 `Image-Studio/START_HERE.html`，按设备复制编译命令。也可阅读 [纯文本指南](START_HERE.md)。不需要再克隆仓库。
+
 独立的 Electron + React AI 图像生成、编辑与交付工作台，支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。三阶段架构演进蓝图见 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
+
+## 2.1.0 · 桌面授权和云端订阅
+
+[本机验收、预发和发行指南](deploy/validation-2.1.md) · [预发域名](deploy/domains.md) · [配置片段](deploy/listingworker.env.example)
+
+- **RC.4**：`npm run preview:ops` 独立运营后台与首次初始化，工作台和公开分享入口不代管平台权限。
+- **RC.5**：客户订单、离线导出、签名回验、下载与续期。私钥仅在签发机。
+- **RC.6**：统一 Stable / Beta 版本比较，桌面手动下载，服务端独立升级。
+- **2.0.0**：四产品共用版本和发布流程，正式发行要求签名、公证及平台验收。
+- **2.1.0**：在线激活、设备席位、解绑和续单，支付网关已结算回执驱动云端自动续期。数据库升级至 v11，先做备份。本地构建不代表已上线或发布。
 
 ## 2.0.0-rc.3 · 版本与授权、独立运营前端
 

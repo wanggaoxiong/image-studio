@@ -28,6 +28,17 @@ export default function EditionCenter({ auth, onClose, onProduct, onManage }) {
   const features = [ ['批量生产', product.batch], ['多模型对比', product.compare],
     ...(local ? [['本机原生推理', product.native]] : [['成员管理', cloud ? product.manageMembers : product.privateMembers]]),
     ['企业品牌定制', product.brand], ...(cloud ? [['企业共享密钥', product.sharedByok], ['企业 SSO', product.sso]] : []) ]
+  async function online(action, code) {
+    setBusy(true); setError(''); setStatus('')
+    try {
+      const result = await serviceRequest('/api/admin/activation',{action,code})
+      onProduct(result.product)
+      setStatus(action === 'release' ? '本机已解绑' : '在线授权已核验')
+    } catch (e) {
+      setError(e.message)
+      try { onProduct((await serviceRequest('/api/admin/service')).product) } catch { /* keep the original error */ }
+    } finally { setBusy(false) }
+  }
   async function activate() {
     setBusy(true); setError(''); setStatus('')
     try {
@@ -48,9 +59,22 @@ export default function EditionCenter({ auth, onClose, onProduct, onManage }) {
       </div>
       <h4>当前可用权限</h4>
       <dl>{features.map(([label, enabled]) => <div key={label}><dt>{label}</dt><dd data-active={Boolean(enabled)}>{enabled ? '可用' : '未开放'}</dd></div>)}</dl>
-      {local ? <p>{!product.canImportLicense ? '此安装包未配置发行方公钥，请使用支持离线授权的安装包。' : product.licensePreview ?
+      {local ? <p>{!product.canImportLicense ? '此安装包未配置离线签发公钥。' : product.licensePreview ?
         '仅接受本次验收包配套的测试授权。数据与正式版隔离。' : '选择发行方提供的授权 JSON 即可离线升级或续期。'} 本机授权不含云端订阅和算力。</p>
         : <p>{cloud ? '套餐决定功能，订阅决定可创作期限。算力余额单独结算。权限还受空间角色限制。' : '仅显示当前账号可管理的功能。私有部署不包含平台运营后台。'}</p>}
+      {product.activation && <form className="online-seat" onSubmit={e => {
+        e.preventDefault(); const input = e.currentTarget.elements.code
+        online('activate',input.value.trim()); input.value=''
+      }}>
+        <h4>在线授权{product.activation.deviceId && ` · 设备 ${product.activation.deviceId.slice(0,8)}`}</h4>
+        <p>{product.activation.origin} · 需联网核验，断网最多保留 5 分钟，不影响已有离线授权。</p>
+        {product.activation.linked ? <>
+          <p>{product.activation.active ? '已通过在线核验' : '设备待核验'}</p>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => online('refresh')}>刷新授权</button>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => { if (window.confirm('释放本机席位？再次使用需新激活码。')) online('release') }}>解绑本机</button>
+        </> : <><input required aria-label="一次性激活码" name="code" autoComplete="off" className="masked-secret-input" placeholder="一次性激活码"/>
+          <button className="primary-btn" disabled={busy}>在线激活</button></>}
+      </form>}
       {status && <p role="status">{status}</p>}{error && <p role="alert">{error}</p>}
       <footer>
         {(product.service || (cloud && activeWorkspace)) && <button className="secondary-btn" disabled={busy} onClick={onManage}>{cloud ? '查看当前空间与账单' : '打开服务管理中心'}</button>}

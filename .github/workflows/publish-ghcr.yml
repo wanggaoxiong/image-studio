@@ -40,6 +40,7 @@ jobs:
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
+            [[ "$TAG" == "v${PKG_VER}" ]] || { echo "Tag must match package.json"; exit 1; }
             TAGS="${IMAGE}:${TAG},${IMAGE}:${TAG}-${SHORT_SHA}"
             if [[ "${TAG}" != *-* ]]; then
               TAGS="${TAGS},${IMAGE}:stable,${IMAGE}:latest"
@@ -49,7 +50,7 @@ jobs:
             TAGS="${IMAGE}:edge,${IMAGE}:v${PKG_VER}-${DATE_STAMP}-${SHORT_SHA}"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "git_tag=${GITHUB_REF_TYPE == 'tag' && GITHUB_REF_NAME || ''}" >> "$GITHUB_OUTPUT"
+          echo "git_tag=${TAG:-}" >> "$GITHUB_OUTPUT"
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
@@ -68,6 +69,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
+            BUILD_GIT_TAG=${{ steps.meta.outputs.git_tag }}
             BUILD_GIT_COMMIT_SHA=${{ github.sha }}
             BUILD_GIT_BRANCH=${{ github.ref_name }}
           cache-from: type=gha

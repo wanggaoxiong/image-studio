@@ -4,6 +4,15 @@
 
 export const BASE_SIZES = ['1024x1024', '1536x1024', '1024x1536']
 
+// Apply only at request time: the saved API root still defines the credential boundary.
+export function imageApiBaseUrl({ baseUrl, provider = 'azure-openai', apiVersion }) {
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '')
+  if (provider !== 'azure-openai' || (apiVersion && apiVersion !== 'v1')) return base
+  return /^https:\/\/[a-z0-9-]+\.(?:services\.ai|openai|cognitiveservices)\.azure\.com(?::443)?$/i.test(base)
+    ? `${base}/openai/v1`
+    : base
+}
+
 export const LARGE_SIZES = [
   ...BASE_SIZES,
   '1536x864', '864x1536',

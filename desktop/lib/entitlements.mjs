@@ -56,9 +56,10 @@ export function subscription(db, workspaceId, now = Date.now()) {
   return { ...row, status: now < row.endsAt ? 'active' : now < row.graceUntil ? 'grace' : 'read_only' }
 }
 export function renew(db, { workspaceId, orderId, days, graceDays = 7 }, actor, now = Date.now()) {
+  if (actor !== 'payment_webhook' && String(orderId).startsWith('paid:')) deny('此订单前缀为支付系统保留')
   if (!workspaceId || typeof orderId !== 'string' || !/^[a-zA-Z0-9._:-]{6,100}$/.test(orderId) ||
       !Number.isInteger(days) || days < 1 || days > 3660 || !Number.isInteger(graceDays) || graceDays < 0 || graceDays > 90) deny('请核对订单编号、天数和宽限期')
-  db.exec('BEGIN IMMEDIATE')
+  db.exec('SAVEPOINT studio_renew')
   try {
     const prior = db.prepare('SELECT * FROM service_periods WHERE order_id=?').get(orderId)
     if (prior && (prior.workspace_id !== workspaceId || prior.days !== days || prior.grace_days !== graceDays)) deny('订单已用于其他续期', 409)
@@ -69,9 +70,9 @@ export function renew(db, { workspaceId, orderId, days, graceDays = 7 }, actor, 
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(workspaceId, orderId, days, graceDays, endsAt, endsAt + graceDays * DAY, actor, now)
     }
     const result = subscription(db, workspaceId, now)
-    db.exec('COMMIT')
+    db.exec('RELEASE studio_renew')
     return { ...result, duplicate: Boolean(prior) }
-  } catch (error) { db.exec('ROLLBACK'); throw error }
+  } catch (error) { db.exec('ROLLBACK TO studio_renew; RELEASE studio_renew'); throw error }
 }
 export function enforcePeriod(period, method, route) {
   if (period.status !== 'read_only' || method === 'GET') return

@@ -34,6 +34,7 @@ try{
   assert.equal(record.workspace.history[0].parameters.connection.model,'gpt-image-2');assert.equal(JSON.stringify(record.workspace.history[1]),oldResult);assert.equal(JSON.stringify(record.workspace.history).includes('NO-REAL-KEY'),false)
   await settings('gpt-image-1.5');assert.equal(await page.getByLabel('输出尺寸',{exact:true}).inputValue(),'__custom__');assert.match(await page.locator('.output-error').innerText(),/自定义/);await page.getByLabel('输出尺寸',{exact:true}).selectOption('1024x1024')
   await save();await projectAction(page,'新建项目');await settings('gpt-image-2.5-sunburst');await switchProject(page,a.id)
+  await page.locator('.project-current-name').filter({hasText:'Sunburst 旧项目'}).waitFor()
   await connectionMenu(page);await until(async()=>await page.locator('.connection-history-note').count()===1);assert.match(await page.locator('.connection-history-note').innerText(),/本次使用当前连接/);await page.keyboard.press('Escape');assert.equal(await page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled(),true)
   await page.getByRole('button',{name:'开始文生图',exact:true}).click();await until(()=>calls===3);await until(()=>page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled());record=await save();assert.equal(record.workspace.history[0].parameters.connection.model,'gpt-image-2.5-sunburst')
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1240,820));await page.screenshot({path:path.join(root,'output/verification/connection-info.png'),scale:'css'})

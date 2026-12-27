@@ -1,6 +1,7 @@
 import { artworkLayers, assertDeliverable, editableLayers, toggleApproval, visibleLayers } from './artwork.mjs'
 import {createPortal} from 'react-dom'
 import { endpointIdentity, groupConnections } from '../shared/connection-groups.mjs'
+import EndpointGroup, { ModelRow } from './components/EndpointGroup.jsx'
 import ToolbarMenu from './components/workflow/ToolbarMenu.jsx'
 import WorkflowModal from './components/workflow/WorkflowModal.jsx'
 import {industrySceneOptions} from '../shared/industry-scenes.mjs'
@@ -31,7 +32,7 @@ import { connectionMatches } from '../shared/project-schema.mjs'
 import OutputSettings from './components/OutputSettings.jsx'
 import { apiFetch, executeCloudflareSafeImageJob, getSessionToken, setSessionByokConnection, clearSessionByokConnection, getSessionByokSummary } from './api.js'
 import { BASE_SIZES, MODEL_IDS, canonicalModel, getModelCapabilities, fitDimensions, validateSize, outputCompatibilityErrors } from '../shared/model-capabilities.mjs'
-import { PROVIDERS } from '../shared/provider-registry.mjs'
+import { PROVIDERS, imageApiBaseUrl } from '../shared/provider-registry.mjs'
 import { confirmedCharges, describeDelivery, estimateGeneration, prepareHistoryResults, requestQuote } from './generationReceipt.mjs'
 import {
   buildCleanPlateErasePrompt,
@@ -3054,7 +3055,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       if (!response.ok || !payload.ok) {
         throw new Error(payload.error || '连接探测未通过')
       }
-      setConfigNotice(`✓ 探针校验通过（${payload.provider} · 耗时 ${payload.latencyMs}ms）`)
+      setConfigNotice(`✓ 端点连接成功（${payload.latencyMs} ms）。仅检查服务连通性，未验证所选模型能否出图。`)
     } catch (error) {
       setConfigNotice(error.message || '连接探测失败')
     } finally {
@@ -4538,23 +4539,14 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                 <>
                   {sessionByokMeta && <span className="popover-heading">正在使用会话密钥 · 切换将结束本次临时连接</span>}
                   {connectionGroups.map(group => (
-                    <section key={group.key} className="endpoint-group" aria-label={group.label}>
-                      <div className="endpoint-heading">
-                        <strong title={group.label}>{group.label}</strong>
-                        <small>{PROVIDERS[group.provider]?.label || group.provider}</small>
-                      </div>
+                    <EndpointGroup key={group.key} group={group}>
                       {group.profiles.map(profile => {
                         const active = !sessionByokMeta && profile.isActive
-                        return <button key={profile.id} type="button" aria-pressed={active}
+                        return <ModelRow key={profile.id} profile={profile} current={active} selected={active}
                           disabled={active || !profile.hasApiKey || profile.source === 'env-default'}
-                          onClick={() => { close(); handleProfileActivate(profile.id) }}>
-                          <span><strong>{profile.model}</strong>
-                            {(profile.name !== profile.model || !profile.hasApiKey) && <small>{profile.name}{!profile.hasApiKey ? ' · 待配置' : ''}</small>}
-                          </span>
-                          {active && <b>✓</b>}
-                        </button>
+                          onClick={() => { close(); handleProfileActivate(profile.id) }} />
                       })}
-                    </section>
+                    </EndpointGroup>
                   ))}
                   {serverServiceMeta?.profiles?.find(p => p.isActive && p.hasApiKey && p.source === 'saved-config') && !sessionByokMeta &&
                     <button onClick={() => { close(); addDeployment(getConfigProfile(serverServiceMeta, serverServiceMeta.activeProfileId)) }}>同端点添加模型</button>}
@@ -5625,8 +5617,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
           <section aria-label="连接设置" className="settings-dialog panel">
             <div className="settings-hero">
               <div className="settings-hero-copy">
-                <h2>配置 Azure / 模型连接</h2>
-                <p>在当前设备保存连接，或切换为仅当前会话生效的内存模式，支持无密钥模板导入导出。</p>
+                <h2>模型连接</h2>
+                <p>选择模型查看配置。保存并设为当前后，新任务将使用此连接。</p>
               </div>
               <button
                 aria-label="关闭连接设置"
@@ -5642,7 +5634,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
             <div className="settings-layout">
               <aside className="settings-profiles">
                 <div className="settings-profiles-head">
-                  <strong>环境列表</strong>
+                  <strong>端点与模型</strong>
                   <div className="toolbar-actions">
                     <button className="toolbar-link" onClick={handleCreateProfileDraft} type="button">
                       新建
@@ -5659,16 +5651,20 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                 </div>
 
                 <div className="settings-profile-list">
-                  {connectionGroups.map(group => <section className="endpoint-group" key={group.key}>
-                    <div className="endpoint-heading"><strong>{group.label}</strong><small>{PROVIDERS[group.provider]?.label}</small></div>
-                    {group.profiles.map(profile => <button type="button" key={profile.id}
-                      className={`settings-profile-item${profile.id === settingsProfileId ? ' active' : ''}`}
-                      onClick={() => handleProfilePick(profile.id)}>
-                      <strong>{profile.isActive && '✓ '}{profile.name}</strong><span>{profile.model}</span>
-                    </button>)}
-                  </section>)}
-                  {serverServiceMeta?.canEdit && selectedSettingsProfile?.source === 'saved-config' && !sessionByokMode &&
-                    <button className="toolbar-link" onClick={() => addDeployment(selectedSettingsProfile)}>同端点添加模型</button>}
+                  {connectionGroups.map(group => (
+                    <EndpointGroup key={group.key} group={group}
+                      footer={serverServiceMeta?.canEdit && !sessionByokMode && selectedSettingsProfile?.source === 'saved-config' &&
+                        group.profiles.some(profile => profile.id === settingsProfileId) &&
+                        <button type="button" className="toolbar-link endpoint-add" onClick={() => addDeployment(selectedSettingsProfile)}>
+                          <span aria-hidden="true">＋</span>同端点添加模型
+                        </button>}>
+                      {group.profiles.map(profile => (
+                        <ModelRow key={profile.id} profile={profile} editing
+                          current={!sessionByokMeta && profile.isActive} selected={profile.id === settingsProfileId}
+                          onClick={() => handleProfilePick(profile.id)} />
+                      ))}
+                    </EndpointGroup>
+                  ))}
                 </div>
               </aside>
 
@@ -5782,12 +5778,16 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                       className="text-input"
                       name="image-tools-endpoint" readOnly={configDraft.addDeployment}
                       onChange={(event) => handleConfigFieldChange('baseUrl', event.target.value)}
-                      placeholder="https://your-resource.openai.azure.com/openai/v1"
+                      placeholder={PROVIDERS[configDraft.provider || 'azure-openai']?.defaultBaseUrlPlaceholder}
                       spellCheck={false}
                       type="text"
                       value={configDraft.baseUrl}
                     />
                   </label>
+                  {imageApiBaseUrl(configDraft) !== configDraft.baseUrl.trim().replace(/\/+$/, '') &&
+                    <small className="settings-span-2 endpoint-path-note">
+                      请求时自动补全 <code>/openai/v1</code>。请确认此资源已部署上方填写的模型。
+                    </small>}
 
                   <label className="field compact-field">
                     <span>API Version</span>
@@ -5798,7 +5798,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                       className="text-input"
                       name="image-tools-api-version"
                       onChange={(event) => handleConfigFieldChange('apiVersion', event.target.value)}
-                      placeholder="旧版 Azure 端点可填写，例如 2025-04-01-preview"
+                      placeholder="v1 留空，旧版填写版本日期"
                       spellCheck={false}
                       type="text"
                       value={configDraft.apiVersion}
@@ -5825,7 +5825,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                         sessionByokMode
                           ? '请输入仅当前浏览器会话使用的 API Key'
                           : reuseSavedKey && selectedSettingsProfile?.maskedApiKey
-                            ? `留空则沿用当前环境已有 Key（${selectedSettingsProfile.maskedApiKey}）`
+                            ? '留空则沿用当前密钥'
                             : '请输入当前环境的 API Key'
                       }
                       spellCheck={false}

@@ -1,6 +1,6 @@
 {
   "name": "image-studio",
-  "version": "2.0.0-rc.3",
+  "version": "2.1.0",
   "private": true,
   "description": "Independent Image Studio with multi-model AI image generation and editing capabilities",
   "author": "wanggaoxiong",
@@ -29,6 +29,9 @@
     "dev:desktop": "wait-on http-get://127.0.0.1:3100 && cross-env ELECTRON_START_URL=http://127.0.0.1:3100 electron .",
     "dev": "concurrently -k -n API,WEB,DESKTOP \"npm:dev:api\" \"npm:dev:web\" \"npm:dev:desktop\"",
     "start:lan": "node -e \"Object.assign(process.env,{HOST:'0.0.0.0',PORT:process.env.PORT||'8798'});import('./desktop/server.mjs')\"",
+    "preview:desktop": "node scripts/preview-ops.mjs --desktop",
+    "verify:staging": "node scripts/verify-staging.mjs",
+    "preview:ops": "npm run build:web && node scripts/preview-ops.mjs",
     "start:saas": "node -e \"Object.assign(process.env,{HOST:'0.0.0.0',PORT:process.env.PORT||'8798',STUDIO_MODE:'saas',STUDIO_OTP_DEV_SANDBOX:'1'});import('./desktop/server.mjs')\"",
     "seed:roles": "node scripts/seed-test-roles.mjs",
     "build:web": "npm run generate:build-info && npm run generate:brand && npm --prefix web run build",

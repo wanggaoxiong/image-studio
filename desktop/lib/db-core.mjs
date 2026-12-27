@@ -582,6 +582,36 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
           CREATE INDEX idx_periods_workspace ON service_periods(workspace_id, id DESC);`)
       },
     },
+    {
+      version: 10, name: 'desktop_license_orders',
+      up(db) {
+        db.exec(`CREATE TABLE desktop_orders (
+          id TEXT PRIMARY KEY, subject TEXT NOT NULL, edition TEXT NOT NULL, expires_at TEXT,
+          state TEXT NOT NULL, previous TEXT NOT NULL, kind TEXT NOT NULL, seats INTEGER NOT NULL,
+          actor TEXT NOT NULL, created_at INTEGER NOT NULL, envelope TEXT);
+          CREATE INDEX idx_order_previous ON desktop_orders(previous);`)
+      },
+    },
+    {
+      version: 11, name: 'device_seats_and_billing_agreements',
+      up(db) {
+        db.exec(`CREATE TABLE activation_codes (
+          order_id TEXT PRIMARY KEY REFERENCES desktop_orders(id), digest TEXT NOT NULL UNIQUE, until_ms INTEGER NOT NULL);
+          CREATE TABLE desktop_devices (
+          id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES desktop_orders(id), digest TEXT UNIQUE NOT NULL,
+          linked_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+          CREATE INDEX idx_devices_order ON desktop_devices(order_id);
+          CREATE TABLE billing_agreements (
+          id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), provider TEXT NOT NULL,
+          amount_cents INTEGER NOT NULL, currency TEXT NOT NULL, days INTEGER NOT NULL, state TEXT NOT NULL,
+          actor TEXT NOT NULL, created_at INTEGER NOT NULL);
+          CREATE UNIQUE INDEX idx_active_agreement ON billing_agreements(workspace_id) WHERE state='active';
+          CREATE TABLE billing_receipts (
+          agreement_id TEXT NOT NULL REFERENCES billing_agreements(id), cycle INTEGER NOT NULL,
+          provider TEXT NOT NULL, invoice TEXT NOT NULL, event TEXT NOT NULL, paid_at INTEGER NOT NULL,
+          PRIMARY KEY(agreement_id,cycle), UNIQUE(provider,invoice), UNIQUE(provider,event));`)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')

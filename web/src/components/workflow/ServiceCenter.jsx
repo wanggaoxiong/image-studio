@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { availableReleases } from '../../../shared/releases.mjs'
 import { apiFetch } from '../../api.js'
 import WorkflowModal from './WorkflowModal.jsx'
 import './service-center.css'
@@ -12,7 +13,13 @@ export async function serviceRequest(url, body) {
   return result
 }
 const states = { running: '运行中', draining: '正在清空队列', paused: '已暂停接单', maintenance: '升级维护中', stopping: '正在退出' }
+export function UpdateChannel({ value, onChange }) {
+  return <label>更新渠道 <select value={value} onChange={e => onChange(e.target.value)}>
+    <option value="stable">Stable · 正式版</option><option value="beta">Beta · 含候选版</option>
+  </select></label>
+}
 export default function ServiceCenter({ onClose, onProduct }) {
+  const [channel, setChannel] = useState(() => localStorage.getItem('studio.updateChannel') === 'beta' ? 'beta' : 'stable')
   const [info, setInfo] = useState(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -44,10 +51,10 @@ export default function ServiceCenter({ onClose, onProduct }) {
       if (action === 'update') {
         const data = await serviceRequest('/api/admin/releases?force=1')
         if (!data.ok) throw new Error('无法检查更新')
-        const release = data.releases.find(r => !r.prerelease)
-        if (!release) return setMessage('尚无稳定发布包')
-        if (window.confirm(`当前 v${info.version}，发布页最新稳定版 ${release.tag}。打开官方发布页手动更新？`)) {
-          await window.desktopBridge.openExternal('https://github.com/wanggaoxiong/image-studio/releases/latest')
+        const [release] = availableReleases(data.releases, info.version, channel)
+        if (!release) return setMessage('当前渠道未发现更高版本')
+        if (window.confirm(`当前 v${info.version}，当前渠道可更新至 ${release.tag}。打开官方发布页手动更新？`)) {
+          await window.desktopBridge.openExternal(`https://github.com/wanggaoxiong/image-studio/releases/tag/${release.tag}`)
         }
       } else {
         const result = await window.desktopBridge.local(action)
@@ -76,13 +83,13 @@ export default function ServiceCenter({ onClose, onProduct }) {
           {!info.product.native && <p>Local Pro 支持批量生产、多模型对比与原生推理。基础版可单张使用 Images 或 ComfyUI。</p>}
           {window.desktopBridge?.local && (info.canImportLicense
             ? <button onClick={() => local('license')}>导入或续期离线授权</button>
-            : <p>此安装包未配置发行方验证公钥，无法激活付费授权。</p>)}
+            : <p>此安装包未配置离线签发公钥。</p>)}
           <p>备份已保存的项目、模板和历史，不含密钥与模型。切换网络策略需要完全重启。</p>
           {window.desktopBridge?.local && <div className="service-actions">
             <button onClick={() => local('directory')}>打开数据目录</button><button onClick={() => local('backup')}>备份项目</button>
             <button onClick={() => local(info.offline ? 'online' : 'offline')}>{info.offline ? '允许联网' : '切换纯本地'}</button>
             <button disabled={info.summary.activeJobs > 0} onClick={() => { if (window.confirm('保存项目后重启应用并应用网络策略？')) local('restart') }}>重启应用</button>
-            {!info.offline && <button onClick={() => local('update')}>检查桌面更新</button>}
+            {!info.offline && <><UpdateChannel value={channel} onChange={value => { setChannel(value); localStorage.setItem('studio.updateChannel',value); setMessage('') }}/><button onClick={() => local('update')}>检查桌面更新</button></>}
           </div>}
         </fieldset>}
         {info.localEnabled && <ModelSource key={info.product.edition} info={info} refresh={refresh}/>}

@@ -320,6 +320,8 @@ test('Multi-Domain Cloudflare Topology (app / s / ops), SQLite Blob Offload, Asy
   }
 
   // 1. Bootstrap SuperAdmin & Verify Multi-Domain Isolation (`app.*` vs `ops.*` vs `s.*`)
+  assert.equal((await callDomain('app.studio.test','/api/auth/bootstrap-owner',{method:'POST',body:{}})).status,403)
+  assert.equal((await callDomain('app.studio.test','/api/auth/otp/request',{method:'POST',body:{}})).status,403)
   const boot = await callDomain('ops.studio.test', '/api/auth/bootstrap-owner', {
     method: 'POST',
     body: { username: 'founder_ops', password: 'FounderOpsPassword1!' },
@@ -380,6 +382,26 @@ test('Multi-Domain Cloudflare Topology (app / s / ops), SQLite Blob Offload, Asy
     cookie: soloCookie,
     body: { code: rawCode },
   })).status, 400)
+
+  // Subscription payments extend the approved term but never top up the credit ledger.
+  const contract = { action:'create',workspaceId:soloWsId,provider:'test',currency:'USD',amountCents:1000,days:30 }
+  assert.equal((await callDomain('app.studio.test','/api/admin/licenses',{cookie:superCookie})).status,403)
+  assert.equal((await callDomain('ops.studio.test','/api/admin/licenses',{cookie:soloCookie})).status,403)
+  const approval = await callDomain('ops.studio.test','/api/admin/billing',{method:'POST',cookie:superCookie,body:contract})
+  assert.equal(approval.status,200)
+  const receipt = JSON.stringify({type:'subscription.paid',agreementId:approval.json.id,workspaceId:soloWsId,
+    provider:'test',currency:'USD',amountCents:1000,cycle:1,invoiceId:'test-inv',externalEventId:'test-event'})
+  const postReceipt = signature => rawWireRequest('app.studio.test','/api/webhooks/payment',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Payment-Signature':signature},rawBody:receipt,
+  })
+  assert.equal((await postReceipt('')).status,401)
+  const receiptSig = crypto.createHmac('sha256',webhookSecret).update(receipt).digest('hex')
+  const initial = await postReceipt(receiptSig)
+  assert.equal(initial.status,200)
+  assert.equal(initial.json.duplicate,false)
+  const replay = await postReceipt(receiptSig)
+  assert.equal(replay.json.duplicate,true)
+  assert.equal(initial.json.endsAt,replay.json.endsAt)
 
   // HMAC-Verified Payment Webhook (`POST /api/webhooks/payment`) + Strict Idempotency on Retry!
   const webhookPayload = JSON.stringify({

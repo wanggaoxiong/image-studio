@@ -13,6 +13,8 @@ export function deploymentChecks(env) {
     if (get('STUDIO_OTP_DEV_SANDBOX') === '1' || get('SEED_DEMO_DATA') === '1') errors.push('正式环境须停用测试验证码和演示数据')
     if (!get('OTP_WEBHOOK_URL')) warnings.push('请在控制台确认验证码投递渠道可用')
     if (!get('PAYMENT_WEBHOOK_SECRET')) warnings.push('未配置自动充值回调')
+    const paymentKey = get('PAYMENT_WEBHOOK_SECRET')
+    if (paymentKey && (paymentKey.length < 32 || [get('IMAGE_STUDIO_MASTER_KEY'),get('GUARDIAN_SHARED_SECRET')].includes(paymentKey))) errors.push('支付回调需独立的至少 32 字符密钥')
     if (!get('DATA_DIR')) errors.push('请指定挂载持久卷的 DATA_DIR')
     if (get('ALLOWED_HOSTS').split(',').some(host => host.trim() === '*')) errors.push('请明确列出允许访问的主机名')
   }

@@ -1,5 +1,7 @@
 import { RateCardModal } from './TodayStatusStrip.jsx'
-import ServiceCenter from './ServiceCenter.jsx'
+import { availableReleases } from '../../../shared/releases.mjs'
+import ServiceCenter, { UpdateChannel } from './ServiceCenter.jsx'
+import LicenseOrders from './LicenseOrders.jsx'
 import SubscriptionPanel from './SubscriptionPanel.jsx'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
@@ -45,6 +47,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
   const [tracesData, setTracesData] = useState({ items: [], stats24h: {} })
   const [traceFilter, setTraceFilter] = useState({ category: '', q: '' })
   const [releases, setReleases] = useState([])
+  const [channel, setChannel] = useState('stable')
+  const [releaseStatus, setReleaseStatus] = useState('')
   const [users, setUsers] = useState([])
   const [gcReport, setGcReport] = useState(null)
   const [customModels, setCustomModels] = useState([])
@@ -222,10 +226,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       loadTraces(traceFilter)
       apiFetch('/api/admin/moderation/shares').then((r) => r.json()).then((d) => setFlaggedShares(d.shares || [])).catch(() => {})
     }
-    if (tab === 'releases' && !releases.length) {
-      apiFetch('/api/admin/releases').then((r) => r.json()).then((d) => setReleases(d.releases || [])).catch(() => {})
-    }
-  }, [loadOtpSettings, loadTraces, releases.length, tab, traceFilter])
+  }, [loadOtpSettings, loadTraces, tab, traceFilter])
+
+  async function checkVersions() {
+    setReleaseStatus('正在检查…')
+    try {
+      const data = await (await apiFetch('/api/admin/releases?force=1')).json()
+      if (!data.ok) throw Error('无法检查版本，请稍后重试')
+      setReleases(data.releases); setReleaseStatus('已检查')
+    } catch (e) { setReleases([]); setReleaseStatus(e.message) }
+  }
 
   async function handleSaveOtpSettings(e) {
     e.preventDefault()
@@ -838,6 +848,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
 
   const ops = overview?.operations
   const vInfo = overview?.versionInfo
+  const upgrades = availableReleases(releases, vInfo?.version, channel)
   const ledgerSummary = cockpit?.business?.ledgerSummary || {}
   const customers = cockpit?.business?.customers || []
   const renewalRadar = cockpit?.business?.renewalRadar || []
@@ -900,6 +911,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
         <nav className="td-console-nav" role="tablist" aria-label="管理端分区">
           {[
             ['cockpit', '商业总账', '客户 / 充值 / 毛利'],
+            ['licenses', '桌面授权', '订单 / 签发 / 续期'],
             ['upstreams', '模型池', 'Foundry Guard / 429'],
             ['auth', '认证与验证码', '邮箱 / 短信 / 成员邀请'],
             ['sre', 'SRE 审计', '容量 / Trace / 风控'],
@@ -924,6 +936,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           {error && <div className="td-alert error" role="alert">{error}</div>}
           {notice && <div className="td-alert ok" role="status">{notice}</div>}
 
+          {tab === 'licenses' && <LicenseOrders/>}
           {tab === 'cockpit' && (
             <div className="td-section-stack">
               <div className="td-card-head">
@@ -2056,11 +2069,14 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                 </div>
               )}
 
-              {releases.length > 0 && (
+              <div className="td-card td-card-head"><UpdateChannel value={channel} onChange={setChannel}/>
+                <span role="status">{releaseStatus === '已检查' && !upgrades.length ? '当前渠道未发现更高版本' : releaseStatus}</span>
+                <button className="secondary-btn" disabled={releaseStatus === '正在检查…'} onClick={checkVersions}>检查 GitHub 发布</button></div>
+              {upgrades.length > 0 && (
                 <div className="td-card">
                   <strong>GitHub 已发布版本列表</strong>
                   <div className="td-list">
-                    {releases.map((rel) => (
+                    {upgrades.map((rel) => (
                       <div key={rel.tag} className="td-list-row">
                         <span><strong>{rel.tag}</strong> · {rel.name}</span>
                         {overview?.guardianConfigured && (

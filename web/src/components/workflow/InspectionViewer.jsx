@@ -566,6 +566,7 @@ export default function InspectionViewer({
                   aria-valuenow={Math.round(split)}
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); setSplit(e.key === 'Home' ? 2 : 98) }
                     if (e.key === 'ArrowLeft') setSplit((s) => Math.max(2, s - 4))
                     if (e.key === 'ArrowRight') setSplit((s) => Math.min(98, s + 4))
                   }}

@@ -23,6 +23,16 @@ const add = async (baseUrl, model) => {
   await current(model)
 }
 const flare = 'gpt-image-2.6-flare', sun = 'gpt-image-2.6-sunburst'
+const resource = 'studio-creative-team-swedencentral.services.ai.azure.com'
+async function verifyGroups(container) {
+  const group = container.locator(`[aria-label="${resource}"]`)
+  assert.equal(await group.locator('.endpoint-model').count(), 2)
+  assert.equal(await group.locator('.endpoint-heading').getAttribute('title'), resource)
+  assert.equal(await group.locator('.endpoint-address').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap')
+  assert.ok(await container.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  assert.equal(await group.locator('.endpoint-model-copy').filter({ hasText:sun }).innerText(), sun)
+  assert.equal(await container.locator('.endpoint-current').count(), 1)
+}
 try {
   app = await _electron.launch(opts)
   page = await app.firstWindow()
@@ -35,7 +45,9 @@ try {
     const values = await page.locator(selector).evaluate(el => Array.from(el.options, option => option.value))
     assert.deepEqual(values.filter(id => id.startsWith('gpt-image-')), expected, selector)
   }
-  await add('https://one.example.invalid/openai/v1', flare)
+  await page.locator('[name=image-tools-endpoint]').fill(`https://${resource}`)
+  await page.locator('.endpoint-path-note').filter({ hasText:'/openai/v1' }).waitFor()
+  await add(`https://${resource}`, flare)
   await page.getByRole('button',{ name:/^文生图：/ }).click()
   await page.getByLabel('输出质量', { exact:true }).selectOption('xhigh')
   await page.getByLabel('输出尺寸', { exact:true }).selectOption('3840x2160')
@@ -48,10 +60,19 @@ try {
   await connectionSettings(page)
   await click('新建')
   await add('https://two.example.invalid/openai/v1','gpt-image-2')
+  await connectionSettings(page)
+  const list = page.locator('.settings-profile-list')
+  await verifyGroups(list)
+  await list.locator('.settings-profile-item').filter({ hasText:sun }).click()
+  assert.match(await list.locator('[aria-pressed=true]').innerText(), /sunburst/)
+  assert.equal(await list.locator('[aria-pressed=true] .endpoint-current').count(), 0)
+  assert.equal(await list.locator(`[aria-label="${resource}"] .endpoint-add`).count(), 1)
+  if (process.env.STUDIO_QA_DIR) await page.locator('.settings-dialog').screenshot({ path:path.join(process.env.STUDIO_QA_DIR, 'endpoint-settings.png'), scale:'css' })
+  await click('关闭连接设置')
   await connectionMenu(page)
   const menu = page.locator('.endpoint-menu')
   assert.equal(await menu.locator('.endpoint-group').count(), 2)
-  assert.equal(await menu.locator('[aria-label="one.example.invalid/openai/v1"] button').count(),2)
+  await verifyGroups(menu)
   assert.ok(!(await menu.innerText()).includes('local-test-only'))
   if (process.env.STUDIO_QA_DIR) await menu.screenshot({ path:path.join(process.env.STUDIO_QA_DIR, 'endpoint-menu.png'), scale:'css' })
   for (const model of [flare,sun]) {

@@ -44,12 +44,17 @@ export function collectBuildInfo(root, options = {}) {
   const rawBranch = String(
     options.branch ??
     env.BUILD_GIT_BRANCH ??
-    (env.GITHUB_REF_TYPE === 'branch' ? env.GITHUB_REF_NAME : '') ??
+    (env.GITHUB_REF_TYPE === 'branch' ? env.GITHUB_REF_NAME : undefined) ??
     (hasGit ? gitOutput(root, ['rev-parse', '--abbrev-ref', 'HEAD']) : ''),
   ).trim()
   const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch : ''
 
   const buildTime = String(options.buildTime || env.BUILD_TIME || new Date().toISOString()).trim()
+  const activationOrigin = env.STUDIO_ACTIVATION_ORIGIN?.trim()
+  if (activationOrigin) {
+    const url = new URL(activationOrigin)
+    if (url.protocol !== 'https:' || url.origin !== activationOrigin) throw Error('激活地址须为 HTTPS 源，不含路径、凭据或查询参数')
+  }
   const verificationKey = env.STUDIO_LICENSE_PUBLIC_KEY?.trim()
   let licensePublicKey
   if (verificationKey) {
@@ -66,6 +71,7 @@ export function collectBuildInfo(root, options = {}) {
   }
 
   return {
+    ...(activationOrigin ? { activationOrigin } : {}),
     ...(preview ? { licensePreview: true } : {}),
     ...(licensePublicKey ? { licensePublicKey } : {}),
     name: pkg.name || 'image-studio',

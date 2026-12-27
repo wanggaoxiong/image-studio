@@ -69,9 +69,44 @@ async function desktop() {
     console.log('Desktop: Free → cancel → Pro → renew → reject invalid → Enterprise → restart OK')
   } finally { await app?.close() }
 }
+async function onlineDesktop(base, ops) {
+  const dir = join(tmp,'online'); await fs.mkdir(dir)
+  const opts = electronOptions(dir)
+  if (!opts.args.length) return // Packaged clients never accept an environment override.
+  Object.assign(opts.env,{STUDIO_ACTIVATION_ORIGIN:base,AZURE_OPENAI_BASE_URL:base,AZURE_OPENAI_API_KEY:'qa-only',STUDIO_OFFLINE:'0',IMAGE_STUDIO_MASTER_KEY:randomBytes(32).toString('hex')})
+  await ops.getByLabel('客户编号',{exact:true}).fill('online-QA')
+  await ops.getByLabel('新订单号').fill('QA-002')
+  await ops.getByLabel('授权方式').selectOption('online')
+  await click(ops,'创建订单')
+  await click(ops,'生成一次性激活码')
+  const status = ops.locator('.license-orders [role=status]').filter({hasText:'一次性激活码'})
+  const code = (await status.innerText()).split('：').at(-1)
+  let app
+  async function open() {
+    app = await pw._electron.launch(opts)
+    const page = await app.firstWindow(); observe(page)
+    await click(page,'系统与治理菜单'); await click(page,'版本与授权')
+    return page
+  }
+  try {
+    const page = await open()
+    await page.getByLabel('一次性激活码').fill(code); await click(page,'在线激活')
+    await page.locator('.edition-center h3').filter({hasText:'Local Pro'}).waitFor()
+    await click(ops,'查询最近 100 单'); await ops.getByText(/在线 1\/1 台/).waitFor()
+    await shot(ops,'devices')
+    await app.close(); app = null
+    const restarted = await open()
+    await restarted.locator('.edition-center h3').filter({hasText:'Local Pro'}).waitFor()
+    await shot(restarted,'online-pro')
+    await click(ops,'解绑设备'); await ops.getByText(/在线 0\/1 台/).waitFor()
+    await click(restarted,'刷新授权')
+    await restarted.locator('.edition-center h3').filter({hasText:'Local Free'}).waitFor()
+    console.log('Online: code → device → restart → remote unbind → Local Free OK')
+  } finally { await app?.close() }
+}
 async function cloud() {
   const data=join(tmp,'saas');await fs.mkdir(data)
-  const child=fork(join(root,'desktop/server.mjs'),[],{ cwd:root,env:{HOST:'127.0.0.1', PORT:'0',STUDIO_MODE:'saas',DATA_DIR:data,CONFIG_PATH:join(data,'config.json'),IMAGE_STUDIO_MASTER_KEY:randomBytes(32).toString('hex')} })
+  const child=fork(join(root,'desktop/server.mjs'),[],{ cwd:root,env:{HOST:'127.0.0.1', PORT:'0',STUDIO_MODE:'saas',PAYMENT_WEBHOOK_SECRET:randomBytes(32).toString('hex'),DATA_DIR:data,CONFIG_PATH:join(data,'config.json'),IMAGE_STUDIO_MASTER_KEY:randomBytes(32).toString('hex')} })
   let browser
   try {
     const [{readyPort}]=await once(child,'message',{signal:AbortSignal.timeout(10000)})
@@ -90,7 +125,24 @@ async function cloud() {
     assert.ok(resources.some(r=>r.startsWith('/ops/assets/')))
     assert.ok(!resources.some(r=>r.startsWith('/assets/') || r.startsWith('/api/web-projects')))
     await shot(page,'ops')
-    await click(page,'← 工作台'); await click(page,'系统与治理菜单'); await click(page,'版本与授权')
+    page.on('dialog', d => d.accept())
+    const workspace = page.getByLabel(/^客户空间/).first()
+    await workspace.selectOption({index:1})
+    await page.getByLabel('网关编号').fill('qa')
+    await page.getByLabel('每期金额（分）').fill('1000')
+    await click(page,'建立续费协议')
+    await page.getByText(/已结算 0 期/).waitFor()
+    await click(page,'停止接收续费')
+    await page.getByText(/已结算 0 期.*已停止/).waitFor()
+    console.log('Billing: agreement creation and cancellation OK')
+    await page.getByRole('tab',{name:/桌面授权/}).click()
+    await page.getByLabel('客户编号',{exact:true}).fill('QA')
+    await page.getByLabel('新订单号').fill('QA-001')
+    await click(page,'创建订单')
+    await page.getByText('待签发',{exact:true}).waitFor()
+    await shot(page,'orders')
+    await onlineDesktop(base,page)
+    await click(page,'← 工作台'); await click(page,'关闭连接设置'); await click(page,'系统与治理菜单'); await click(page,'版本与授权')
     const center=page.locator('.edition-center')
     await center.locator('h3').filter({hasText:'Cloud Pro'}).waitFor()
     await shot(page,'cloud-pro')

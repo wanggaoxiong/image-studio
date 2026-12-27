@@ -6,6 +6,7 @@
 // 4) Multi-round health & version verification after switch;
 // 5) Automatic rollback to `prevDigest` on probe failure + persistent `bad_digest` quarantine!
 
+import { availableReleases } from '../web/shared/releases.mjs'
 import { createServer, request as httpRequest } from 'node:http'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -253,13 +254,13 @@ export function createGuardianController(options = {}) {
       return releaseCache.payload
     }
     try {
-      const res = await fetchImpl(`https://api.github.com/repos/${repository}/releases?per_page=5`, {
+      const res = await fetchImpl(`https://api.github.com/repos/${repository}/releases?per_page=100`, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Image-Studio-Guardian/1.0' },
         signal: AbortSignal.timeout(6000),
       })
       if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`)
       const items = await res.json()
-      const releases = (Array.isArray(items) ? items : []).map((rel) => ({
+      const releases = (Array.isArray(items) ? items : []).filter(rel => !rel.draft).map((rel) => ({
         tag: rel.tag_name,
         name: rel.name || rel.tag_name,
         prerelease: Boolean(rel.prerelease),
@@ -392,9 +393,9 @@ export function createGuardianController(options = {}) {
     if (activeJobId) return { skipped: 'busy' }
     const rel = await checkLatestReleases({ force: true })
     if (!rel.ok || !rel.releases?.length) return { skipped: 'no_releases' }
-    const latest = rel.releases.find((r) => !r.prerelease)
-    if (!latest?.suggestedImage) return { skipped: 'no_image' }
-    if (latest.suggestedImage === state.currentDigest) return { skipped: 'up_to_date' }
+    const installed = state.currentDigest.split(':').at(-1)
+    const [latest] = availableReleases(rel.releases, installed)
+    if (!latest?.suggestedImage) return { skipped: 'no_verified_upgrade' }
     // Never re-enter a quarantined broken digest (prevents Watchtower-style infinite crash loop!)
     if (state.badDigests[latest.suggestedImage]) return { skipped: 'quarantined_bad_digest', digest: latest.suggestedImage }
     if (state.pending || state.manualReview) return { skipped: 'manual_review' }

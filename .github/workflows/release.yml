@@ -53,6 +53,9 @@ jobs:
           fi
           EXPECTED="v$(node -p "require('./package.json').version")"
           [[ "$TAG" == "$EXPECTED" ]] || { echo "Release tag must equal $EXPECTED"; exit 1; }
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-list -n 1 "$TAG")" == "$(git rev-parse HEAD)" ]] || { echo 'Tag points to a different commit'; exit 1; }
+          fi
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           if [[ "${TAG}" == *-* ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
@@ -123,6 +126,7 @@ jobs:
             platform: win
             arch: arm64
             targets: nsis
+    environment: release-signing
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -142,6 +146,14 @@ jobs:
           BUILD_GIT_TAG: ${{ needs.verify-and-source-bundle.outputs.release_tag }}
           STUDIO_LICENSE_PUBLIC_KEY: ${{ vars.STUDIO_LICENSE_PUBLIC_KEY }}
           STUDIO_MAC_IDENTITY: ${{ vars.STUDIO_MAC_IDENTITY }}
+          STUDIO_ACTIVATION_ORIGIN: ${{ vars.STUDIO_ACTIVATION_ORIGIN }}
+          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          WIN_CSC_LINK: ${{ matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.platform == 'mac' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_TEAM_ID || '' }}
         run: node scripts/project-tools.mjs pack --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --targets ${{ matrix.targets }} --skip-install
       - name: Collect release installer files
         shell: bash
@@ -255,7 +267,7 @@ jobs:
             echo 'Existing release found. Refusing to overwrite published or draft artifacts.'
             exit 1
           else
-            ARGS=(release create "${RELEASE_TAG}" release-upload/* --title "Image Studio ${RELEASE_TAG}" --notes-file release-notes.md)
+            ARGS=(release create "${RELEASE_TAG}" release-upload/* --target "$GITHUB_SHA" --title "Image Studio ${RELEASE_TAG}" --notes-file release-notes.md)
             if [[ "${IS_PRERELEASE}" == "true" ]]; then
               ARGS+=(--prerelease)
             fi

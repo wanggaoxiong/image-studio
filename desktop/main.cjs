@@ -42,6 +42,8 @@ app.setPath('userData', process.env.IMAGE_STUDIO_USER_DATA_DIR || process.env.IM
   preview ? 'image-studio-license-preview' : process.env.ELECTRON_START_URL ? 'image-studio-dev' : 'image-studio'))
 // Packaged builds trust only the verification key embedded at build time.
 const licensePublicKey = (app.isPackaged ? packagedInfo.licensePublicKey : process.env.STUDIO_LICENSE_PUBLIC_KEY) || ''
+const activationOrigin = (app.isPackaged ? packagedInfo.activationOrigin : process.env.STUDIO_ACTIVATION_ORIGIN) || ''
+let onlineLease = null
 const offlineFile = path.join(app.getPath('userData'), 'offline.enabled')
 const offline = process.env.STUDIO_OFFLINE === '1' || fs.existsSync(offlineFile)
 const history = createHistoryStore(app.getPath('userData'))
@@ -107,6 +109,7 @@ function startPackagedServer(reusePort = 0) {
     const masterKey = resolveDesktopMasterKey(app.getPath('userData'))
     const child = spawn(process.execPath, [serverScript], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', STUDIO_MODE: 'desktop', STUDIO_OFFLINE: offline ? '1' : '0', PORT: String(port),
+        STUDIO_ACTIVATION_ORIGIN: activationOrigin,
         STUDIO_LICENSE_PUBLIC_KEY: licensePublicKey,
         STUDIO_LICENSE_PREVIEW: preview ? '1' : '0',
         STATIC_DIR: app.isPackaged ? path.join(resources, 'web-dist') : path.join(resources, 'web/dist'),
@@ -119,6 +122,10 @@ function startPackagedServer(reusePort = 0) {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     serverProcess = child
+    onlineLease = null
+    child.on('message', message => {
+      if (serverProcess === child && message?.type === 'studio:lease') onlineLease = message.lease
+    })
     child.stdout.on('data', (chunk) => process.stdout.write(`[server] ${chunk}`))
     child.stderr.on('data', (chunk) => process.stderr.write(`[server] ${chunk}`))
     child.on('error', (error) => {
@@ -126,6 +133,7 @@ function startPackagedServer(reusePort = 0) {
     })
     child.on('exit', (code, signal) => {
       if (serverProcess !== child) return
+      onlineLease = null
       serverProcess = null
       serverPromise = null
       if (app.isQuitting || !ready) return
@@ -251,7 +259,8 @@ ipcMain.handle('studio:native', async (event, action, id) => {
   assertSender(event)
   const { desktopLicense } = await import('./lib/entitlements.mjs')
   const { productPolicy, requireFeature } = await import('./lib/product-policy.mjs')
-  const license = desktopLicense(app.getPath('userData'), licensePublicKey)
+  const { effectiveLicense } = await import('./lib/online-license.mjs')
+  const license = effectiveLicense(desktopLicense(app.getPath('userData'), licensePublicKey), onlineLease)
   // Permit cleanup of previously installed weights even after expiry.
   if (action !== 'remove') requireFeature(productPolicy({ mode: 'desktop', license }).native, '原生引擎需要有效的专业授权。')
   const engine = await import(pathToFileURL(path.join(__dirname, 'lib/native-engine.mjs')).href)

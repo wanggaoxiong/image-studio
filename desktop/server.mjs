@@ -1,4 +1,7 @@
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
+import { agreementFor, changeAgreement, settleCycle } from './lib/billing.mjs'
+import { onlineClient } from './lib/online-license.mjs'
+import { deviceRequest, licenseOrders, manageOrder } from './lib/license-orders.mjs'
 import { desktopLicense, enforcePeriod, renew, subscription } from './lib/entitlements.mjs'
 import { createLocalModels, generateLocal } from './providers/local.mjs'
 import { createLifecycle, deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
@@ -80,6 +83,14 @@ const deployment = deploymentChecks(process.env)
 if (process.env.STUDIO_STRICT_DEPLOY === '1' && !deployment.ok) throw new Error(deployment.errors.join('；'))
 if (existsSync(path.join(dataDir, '.snapshot-incomplete')) || existsSync(path.join(dataDir, 'studio-snapshot.json'))) throw new Error('请在新的恢复目录中启动，不可直接打开备份或未完成的副本。')
 const studioDb = createStudioDatabases(dataDir)
+const online = studioMode === 'desktop' && !offline && host === '127.0.0.1' && process.env.STUDIO_ACTIVATION_ORIGIN
+  ? onlineClient({root:dataDir, origin:process.env.STUDIO_ACTIVATION_ORIGIN, notify:lease => {
+      if (process.connected) process.send({type:'studio:lease',lease}, () => {})
+    }}) : null
+function currentLicense() {
+  const local = desktopLicense(dataDir,process.env.STUDIO_LICENSE_PUBLIC_KEY)
+  return online ? online.current(local) : local
+}
 const localModels = createLocalModels({ dataDir, studioMode, host, locked: lockServerConfig })
 const bootRecovery = studioDb.recoverInterruptedJobsOnBoot()
 let drainUntil = 0
@@ -454,12 +465,12 @@ function resolveSessionRuntimeOverride(runtimeConfig, sessionConnection) {
 }
 
 const maxBodyBytes = Number(process.env.MAX_BODY_BYTES || 128 * 1024 * 1024)
-async function readBody(request) {
+async function readBody(request, limit = maxBodyBytes) {
   const chunks = []
   let bytes = 0
   for await (const chunk of request) {
     bytes += chunk.length
-    if (bytes > maxBodyBytes) throw Object.assign(new Error('请求内容过大，请减少图片数量或尺寸。'), { status: 413 })
+    if (bytes > limit) throw Object.assign(new Error('请求内容过大，请减少图片数量或尺寸。'), { status: 413 })
     chunks.push(chunk)
   }
   return Buffer.concat(chunks).toString('utf8')
@@ -923,9 +934,10 @@ function assertServerConfigEditable(webAuth) {
 
 function currentProduct(auth, managementHost = false) {
   const period = isSaasMode && auth?.activeWorkspace ? subscription(studioDb.coreDb, auth.activeWorkspace.id) : null
-  const license = isAuthMode ? null : desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY)
+  const license = isAuthMode ? null : currentLicense()
   const policy = productPolicy({ mode: studioMode, auth, managementHost, period, license })
   if (!isAuthMode) {
+    if (online) policy.activation = online.state()
     policy.canImportLicense = Boolean(process.env.STUDIO_LICENSE_PUBLIC_KEY)
     policy.licensePreview = process.env.STUDIO_LICENSE_PREVIEW === '1'
   }
@@ -1419,6 +1431,12 @@ async function handleRequest(request, response) {
         sendJson(response, 401, { error: '支付回调签名校验未通过。' }); return
       }
       const payload = JSON.parse(rawBody || '{}')
+      if (payload.type?.startsWith?.('subscription.') || payload.agreementId != null) {
+        requireFeature(isSaasMode && !isOpsDomainReq && paymentWebhookSecret.length >= 32, '订阅回调仅支持已配置独立强密钥的 SaaS 工作台。')
+        const period = settleCycle(studioDb.coreDb,payload)
+        if (!period.duplicate) studioDb.recordBusinessEvent({traceId,actorId:'payment_webhook',eventName:'subscription_paid',entityId:payload.agreementId})
+        sendJson(response,200,period); return
+      }
       const outcome = studioDb.applyIdempotentPaymentWebhook({
         provider: payload.provider || 'stripe',
         externalEventId: payload.externalEventId || payload.id,
@@ -1657,6 +1675,16 @@ async function handleRequest(request, response) {
     if (isApiRequest && origin && trustedOrigins.has(origin)) response.allowedOrigin = origin
     if (request.method === 'OPTIONS') { sendJson(response, 204, {}); return }
 
+    // Native clients carry an opaque device credential, never browser cookies or an admin session.
+    if (isSaasMode && !isOpsDomainReq && !origin && requestPathname === '/api/activation' && request.method === 'POST') {
+      let input
+      try { input = JSON.parse(await readBody(request,4096)) }
+      catch (error) { sendJson(response,error.status || 400,{error:'设备请求格式无效'}); return }
+      const result = deviceRequest(studioDb.coreDb,input || {})
+      if (input.action !== 'refresh') studioDb.recordBusinessEvent({traceId,actorId:'desktop',eventName:`device_${input.action}`,entityId:result.deviceId || ''})
+      sendJson(response,200,result); return
+    }
+
     // 5. Session Bootstrap & Optional Access Passcode Gate
     if (request.method === 'GET' && requestPathname === '/api/session') {
       if (!validAccessToken(request.headers['x-studio-access-token'])) {
@@ -1759,6 +1787,11 @@ async function handleRequest(request, response) {
       return
     }
 
+    // When operations has a dedicated host, only that protected entry can claim the first account.
+    if (isSaasMode && opsAdminHost && request.method === 'POST' &&
+        requestPathname.startsWith('/api/auth/') && !authRbac.hasOwnerInitialized() && !(managementHost && requestPathname === '/api/auth/bootstrap-owner')) {
+      sendJson(response, 403, { error: '请先在独立运营后台初始化平台管理员。' }); return
+    }
     if (requestPathname === '/api/auth/bootstrap-owner' && request.method === 'POST') {
       if (!isAuthMode) throw Object.assign(new Error('仅 Web 团队或 SaaS 模式需要初始化超级管理员账号。'), { status: 400 })
       const body = await parseJsonBody(request)
@@ -3025,9 +3058,34 @@ async function handleRequest(request, response) {
         authRbac.assertPermission(webAuth, 'admin:console', { requirePlatformSuperadmin: isSaasMode })
       }
 
+      if (online && requestPathname === '/api/admin/activation' && request.method === 'POST') {
+        const {action,code} = await parseJsonBody(request)
+        await online.request(action,code)
+        sendJson(response,200,{product:product()}); return
+      }
+      if (isSaasMode && requestPathname === '/api/admin/licenses') {
+        const key = process.env.STUDIO_LICENSE_PUBLIC_KEY
+        if (request.method === 'GET') {
+          sendJson(response, 200, licenseOrders(studioDb.coreDb, key, parsedUrl.searchParams.get('q') || '')); return
+        }
+        if (request.method === 'POST') {
+          const input = await parseJsonBody(request)
+          const result = manageOrder(studioDb.coreDb, input, webAuth.user.id, key)
+          studioDb.recordBusinessEvent({ traceId, actorId:webAuth.user.id, eventName:`license_${input.action}`, entityId:input.orderId })
+          sendJson(response, 200, result); return
+        }
+      }
+      if (isSaasMode && requestPathname === '/api/admin/billing' && request.method === 'POST') {
+        const input = await parseJsonBody(request)
+        if (input.action !== 'stop') requireFeature(paymentWebhookSecret.length >= 32, '请先配置支付回调密钥')
+        const agreement = changeAgreement(studioDb.coreDb,input,webAuth.user.id)
+        studioDb.recordBusinessEvent({ traceId, actorId:webAuth.user.id, eventName:`billing_${input.action}`, entityId:agreement.id })
+        sendJson(response,200,agreement); return
+      }
       if (isSaasMode && requestPathname === '/api/admin/subscription') {
         if (request.method === 'GET') {
-          sendJson(response, 200, subscription(studioDb.coreDb, parsedUrl.searchParams.get('workspaceId') || '')); return
+          const id = parsedUrl.searchParams.get('workspaceId') || ''
+          sendJson(response, 200, { ...subscription(studioDb.coreDb,id), agreement:agreementFor(studioDb.coreDb,id), billingEnabled:paymentWebhookSecret.length >= 32 }); return
         }
         if (request.method === 'POST') {
           const period = renew(studioDb.coreDb, await parseJsonBody(request), webAuth.user.id)
@@ -3062,7 +3120,7 @@ async function handleRequest(request, response) {
         }
         const summary = operationSummary(studioDb.coreDb)
         const disk = statfsSync(dataDir)
-        sendJson(response, 200, { studioMode, offline, product: product(), canImportLicense: !isAuthMode && Boolean(process.env.STUDIO_LICENSE_PUBLIC_KEY), license: desktopLicense(dataDir, process.env.STUDIO_LICENSE_PUBLIC_KEY), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
+        sendJson(response, 200, { studioMode, offline, product: product(), canImportLicense: !isAuthMode && Boolean(process.env.STUDIO_LICENSE_PUBLIC_KEY), license: isAuthMode ? { status: 'community' } : currentLicense(), localEnabled: localModels.enabled, local: localModels.current, state: Date.now() < drainUntil ? 'maintenance' : lifecycle.state,
           version: (await readSystemVersionPayload()).version, uptime: Math.floor(process.uptime()),
           freeBytes: disk.bavail * disk.bsize, storage: blobStore.driver, queued: pendingJobWaiters.length,
           running: activeRunningJobs, limit: localModels.current?.kind === 'native' ? 1 : maxConcurrentJobs, summary, bootRecovery,
@@ -3353,7 +3411,7 @@ async function handleRequest(request, response) {
         // Standalone direct GitHub Release check when Guardian Sidecar is not attached
         const versionInfo = await readSystemVersionPayload()
         try {
-          const ghRes = await fetch(`https://api.github.com/repos/${versionInfo.repository}/releases?per_page=5`, {
+          const ghRes = await fetch(`https://api.github.com/repos/${versionInfo.repository}/releases?per_page=100`, {
             headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Image-Studio-Admin/1.0' },
             signal: AbortSignal.timeout(4800),
           })
@@ -3361,7 +3419,7 @@ async function handleRequest(request, response) {
           sendJson(response, 200, {
             ok: ghRes.ok,
             repository: versionInfo.repository,
-            releases: (Array.isArray(items) ? items : []).map((rel) => ({
+            releases: (Array.isArray(items) ? items : []).filter(rel => !rel.draft).map((rel) => ({
               tag: rel.tag_name,
               name: rel.name || rel.tag_name,
               prerelease: Boolean(rel.prerelease),
@@ -3465,7 +3523,7 @@ async function handleRequest(request, response) {
     }
     sendJson(response, status, {
       error: error.message || '服务异常',
-      ...(['RATES_UPDATED', 'INVALID_QUOTE', 'NO_VALID_IMAGES', 'DELIVERY_SAVE_FAILED'].includes(error.code)
+      ...(['UNBOUND','RATES_UPDATED', 'INVALID_QUOTE', 'NO_VALID_IMAGES', 'DELIVERY_SAVE_FAILED'].includes(error.code)
         ? { errorCode: error.code } : {}),
       ...(error.requiresPasswordChange ? { requiresPasswordChange: true } : {}),
       ...(error.retryAfterSec ? { retryAfterSec: error.retryAfterSec } : {}),
@@ -3516,6 +3574,11 @@ if (process.send) process.on('message', message => { if (message === 'studio:shu
 process.on('SIGTERM', shutdownCleanly)
 process.on('SIGINT', shutdownCleanly)
 
+if (online) {
+  const refresh = () => online.request('refresh').catch(() => {}) // Existing leases expire independently of refresh.
+  await refresh()
+  setInterval(refresh,120000).unref()
+}
 server.listen(port, host, () => {
   studioDb.recordBusinessEvent({ eventName: 'service_start' })
   const actualPort = server.address().port

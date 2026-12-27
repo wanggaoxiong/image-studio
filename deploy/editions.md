@@ -2,6 +2,8 @@
 
 版本号统一来自 package.json。仓库中无业务数据、签发私钥、模型权重或第三方引擎。运行 `npm run check` 后，`npm run bundle:source` 输出可编译源码，`npm run bundle:server` 输出附带 Web 静态资源的 Node 24 服务包。默认目标已存在则拒绝覆盖。解压后运行 `node scripts/verify-source.mjs` 核对清单；发行人身份另行验证。正式上线前应在预发环境演练迁移、恢复和模型调用。
 
+**2.1.0**：新增在线席位、桌面订单与支付后续期。优先阅读 [2.1 验收与上线交接](validation-2.1.md)，下文保留旧版签发与迁移说明。
+
 ## RC3 验收与发布边界
 
 **本机验收**：安装依赖、构建前端并准备 `tests/e2e` 后，执行 `npm run verify:commercial`。验证 Free → 取消 → Pro → 无效文件不覆盖 → Enterprise → 重启，及独立后台首次初始化、套餐变更与工作台权限。使用临时目录、合成订单和自动化文件选择，不访问真实项目。

@@ -8,7 +8,7 @@ const sharedDir = existsSync(path.join(__dirname, '../shared/provider-registry.m
   ? new URL('../shared/', import.meta.url)
   : new URL('../../web/shared/', import.meta.url)
 
-const { sanitizeExtraParams } = await import(new URL('provider-registry.mjs', sharedDir).href)
+const { sanitizeExtraParams, imageApiBaseUrl } = await import(new URL('provider-registry.mjs', sharedDir).href)
 const { getModelCapabilities, parseDimensions } = await import(new URL('model-capabilities.mjs', sharedDir).href)
 
 const DEFAULT_PREVIEW_IMAGE_API_VERSION = '2025-04-01-preview'
@@ -198,7 +198,10 @@ export function classifyUpstreamError(statusCode, data = {}, fallbackMessage = '
 function createUpstreamHttpError(providerLabel, response, data) {
   const message = data?.error?.message || data?.message || data?.detail || data?.raw || `${providerLabel} 请求失败: ${response.status}`
   const meta = classifyUpstreamError(response.status, data, message)
-  return Object.assign(new Error(message), {
+  const detail = providerLabel === 'Azure' && response.status === 404 && meta.statusCategory === 'client_or_config_error'
+    ? `Azure 未找到资源（404）。请核对端点地址，以及该资源中的实际部署名称。${message}`
+    : message
+  return Object.assign(new Error(detail), {
     ...meta,
     status: meta.statusCategory === 'content_filter' ? 422 : (response.status === 429 ? 429 : 502),
   })
@@ -229,7 +232,7 @@ export function buildAuthHeaders(runtimeConfig) {
 }
 
 function buildStandardEndpoint(pathname, runtimeConfig) {
-  const baseUrl = String(runtimeConfig.baseUrl || '').trim().replace(/\/+$/, '')
+  const baseUrl = imageApiBaseUrl(runtimeConfig)
   const url = new URL(`${baseUrl}${pathname}`)
   const isV1 = /\/v1\/?$/.test(baseUrl)
   if (runtimeConfig.apiVersion && !isV1) {
@@ -315,7 +318,7 @@ async function runOpenAiCompatibleGenerate(runtimeConfig, payload, options = {})
 
 function shouldTryAlternateAzureEdit(runtimeConfig, response, data) {
   if (runtimeConfig.capabilityModel !== 'gpt-image-2') return false
-  if (!/\/openai\/v1\/?$/.test(String(runtimeConfig.baseUrl || ''))) return false
+  if (!/\/openai\/v1$/.test(imageApiBaseUrl(runtimeConfig))) return false
   if (!response || response.ok) return false
   const message = JSON.stringify(data || {}).toLowerCase()
   if (message.includes('content_filter') || message.includes('content policy') || message.includes('safety system') || message.includes('responsible ai')) {
@@ -381,7 +384,7 @@ async function runOpenAiCompatibleEdit(runtimeConfig, payload, options = {}) {
 
   const isGptImage2OnAzureV1 =
     runtimeConfig.capabilityModel === 'gpt-image-2' &&
-    /\/openai\/v1\/?$/.test(String(runtimeConfig.baseUrl || ''))
+    /\/openai\/v1$/.test(imageApiBaseUrl(runtimeConfig))
 
   const attempts = isGptImage2OnAzureV1
     ? [
@@ -617,7 +620,7 @@ export async function probeProviderConnection(runtimeConfig, options = {}) {
   const headers = buildAuthHeaders(runtimeConfig)
   const provider = String(runtimeConfig.provider || 'azure-openai').trim()
 
-  const probeUrl = buildStandardEndpoint(provider === 'bfl-flux' ? '/models' : '/models', runtimeConfig)
+  const probeUrl = buildStandardEndpoint('/models', runtimeConfig)
   let response
   try {
     response = await safeUpstreamFetch(probeUrl, {

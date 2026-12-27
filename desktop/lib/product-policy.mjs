@@ -43,7 +43,7 @@ export function checkGeneration(policy, body, route, engine) {
   }
 }
 
-const desktopService = new Set(['local-model','service','service-audit','releases'])
+const desktopService = new Set(['activation','local-model','service','service-audit','releases'])
 const privateService = new Set(['service','service-audit','overview','ledger.csv','telemetry','upgrade','rollback','releases'])
 export function allowAdminRoute(policy, route) {
   const action = route.slice('/api/admin/'.length)

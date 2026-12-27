@@ -16,3 +16,6 @@
 .edition-center footer { flex-wrap:wrap; margin-top:20px; }
 .edition-center footer:empty { display:none; }
 .edition-center footer button { flex:1 0 auto; min-height:40px; font-size:13px; }
+.edition-center .online-seat { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.edition-center .online-seat :is(h4,p) { flex-basis:100%; }
+.edition-center .online-seat input { flex:1; min-width:150px; }
