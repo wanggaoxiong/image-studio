@@ -1,0 +1,27 @@
+# Standalone, preloaded image. No registry pull, external storage or auto-updater.
+services:
+  studio:
+    image: ${IMAGE_STUDIO_IMAGE:?Specify the locally loaded release image}
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 40s
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:${PORT:-8798}:8798"]
+    volumes:
+      - ${STUDIO_DATA_VOLUME:?Specify a persistent data directory}:/data
+    environment:
+      STUDIO_MODE: web
+      DATA_DIR: /data
+      STUDIO_STRICT_DEPLOY: '1'
+      IMAGE_STUDIO_MASTER_KEY: ${IMAGE_STUDIO_MASTER_KEY:?Provide the existing master key}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:?Set the private Studio host}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set the private Studio origin}
+      LOCK_SERVER_CONFIG: '1'
+      ALLOW_SESSION_BYOK: '0'
+      STUDIO_ENTERPRISE_IMAGES_URL: ${STUDIO_ENTERPRISE_IMAGES_URL:?Set a trusted HTTPS Images gateway ending in /v1}
+      STUDIO_ENTERPRISE_MODEL: ${STUDIO_ENTERPRISE_MODEL:?Set the private model name}
+      STUDIO_ENTERPRISE_TOKEN: ${STUDIO_ENTERPRISE_TOKEN:-}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-2}

@@ -1,0 +1,5 @@
+.license-orders { overflow-wrap:anywhere; }
+.license-orders .order-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:10px; }
+.license-orders p { color:var(--muted); font-size:13px; }
+.license-orders input { min-width:0; max-width:100%; }
+.license-orders .order-actions:empty { display:none; }

@@ -1,0 +1,14 @@
+.workflow-dialog.service-center { width:min(670px,94vw); max-height:88dvh; overflow:auto; display:block; padding:22px; }
+.service-center header,.service-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.service-center h2,.service-center h3 { margin:0; }
+.service-center p { font-size:13px; line-height:1.6; margin:8px 0; overflow-wrap:anywhere; }
+.service-center fieldset { border:1px solid #8696ac55; border-radius:14px; margin:16px 0 0; padding:14px; min-width:0; }
+.service-center label { display:grid; gap:4px; margin:10px 0; font-size:13px; }
+.service-center :is(select,input,button) { font:inherit; color:inherit; background:transparent; border:1px solid #8798b05c; border-radius:9px; padding:8px 12px; min-width:0; max-width:100%; }
+.service-actions { justify-content:flex-start; margin-top:12px; }
+.service-actions button:not(:disabled):hover { background:#4783fa1a; }
+.service-actions button:disabled { opacity:.5; }
+.service-center [role=alert] { color:#be542b; }
+.service-stats { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); margin:18px 0; }
+.service-stats div { background:#779bc516; display:grid; gap:5px; padding:14px; border-radius:12px; }
+.service-stats strong { font-size:18px; font-variant-numeric:tabular-nums; }

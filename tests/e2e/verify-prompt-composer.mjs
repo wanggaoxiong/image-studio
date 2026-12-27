@@ -16,6 +16,7 @@ try{
   await start();await page.getByRole('button',{name:'新建项目开始',exact:true}).click()
   await page.getByLabel('Endpoint',{exact:true}).fill('https://example.invalid/openai/v1');await page.getByLabel('API Key',{exact:true}).fill('ISOLATED-FAKE-KEY');await page.getByRole('button',{name:'保存并设为当前',exact:true}).click()
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1240,820))
+  await page.getByRole('button',{name:'图生图与图像编辑'}).click()
   for(const label of ['抠图去背景','抠图并重设计','局部修复','文生图']){
     await page.getByRole('button',{name:new RegExp(`^${label}：`)}).click()
     await page.locator('.task-panel').evaluate(el=>{el.scrollTop=0})
@@ -66,7 +67,7 @@ try{
   await page.getByRole('button',{name:'开始文生图',exact:true}).click();await until(()=>requests.length===1)
   assert.equal(await page.getByRole('textbox',{name:'提示词',exact:true}).getAttribute('readonly'),'')
   assert.equal(await page.getByRole('button',{name:'工作模板',exact:true}).isDisabled(),true)
-  await page.getByRole('button',{name:'展开编辑',exact:true}).click();assert.equal(await page.getByRole('textbox',{name:'完整提示词',exact:true}).getAttribute('readonly'),'');await page.getByRole('button',{name:'完成编辑',exact:true}).click()
+  await page.getByRole('button',{name:'展开编辑',exact:true}).click();assert.equal(await page.getByRole('textbox',{name:'完整提示词',exact:true}).getAttribute('readonly'),'');await page.getByRole('button',{name:'关闭',exact:true}).click()
   release();release=null;await until(async()=>await page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled());assert.deepEqual(errors,[])
   console.log(JSON.stringify({passed:true,userData,small,checks:['prompt visible and >=190px at 1240x820','templates hidden until requested','browse/cancel preserve prompt','focus returns after apply/close','large live editor and save/Escape/restart preserve text','template import validation retained','no generation from template/editor actions','submitted prompt read-only; large editor can inspect']},null,2))
 }catch(error){if(page&&!page.isClosed())await page.screenshot({path:path.join(output,'prompt-first-failure.png'),scale:'css'}).catch(()=>{});throw error}finally{release?.();if(app)await app.close().catch(()=>{})}

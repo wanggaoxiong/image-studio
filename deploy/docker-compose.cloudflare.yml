@@ -1,0 +1,77 @@
+# Image Studio — Production Cloudflare Zero-Port SaaS Stack (single SQLite writer)
+# Usage:
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.cloudflare.yml up -d
+#
+# Architecture Guarantees:
+# 1) ZERO host inbound ports exposed (`ports: !reset []`) — all public traffic enters via outbound QUIC Cloudflare Tunnel;
+# 2) Multi-domain Host routing (`app.yourdomain.com`, `s.yourdomain.com`, `ops.yourdomain.com`) isolated at application layer;
+# 3) `guardian-sidecar` is the SINGLE upgrade authority via scoped `docker-socket-proxy` (prevents Watchtower split-brain loops);
+# 4) `BlobStore` + optional Cloudflare R2 (`R2_*`) replicates new project assets and job images; the local volume is still required.
+
+services:
+  image-studio:
+    ports: !reset []
+    environment:
+      STUDIO_MODE: "${STUDIO_MODE:-saas}"
+      STUDIO_STRICT_DEPLOY: "1"
+      TRUST_CLOUDFLARE_TUNNEL: "1"
+      APP_PUBLIC_HOST: "${APP_PUBLIC_HOST:-}"
+      SHARE_PUBLIC_HOST: "${SHARE_PUBLIC_HOST:-}"
+      OPS_ADMIN_HOST: "${OPS_ADMIN_HOST:-}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+    networks:
+      - studio-internal
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: image-studio-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      POST: "1"
+      PRIVILEGED: "0"
+      VOLUMES: "0"
+      AUTH: "0"
+      SECRETS: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - studio-control
+    read_only: true
+    tmpfs:
+      - /run:size=16m
+      - /tmp:size=16m
+
+  guardian-sidecar:
+    environment:
+      GUARDIAN_UPGRADES_ENABLED: "1"
+      DOCKER_API_URL: "http://docker-socket-proxy:2375"
+      GUARDIAN_TARGET_CONTAINER: "image-studio"
+      GUARDIAN_AUTO_POLL_RELEASE: "${GUARDIAN_AUTO_POLL_RELEASE:-0}"
+    networks:
+      - studio-internal
+      - studio-control
+    depends_on:
+      - image-studio
+      - docker-socket-proxy
+
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    container_name: image-studio-cloudflared
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Please set CLOUDFLARE_TUNNEL_TOKEN in .env}"
+    networks:
+      - studio-internal
+    depends_on:
+      - image-studio
+
+networks:
+  studio-internal:
+    driver: bridge
+  studio-control:
+    driver: bridge
+    internal: true

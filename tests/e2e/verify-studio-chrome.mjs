@@ -35,16 +35,17 @@ try{
   const png=await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=300;const context=canvas.getContext('2d');context.fillStyle='#396f8d';context.fillRect(30,30,140,240);return canvas.toDataURL()})
   await page.getByRole('button',{name:/^文生图：/}).click();await page.route('**/api/images/generate',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({images:[{dataUrl:png}]})}));await page.getByRole('button',{name:'开始文生图',exact:true}).click();await page.locator('.completion-notice').waitFor();await settled()
   await page.getByRole('button',{name:'知道了',exact:true}).click();await page.getByRole('button',{name:'导出 ⌄',exact:true}).click()
-  for(const name of ['下载原始结果','打包当前原图+结果','交付导出'])assert.equal(await page.getByRole('button',{name,exact:true}).isEnabled(),true)
-  await page.getByRole('button',{name:'交付导出',exact:true}).click();await page.getByRole('dialog',{name:'交付导出'}).waitFor();await page.keyboard.press('Escape')
-  await workAction(page,'清空历史');await page.getByRole('button',{name:'保留历史',exact:true}).click();assert.equal(await page.locator('.compare-pane img').count(),1)
+  for(const name of [/^下载高清成片/,/^导出轻量网页图/,/^导出电商通用图/,/^批量交付与规格排版/])assert.equal(await page.getByRole('button',{name}).isEnabled(),true)
+  assert.equal(await page.getByRole('button',{name:/^打包原图/}).count(),0) // Text-only tasks have no source image.
+  await page.getByRole('button',{name:/^批量交付与规格排版/}).click();await page.getByRole('dialog',{name:'批量交付与规格导出'}).waitFor();await page.keyboard.press('Escape')
+  await workAction(page,'清空历史');await page.getByRole('dialog',{name:'清空历史确认'}).getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.locator('.compare-pane img').count(),1)
   await workAction(page,'清空历史');await page.getByRole('button',{name:'确认移入最近删除',exact:true}).click();await settled();await workAction(page,'版本 / 最近删除');await page.getByRole('button',{name:'最近删除（1）',exact:true}).click();await page.getByRole('button',{name:'恢复结果',exact:true}).click();await page.keyboard.press('Escape');await settled()
   // Force a stale revision to verify save errors remain visible, not transient toasts.
   const records=await page.evaluate(()=>window.desktopBridge.projects.list()),id=records[0].id
   await page.evaluate(async id=>{const record=await window.desktopBridge.projects.load(id);await window.desktopBridge.projects.save({...record,name:'外部较新版本'})},id)
-  await page.locator('.prompt-field textarea').fill('触发过期版本保存检查');await page.locator('.project-error-banner').waitFor();assert.match(await page.locator('.project-error-banner').innerText(),/项目已被更新/);await page.screenshot({path:path.join(output,'studio-save-error.png'),scale:'css'})
+  await page.locator('.prompt-field textarea').fill('触发过期版本保存检查');await page.locator('.project-error-banner').waitFor();assert.match(await page.locator('.project-error-banner').innerText(),/另一窗口.*新保存记录/);await page.screenshot({path:path.join(output,'studio-save-error.png'),scale:'css'})
   // Reload uses the newer disk record. Ordinary recovery shrinks to a timed inline hint.
-  await page.reload();await page.locator('.recovery-toast').waitFor();const before=(await layout()).bar;await page.locator('.recovery-toast').waitFor({state:'hidden',timeout:7000});assert.equal((await layout()).bar,before);await settled()
+  await page.getByRole('button',{name:'加载最新已存版'}).click();await page.locator('.project-error-banner').waitFor({state:'hidden'});await page.reload();await page.locator('.recovery-toast').waitFor();const before=(await layout()).bar;await page.locator('.recovery-toast').waitFor({state:'hidden',timeout:7000});assert.equal((await layout()).bar,before);await settled()
   await saveProject(page);await settled();await stop()
   const interruptedId=randomUUID()
   await createHistoryStore(path.join(userData,'projects',interruptedId),{filename:'project.json',assetDirectory:'assets'}).save([{id:interruptedId,version:1,revision:1,name:'中断任务恢复检查',updatedAt:new Date(Date.now()+60000).toISOString(),workspace:{schemaVersion:1,taskStatus:'running',workflow:'generate',prompt:'恢复任务',history:[],subjectRuns:{__general__:{outcomes:{one:{status:'running',label:1},two:{status:'pending',label:2}},progress:{total:2,completed:0,failed:0,running:1}}}}}])

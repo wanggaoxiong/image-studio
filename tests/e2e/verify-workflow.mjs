@@ -3,7 +3,8 @@ import {openTemplates,closeTemplates,projectMenu,projectAction,renameProject,sav
 // Install optional test tools with npm run setup:e2e; run npm run verify:workflow.
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
-import {mkdtemp,readFile,mkdir} from 'node:fs/promises'
+import {licenseFixture} from '../fixtures/license.mjs'
+import {mkdtemp,readFile,mkdir,writeFile} from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import {root,loadPlaywright,electronOptions,browserOptions} from './runtime.mjs'
@@ -11,9 +12,13 @@ const pw=await loadPlaywright()
 const JSZip=createRequire(path.join(root,'web/package.json'))('jszip')
 const userData=await mkdtemp(path.join(os.tmpdir(),'image-new-workflow-e2e-'))
 const output=path.join(root,'output/verification');await mkdir(output,{recursive:true})
+const pro=licenseFixture()
+await writeFile(path.join(userData,'studio-license.json'),pro.issue())
 let app,page;const errors=[]
 const start=async()=>{
-  app=await pw._electron.launch(electronOptions(userData))
+  const opts=electronOptions(userData)
+  opts.env.STUDIO_LICENSE_PUBLIC_KEY=pro.key
+  app=await pw._electron.launch(opts)
   page=await app.firstWindow();page.setDefaultTimeout(10000);page.on('pageerror',error=>errors.push(error.message))
   await page.locator('.studio-appbar .project-switcher').waitFor()
 }
@@ -62,16 +67,16 @@ try {
   assert.ok(project.workspace.history[0].parentResultId)
   await page.getByRole('button',{name:'验收查看',exact:true}).click()
   await until(async()=>(await page.locator('.inspection-dialog footer').innerText()).includes('300 × 400 px'))
-  assert.match(await page.locator('.inspection-dialog footer').innerText(),/有透明像素/)
-  await page.getByRole('button',{name:'同步双图',exact:true}).click();await page.getByRole('button',{name:'100%',exact:true}).click()
-  await page.getByLabel('预览背景').selectOption('black')
+  assert.match(await page.locator('.inspection-dialog footer').innerText(),/含透明像素/)
+  await page.getByRole('button',{name:'并排双图',exact:true}).click();await page.getByRole('button',{name:'100%',exact:true}).click()
+  await page.getByLabel('预览底色').selectOption('black')
   const bounds=await page.locator('.inspection-stage').boundingBox();await page.mouse.move(bounds.x+180,bounds.y+180);await page.mouse.down();await page.mouse.move(bounds.x+220,bounds.y+210);await page.mouse.up()
   const transforms=await page.locator('.inspection-stage img').evaluateAll(nodes=>nodes.map(node=>node.style.transform));assert.equal(transforms[0],transforms[1])
   await page.screenshot({path:path.join(output,'workflow-inspection.png'),scale:'css'})
-  await page.getByRole('button',{name:'滑杆对比',exact:true}).click();await page.getByRole('slider',{name:'对比滑杆'}).press('End');assert.equal(await page.getByRole('slider',{name:'对比滑杆'}).inputValue(),'100')
+  await page.getByRole('button',{name:'滑杆对比',exact:true}).click();await page.getByRole('slider',{name:'左右对比分界手柄'}).press('End');assert.equal(await page.getByRole('slider',{name:'左右对比分界手柄'}).getAttribute('aria-valuenow'),'98')
   await page.keyboard.press('Escape');assert.equal(await page.locator('#app').evaluate(node=>node.inert),false)
-  await workAction(page,'交付导出');const dialog=page.getByRole('dialog',{name:'交付导出',exact:true})
-  await dialog.getByLabel('导出保存方式',{exact:true}).selectOption('zip');await dialog.getByRole('button',{name:'当前任务全部成功项',exact:true}).click();await dialog.getByLabel('统一尺寸、居中和留白',{exact:true}).check()
+  await workAction(page,'交付导出');const dialog=page.getByRole('dialog',{name:'批量交付与规格导出',exact:true})
+  await dialog.getByLabel('导出保存方式',{exact:true}).selectOption('zip');await dialog.getByRole('button',{name:'选当前组',exact:true}).click();await dialog.getByLabel('统一尺寸、居中和留白',{exact:true}).check()
   for(const [name,value] of [['画布宽','640'],['画布高','480'],['最小边距 px','40'],['可用区占比 %','100']])await dialog.getByLabel(name,{exact:true}).fill(value)
   const zipped=await captureDownload('delivery.zip',()=>dialog.getByRole('button',{name:'导出 4 项',exact:true}).click())
   const zip=await JSZip.loadAsync(zipped),manifest=JSON.parse(await zip.file('参数清单.json').async('string'));assert.equal(manifest.items.length,4)
@@ -81,20 +86,22 @@ try {
   const pixels=await page.evaluate(async src=>{const image=new Image();image.src=src;await image.decode();const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d');ctx.drawImage(image,0,0);const data=ctx.getImageData(0,0,c.width,c.height).data;let l=c.width,r=0,t=c.height,b=0;for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++)if(data[(y*c.width+x)*4+3]){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}return{l,r,t,b,alpha:data[3]}},delivered)
   assert.deepEqual(pixels,{l:176,r:463,t:40,b:439,alpha:0})
   await page.screenshot({path:path.join(output,'workflow-export.png'),scale:'css'})
-  await dialog.getByRole('button',{name:'关闭导出',exact:true}).click()
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click()
   project=await save();assert.equal(project.workspace.history[0].afterUrl,result)
   await workAction(page,'版本 / 最近删除')
   await page.locator('.version-list article').first().getByRole('button',{name:'移入最近删除',exact:true}).click();await page.getByRole('button',{name:'最近删除（1）',exact:true}).click();await page.getByRole('button',{name:'恢复结果',exact:true}).click()
-  await page.getByRole('button',{name:'版本记录（5）',exact:true}).click()
+  await page.getByRole('button',{name:'全部版本（5）',exact:true}).click()
   const callsBeforeBranch=calls
-  await page.locator('.version-list article').first().getByRole('button',{name:'从此版继续分支',exact:true}).click();assert.equal(calls,callsBeforeBranch)
+  await page.locator('.version-list article').first().getByRole('button',{name:'转存为输入素材',exact:true}).click();assert.equal(calls,callsBeforeBranch)
   await page.getByRole('button',{name:'开始处理图片',exact:true}).click();await until(()=>calls===callsBeforeBranch+1);await until(async()=>await page.getByRole('button',{name:'开始处理图片',exact:true}).isEnabled())
   project=await save();assert.equal(project.workspace.history.length,6);assert.ok(project.workspace.history[0].parentResultId)
-  await page.getByRole('button',{name:'精修',exact:true}).click();const stage=page.locator('.feedback-stage').first();await stage.scrollIntoViewIfNeeded();const rect=await stage.boundingBox()
-  await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.5);await page.mouse.down();await page.mouse.move(rect.x+rect.width*.65,rect.y+rect.height*.6,{steps:5});await page.mouse.up();await until(async()=>await page.locator('.feedback-svg circle').count()===1)
-  await page.getByRole('button',{name:'撤销',exact:true}).click();assert.equal(await page.locator('.feedback-svg circle').count(),0)
-  await page.getByRole('button',{name:'重做',exact:true}).click();assert.equal(await page.locator('.feedback-svg circle').count(),1)
-  await page.getByRole('button',{name:'提交开始精修',exact:true}).click();await until(async()=>(await page.locator('.completion-notice').innerText()).includes('精修任务已结束'))
+  await page.getByRole('button',{name:'精修',exact:true}).click();await page.getByRole('button',{name:'画笔',exact:true}).click();const stage=page.locator('.studio-mask-stage').first();await stage.scrollIntoViewIfNeeded();const rect=await stage.boundingBox()
+  await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.5);await page.mouse.down();await page.mouse.move(rect.x+rect.width*.65,rect.y+rect.height*.6,{steps:5});await page.mouse.up();const refine=page.locator('.refine-submit-btn')
+  await until(()=>refine.isEnabled())
+  await page.getByTitle('撤销选区笔触',{exact:false}).click();assert.ok(await refine.isDisabled())
+  await page.getByTitle('重做选区笔触',{exact:false}).click();assert.ok(await refine.isEnabled())
+  await page.getByLabel('局部精修指令').fill('修复边缘')
+  await refine.click();await until(async()=>(await page.locator('.completion-notice').innerText()).includes('局部精修完成'))
   project=await save();assert.equal(project.workspace.history.length,7);assert.equal(project.workspace.history[0].parameters.promptMode,'refine');assert.ok(project.workspace.history[0].requestMaskUrl)
   await openTemplates(page);await page.getByLabel('选择工作模板',{exact:true}).selectOption('stickers');await page.getByRole('button',{name:'应用模板',exact:true}).click();await page.getByRole('button',{name:'确认替换并应用',exact:true}).click()
   assert.match(await page.locator('.prompt-field textarea').inputValue(),/发丝/)
@@ -104,14 +111,14 @@ try {
   assert.equal(recipeData.toString().includes('NO-REAL-CLOUD-KEY'),false)
   await page.getByLabel('导入工作模板文件',{exact:true}).setInputFiles({name:'recipes.json',mimeType:'application/json',buffer:recipeData});await until(async()=>(await page.locator('.template-panel [role=status]').innerText()).includes('已导入 1'))
   await closeTemplates(page);await workAction(page,'版本 / 最近删除');await page.locator('.version-list article').first().getByRole('button',{name:'移入最近删除',exact:true}).click()
-  await page.screenshot({path:path.join(output,'workflow-versions.png'),scale:'css'});await page.getByRole('button',{name:'关闭版本',exact:true}).click()
+  await page.screenshot({path:path.join(output,'workflow-versions.png'),scale:'css'});await page.getByRole('button',{name:'关闭',exact:true}).click()
   project=await save();assert.equal(project.workspace.trash.length,1);assert.equal((await page.evaluate(()=>window.desktopBridge.library.read())).templates.length,2)
   const exited=new Promise(resolve=>app.process().once('exit',resolve));await app.evaluate(({app})=>{setTimeout(()=>app.quit(),0)});await exited // exited by the save-before-close handshake
   await start();project=await save()
   assert.equal(project.workspace.history.length,6);assert.equal(project.workspace.trash.length,1);assert.equal((await page.evaluate(()=>window.desktopBridge.library.read())).templates.length,2)
   assert.ok(project.workspace.trash[0].requestMaskUrl);assert.equal(project.workspace.delivery.enabled,true)
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1240,820))
-  await workAction(page,'版本 / 最近删除');await page.getByRole('button',{name:'最近删除（1）',exact:true}).click();await page.getByRole('button',{name:'恢复结果',exact:true}).click();await page.getByRole('button',{name:'关闭版本',exact:true}).click()
+  await workAction(page,'版本 / 最近删除');await page.getByRole('button',{name:'最近删除（1）',exact:true}).click();await page.getByRole('button',{name:'恢复结果',exact:true}).click();await page.getByRole('button',{name:'关闭',exact:true}).click()
   const layout=await page.evaluate(()=>{const head=document.querySelector('.stage-head-stack').getBoundingClientRect(),body=document.querySelector('.compare-layout').getBoundingClientRect(),surface=document.querySelector('.compare-surface').getBoundingClientRect();return{headerBottom:head.bottom,bodyTop:body.top,surfaceHeight:surface.height}})
   assert.ok(layout.headerBottom<=layout.bodyTop,'Stage tools must not overlap the image comparison')
   assert.ok(layout.surfaceHeight>100,'Small-window preview must remain usable')

@@ -1,0 +1,73 @@
+# Azure Container Apps (ACA) Declarative Deployment Manifest for Image Studio
+# Uses System-Assigned Managed Identity, Azure Database for PostgreSQL Flexible Server, and Azure Blob Storage.
+location: eastasia
+type: Microsoft.App/containerApps
+name: image-studio-web
+identity:
+  type: SystemAssigned
+properties:
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: true
+      targetPort: 8798
+      transport: auto
+      allowInsecure: false
+    registries:
+      - server: ghcr.io
+        username: wanggaoxiong
+        passwordSecretRef: ghcr-pull-token
+    secrets:
+      - name: ghcr-pull-token
+        value: REPLACE_WITH_GHCR_READ_PAT_OR_KEYVAULT_REF
+      - name: master-key
+        value: REPLACE_WITH_32_BYTE_BASE64URL_KEY
+      - name: database-url
+        value: postgresql://studio_app@your-pg.postgres.database.azure.com:5432/imagestudio?sslmode=require
+  template:
+    scale:
+      minReplicas: 1
+      maxReplicas: 4
+      rules:
+        - name: http-concurrency
+          http:
+            metadata:
+              concurrentRequests: "30"
+    containers:
+      - name: image-studio
+        image: ghcr.io/wanggaoxiong/image-studio:stable
+        resources:
+          cpu: 1.0
+          memory: 2Gi
+        env:
+          - name: STUDIO_MODE
+            value: "web"
+          - name: HOST
+            value: "0.0.0.0"
+          - name: PORT
+            value: "8798"
+          - name: ALLOWED_HOSTS
+            value: "studio.yourdomain.com"
+          - name: IMAGE_STUDIO_MASTER_KEY
+            secretRef: master-key
+          - name: DATABASE_URL
+            secretRef: database-url
+          - name: ASSET_STORAGE
+            value: "azure-blob"
+          - name: AZURE_STORAGE_ACCOUNT
+            value: "yourimagestudiostorage"
+          - name: AZURE_STORAGE_CONTAINER
+            value: "studio-assets"
+          - name: AZURE_USE_MANAGED_IDENTITY
+            value: "1"
+        probes:
+          - type: Liveness
+            httpGet:
+              path: /api/health
+              port: 8798
+            periodSeconds: 15
+          - type: Readiness
+            httpGet:
+              path: /api/health
+              port: 8798
+            periodSeconds: 10

@@ -1,38 +1,28 @@
 // Verified against official OpenAI model pages and image-generation guide on 2026-09-16.
 // Azure deployment names may differ: persist capabilityModel separately from model.
-export const MODEL_IDS = [
-  'gpt-image-2.5-flare',
-  'gpt-image-2.5-sunburst',
-  'gpt-image-2',
-  'gpt-image-1.5',
-]
-export const BASE_SIZES = ['1024x1024', '1536x1024', '1024x1536']
-export const CUSTOM_LIMITS = {
-  step: 16, maxEdge: 3840, minPixels: 655360, maxPixels: 8294400, maxRatio: 3,
-  experimentalPixels: 2560 * 1440,
-}
-const largeSizes = [...BASE_SIZES, '1536x864', '864x1536', '2048x2048',
-  '2048x1152', '1152x2048', '2560x1440', '1440x2560', '3840x2160', '2160x3840']
+// Delegates canonical model capability definitions to web/shared/provider-registry.mjs.
+import {
+  ACTIVE_MODEL_IDS,
+  BASE_SIZES as REGISTRY_BASE_SIZES,
+  CUSTOM_LIMITS as REGISTRY_CUSTOM_LIMITS,
+  findModelDefinition,
+  resolveModelCapabilities,
+} from './provider-registry.mjs'
 
-export function canonicalModel(model = '') {
-  model = String(model || '').trim()
-  return MODEL_IDS.find((id) => model === id ||
-    new RegExp(`^${id.replaceAll('.', '\\.')}\\-\\d{4}-\\d{2}-\\d{2}$`).test(model)) || ''
+export const MODEL_IDS = [...ACTIVE_MODEL_IDS]
+export const BASE_SIZES = [...REGISTRY_BASE_SIZES]
+export const CUSTOM_LIMITS = REGISTRY_CUSTOM_LIMITS
+
+export function canonicalModel(model = '', customModels = []) {
+  return findModelDefinition(model, { includePlanned: false, customModels })?.id || ''
 }
 
-export function getModelCapabilities(model = '') {
-  const id = canonicalModel(model)
-  const is25 = id.startsWith('gpt-image-2.5-')
-  const customSize = is25 || id === 'gpt-image-2'
-  return {
-    id, known: Boolean(id), customSize, limits: CUSTOM_LIMITS,
-    transparent: is25 || id === 'gpt-image-1.5',
-    sizes: [...(customSize ? largeSizes : BASE_SIZES), 'auto'],
-    qualities: is25 ? ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] : ['auto', 'low', 'medium', 'high'],
-    defaultQuality: is25 ? 'auto' : id === 'gpt-image-2' ? 'low' : 'high',
-    label: id === 'gpt-image-2.5-flare' ? 'Flare · 快速创作'
-      : id === 'gpt-image-2.5-sunburst' ? 'Sunburst · 精细编辑' : id || '未识别模型',
+export function getModelCapabilities(model = '', customModels = []) {
+  if (model === 'studio-byom') return {
+    id: model, label: '自有推理 · 文生图', known: true, customSize: false, transparent: false,
+    sizes: [...BASE_SIZES, 'auto'], qualities: ['auto','low','medium','high'], defaultQuality: 'auto', limits: CUSTOM_LIMITS,
   }
+  return resolveModelCapabilities(model, customModels)
 }
 
 export function parseDimensions(size) {
@@ -40,9 +30,9 @@ export function parseDimensions(size) {
   return match ? { width: Number(match[1]), height: Number(match[2]) } : null
 }
 
-export function validateSize(model, size) {
+export function validateSize(model, size, customModels = []) {
   if (size === 'auto') return ''
-  const caps = getModelCapabilities(model)
+  const caps = getModelCapabilities(model, customModels)
   if (!caps.customSize) return BASE_SIZES.includes(size) ? '' : '当前模型仅支持标准尺寸或自动尺寸。'
   const dimensions = parseDimensions(size)
   if (!dimensions) return '请输入完整的宽度和高度。'
@@ -79,9 +69,9 @@ export function fitDimensions(width, height) {
   return best
 }
 
-export function validateImageOptions(model, payload) {
-  const caps = getModelCapabilities(model)
-  const error = validateSize(model, payload.size || '1024x1024')
+export function validateImageOptions(model, payload, customModels = []) {
+  const caps = getModelCapabilities(model, customModels)
+  const error = validateSize(model, payload.size || '1024x1024', customModels)
   if (error) return error
   if (!caps.qualities.includes(payload.quality || caps.defaultQuality)) return '当前模型不支持所选质量档位。'
   if (!['auto', 'transparent', 'opaque'].includes(payload.background || 'auto')) return '输出背景参数无效。'
@@ -89,11 +79,22 @@ export function validateImageOptions(model, payload) {
   return ''
 }
 
+// Compare slots may have different fallbacks. Quote exactly what the server will submit.
+export function resolveComparisonOptions(model, { size, quality, background }, customModels = []) {
+  const caps = getModelCapabilities(model, customModels)
+  const supported = caps.sizes.includes(size) || (caps.customSize && !validateSize(model, size, customModels))
+  return {
+    size: supported && size ? size : '1024x1024',
+    quality: caps.qualities.includes(quality) ? quality : caps.defaultQuality,
+    background: background === 'transparent' && !caps.transparent ? 'opaque' : (background || 'auto'),
+  }
+}
+
 // Switching a connection never rewrites a project's output settings.
-export function outputCompatibilityErrors(model, {size, quality, background, customSize = false}) {
-  const caps=getModelCapabilities(model),errors=[]
+export function outputCompatibilityErrors(model, {size, quality, background, customSize = false}, customModels = []) {
+  const caps=getModelCapabilities(model, customModels),errors=[]
   if(customSize && !caps.customSize)errors.push('当前模型不支持自定义尺寸，请手动选择标准尺寸或切换连接。')
-  else {const error=validateSize(model,size);if(error)errors.push(`尺寸：${error}`)}
+  else {const error=validateSize(model,size,customModels);if(error)errors.push(`尺寸：${error}`)}
   if(!caps.qualities.includes(quality))errors.push(`当前模型不支持质量 ${quality}，请手动选择支持的质量档位。`)
   if(background==='transparent' && !caps.transparent)errors.push('当前模型不支持透明背景，请手动选择其他背景或切换连接。')
   return errors

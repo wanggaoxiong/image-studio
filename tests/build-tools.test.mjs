@@ -129,14 +129,14 @@ test('release directory symlinks/junctions are rejected before output cleanup', 
 
 test('missing or empty current-run installers fail validation even with an unpacked app', t => {
   const dir = fixture(t)
-  fs.mkdirSync(path.join(dir, 'mac/Image New Studio.app'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'mac/Image Studio.app'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'empty.dmg'), '')
   assert.throws(() => verifyArtifacts(dir, { ...mac, targets: ['dmg'] }), /No nonempty/)
 })
 
 test('macOS artifact verification checks DMG and executable architecture', t => {
   const dir = fixture(t)
-  fs.mkdirSync(path.join(dir, 'mac/Image New Studio.app'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'mac/Image Studio.app'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'new.dmg'), 'disk image')
   const commands = []
   const artifacts = verifyArtifacts(dir, { ...mac, targets: ['dmg'] }, (command, args) => { commands.push([command, ...args]); return { stdout: 'x86_64\n' } })
@@ -150,7 +150,7 @@ test('Windows app PE machine must match requested architecture', t => {
   const dir = fixture(t), folder = path.join(dir, 'win-arm64-unpacked')
   fs.mkdirSync(folder)
   const exe = Buffer.alloc(128); exe.write('MZ'); exe.writeUInt32LE(80, 60); exe.writeUInt32LE(0x4550, 80); exe.writeUInt16LE(0xaa64, 84)
-  fs.writeFileSync(path.join(folder, 'Image New Studio.exe'), exe)
+  fs.writeFileSync(path.join(folder, 'Image Studio.exe'), exe)
   assert.ok(verifyArtifacts(dir, { platform: 'win', arch: 'arm64', targets: ['dir'] }).application.endsWith('.exe'))
   assert.throws(() => verifyArtifacts(dir, { platform: 'win', arch: 'x64', targets: ['dir'] }), /not x64/)
 })

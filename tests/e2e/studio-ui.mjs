@@ -7,6 +7,10 @@ export async function switchProject(page,id){await projectMenu(page);await page.
 export async function currentProjectId(page){await projectMenu(page);const id=await page.getByLabel('打开项目',{exact:true}).inputValue();await page.keyboard.press('Escape');return id}
 export async function connectionMenu(page){const trigger=page.locator('.appbar-right .connection-menu');if(await trigger.getAttribute('aria-expanded')!=='true')await trigger.click()}
 export async function connectionSettings(page){await connectionMenu(page);await page.getByRole('button',{name:'连接设置',exact:true}).click()}
-export async function workAction(page,name){if(name==='交付导出'||name==='下载原始结果'||name==='打包当前原图+结果')await page.getByRole('button',{name:'导出 ⌄',exact:true}).click();else await page.getByRole('button',{name:'更多操作',exact:true}).click();await page.getByRole('button',{name,exact:true}).click()}
+export async function workAction(page,name) {
+  const actions = {'交付导出':/^批量交付与规格排版/, '下载原始结果':/^下载高清成片/, '打包当前原图+结果':/^打包原图 \+ 成片对照/}
+  await page.getByRole('button',{name:actions[name] ? '导出 ⌄' : '更多操作',exact:true}).click()
+  await page.getByRole('button',{name:actions[name] || name,exact:!actions[name]}).click()
+}
 export async function openTemplates(page){if(!await page.getByRole('dialog',{name:'工作模板',exact:true}).count())await page.getByRole('button',{name:'工作模板',exact:true}).click();await page.getByRole('dialog',{name:'工作模板',exact:true}).waitFor()}
-export async function closeTemplates(page){if(await page.getByRole('dialog',{name:'工作模板',exact:true}).count())await page.getByRole('button',{name:'关闭模板',exact:true}).click()}
+export async function closeTemplates(page){if(await page.getByRole('dialog',{name:'工作模板',exact:true}).count())await page.getByRole('dialog',{name:'工作模板',exact:true}).getByRole('button',{name:'关闭',exact:true}).click()}

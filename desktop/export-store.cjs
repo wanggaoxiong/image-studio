@@ -19,7 +19,7 @@ function createExportStore() {
       if ([...sessions.values()].some(s => !s.finished)) throw new Error('已有文件导出进行中。')
       const root = await fs.realpath(parent)
       if (!(await fs.stat(root)).isDirectory()) throw new Error('请选择文件夹。')
-      const safe = String(name || 'Image-New').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 30).replace(/^\.+|[. ]+$/g, '') || 'Image-New'
+      const safe = String(name || 'Image-Studio').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 30).replace(/^\.+|[. ]+$/g, '') || 'Image-Studio'
       const directory = await fs.mkdtemp(path.join(root, `${safe}_交付_${new Date().toISOString().replace(/[:.]/g, '-')}_`))
       const stat = await fs.lstat(directory), id = randomUUID()
       for (const [key, value] of sessions) if (value.finished) sessions.delete(key)

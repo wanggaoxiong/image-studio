@@ -1,7 +1,7 @@
 import {projectMenu,projectAction,renameProject,saveProject,switchProject,currentProjectId,connectionMenu,connectionSettings,workAction} from './studio-ui.mjs'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
-import {mkdtemp,mkdir} from 'node:fs/promises'
+import {mkdtemp,mkdir,rm} from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import {root,loadPlaywright,electronOptions,browserOptions} from './runtime.mjs'
@@ -34,6 +34,7 @@ try{
   assert.equal(record.workspace.history[0].parameters.connection.model,'gpt-image-2');assert.equal(JSON.stringify(record.workspace.history[1]),oldResult);assert.equal(JSON.stringify(record.workspace.history).includes('NO-REAL-KEY'),false)
   await settings('gpt-image-1.5');assert.equal(await page.getByLabel('输出尺寸',{exact:true}).inputValue(),'__custom__');assert.match(await page.locator('.output-error').innerText(),/自定义/);await page.getByLabel('输出尺寸',{exact:true}).selectOption('1024x1024')
   await save();await projectAction(page,'新建项目');await settings('gpt-image-2.5-sunburst');await switchProject(page,a.id)
+  await page.locator('.project-current-name').filter({hasText:'Sunburst 旧项目'}).waitFor()
   await connectionMenu(page);await until(async()=>await page.locator('.connection-history-note').count()===1);assert.match(await page.locator('.connection-history-note').innerText(),/本次使用当前连接/);await page.keyboard.press('Escape');assert.equal(await page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled(),true)
   await page.getByRole('button',{name:'开始文生图',exact:true}).click();await until(()=>calls===3);await until(()=>page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled());record=await save();assert.equal(record.workspace.history[0].parameters.connection.model,'gpt-image-2.5-sunburst')
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1240,820));await page.screenshot({path:path.join(root,'output/verification/connection-info.png'),scale:'css'})
@@ -50,4 +51,4 @@ try{
   assert.equal(await page.locator('.project-connection-info').count(),0)
   assert.equal(await page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled(),true)
   assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,userData,calls,checks:['save, save-as-new and activate require no duplicate confirmation','unsupported values preserved','manual correction unblocks requests','old project mismatch nonblocking','historical connection snapshots unchanged']},null,2))
-}finally{if(app){const exited=new Promise(resolve=>app.process().once('exit',resolve));await app.evaluate(({app})=>{setTimeout(()=>app.quit(),0)}).catch(()=>{});await exited}}
+}finally{if(app){const exited=new Promise(resolve=>app.process().once('exit',resolve));await app.evaluate(({app})=>{setTimeout(()=>app.quit(),0)}).catch(()=>{});await exited}await rm(userData,{recursive:true,force:true})}

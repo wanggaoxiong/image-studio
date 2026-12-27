@@ -1,12 +1,70 @@
-# Image New Studio
+# Image Studio
 
-独立的 Electron + React 图片工作台，基于已核验的 Image Tools 源码继续开发。支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。
+**收到源码 ZIP？** 完整解压，双击 `Image-Studio/START_HERE.html`，按设备复制编译命令。也可阅读 [纯文本指南](START_HERE.md)。不需要再克隆仓库。
+
+独立的 Electron + React AI 图像生成、编辑与交付工作台，支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。三阶段架构演进蓝图见 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
+
+## 2.1.0 · 桌面授权和云端订阅
+
+[本机验收、预发和发行指南](deploy/validation-2.1.md) · [预发域名](deploy/domains.md) · [配置片段](deploy/listingworker.env.example)
+
+- **RC.4**：`npm run preview:ops` 独立运营后台与首次初始化，工作台和公开分享入口不代管平台权限。
+- **RC.5**：客户订单、离线导出、签名回验、下载与续期。私钥仅在签发机。
+- **RC.6**：统一 Stable / Beta 版本比较，桌面手动下载，服务端独立升级。
+- **2.0.0**：四产品共用版本和发布流程，正式发行要求签名、公证及平台验收。
+- **2.1.0**：在线激活、设备席位、解绑和续单，支付网关已结算回执驱动云端自动续期。数据库升级至 v11，先做备份。本地构建不代表已上线或发布。
+
+## 2.0.0-rc.3 · 版本与授权、独立运营前端
+
+- 系统 → 版本与授权：查看当前产品、可用权限和期限。仅带发行公钥的桌面包可导入或续期。Image Studio Preview 是隔离的限时验收包，不是正式客户授权。
+- `npm run build:web` 同时构建工作台和独立的运营前端；`npm run bundle:server` 生成完整运行包及可单独托管的 ops 静态包。仅 SaaS 平台运营账号可使用 `/ops/`。私有部署继续通过系统菜单管理成员和服务。
+- 打包、离线签发和上线检查详见 [部署与授权说明](deploy/editions.md)。预发环境使用 `npm run check:saas` 做只读检查。真实支付与商业签发由发行方在受控环境对接。
+
+## 2.0.0-rc.1 · 四种产品的候选版
+
+- **1.8.1**：官方 SVG、ICNS、ICO 与 PWA 图标统一；参数化标志默认跟随主色，可独立选色。品牌保存以写入回执为准。
+- **1.8.2**：桌面、SaaS、私有部署共享权益规则；个人外观不等于企业白标。系统菜单按授权与角色显示。
+- **1.8.3**：桌面支持签名授权离线导入、续期与过期回退。无发行方公钥的候选包只提供 Local Free。
+- **1.9.0**：私有部署成员与服务管理、企业空间品牌与 SSO、平台运营分离。
+- **2.0 候选版**：右上角按端点快速切换已保存部署，支持同端点添加模型及两种 2.6 兼容预设；正式构建增加签名校验。未签发商业授权、未完成跨平台签名验收前不可作为正式发行版。
+
+[授权与升级须知](deploy/editions.md) · [模型设置](docs/MODEL_CAPABILITIES.md) · [打包与验证](docs/BUILDING.md)
+
+## 1.8.0 · 本机推理与统一交付
+
+- **1.6.1–1.6.2**：系统 → 服务管理中心，检查队列、暂停接单、恢复服务、项目备份及纯本地策略。
+- **1.6.3–1.6.4**：本机 Images、ComfyUI 文生图，明确切换来源，停止不干扰其他用户，禁止自动切回平台模型。
+- **1.6.5–1.6.6**：签名授权、独立云端订阅、续期与只读导出；企业网关、离线部署模板和运维事件。
+- **1.7.0**：独立 Web/SaaS Node 24 运行包、源码和桌面发行校验。
+- **1.8.0**：接入用户安装的 stable-diffusion.cpp，校验模型和程序，按设备串行执行。非内置权重，不保证任意硬件或模型可用。
+
+请先看 [版本与部署指南](deploy/editions.md)。首次升级会自动迁移到数据库 v9，请按 [备份流程](deploy/operations.md) 先做离线备份。不要将老版本启动在新库上绕开订阅期管理。
+
+## 1.6.0 · SaaS 运维与恢复
+
+- **1.5.2**：系统菜单提供云端任务列表；丢回执只查单，未结算任务可以停止，重试需用户确认。
+- **1.5.3**：统一移动版与专业版的项目、排版和当前版本；星标定稿生成固定 PNG，审稿与导出复用同一快照。
+- **1.6.0**：持久任务结果按内容寻址存储；增加部署检查、可验证备份、升级前停写、版本匹配与回滚验证。仍为单写入实例，切换期间有维护窗口。
+
+[跨端操作与找回](docs/WORKFLOW_GUIDE.md) · [SaaS 升级与恢复手册](deploy/operations.md)。`npm run test:offline` 可在不监听端口的环境运行，`npm test` 包含真实本机 HTTP 测试。`npm run start:saas` 仅用于开发沙箱，不用于生产。
+
+## 1.5.1：按可交付图片结算
+
+平台池按提交时确认的单张报价和可取回的有效 PNG 张数结算。空结果不扣点；只交付部分时保留成功项、释放差额；超出订购数量的结果不交付、不加收。上游用量单独记录，不会变成额外扣款。自备密钥不扣平台算力，供应商仍可能计费。
+
+使用与升级说明见 [工作流指南](docs/WORKFLOW_GUIDE.md)。可在项目根目录运行以下离线回归，无需配置密钥或启动 HTTP 服务：
+
+```sh
+node --test tests/generation-settlement.test.mjs tests/generation-client.test.mjs
+```
 
 ## 快速开始
 
 开发需要 Node.js **22.12+**（建议 Node 24 LTS）及 npm。安装包用户不需要安装 Node。
 
 ```sh
+git clone https://github.com/wanggaoxiong/image-studio.git
+cd image-studio
 npm run install:desktop
 npm run install:web
 npm run dev
@@ -22,18 +80,44 @@ npm run dev
 
 ## 与旧版隔离
 
-| 项目 | 新版 |
+| 项目 | Image Studio（新版） |
 | --- | --- |
-| 名称 | Image New Studio |
-| 包名 | image-new-studio |
-| Bundle ID | com.ericwang.imagenew |
-| macOS 正式数据 | `~/Library/Application Support/image-new-studio/` |
-| macOS 开发版历史 | `~/Library/Application Support/image-new-studio-dev/` |
-| 开发 API 配置 | 本项目 `.local/image-new.config.json` |
+| 名称 | Image Studio |
+| 包名 | image-studio |
+| Bundle ID | com.wanggaoxiong.imagestudio |
+| GitHub 仓库 | `wanggaoxiong/image-studio` |
+| macOS 正式数据 | `~/Library/Application Support/image-studio/` |
+| macOS 开发版历史 | `~/Library/Application Support/image-studio-dev/` |
+| 开发 API 配置 | 本项目 `.local/image-studio.config.json` |
 
-Windows 数据在 Electron 的用户 AppData 目录下对应的独立子目录。正式版服务使用随机回环端口。自动化桌面验收可显式设置 `IMAGE_NEW_USER_DATA_DIR` 为临时目录，不会使用正式数据。
+Windows 数据在 Electron 的用户 AppData 目录下对应的独立子目录。正式版服务使用随机回环端口。自动化桌面验收可显式设置 `IMAGE_STUDIO_USER_DATA_DIR`（兼容 `IMAGE_NEW_USER_DATA_DIR`）为临时目录，不会使用正式数据。
 
-旧版 `image-tools-desktop` 的配置和历史**不会被自动读取、覆盖或删除**。复制不包含旧依赖、安装包、缓存、凭据或历史图片。需要旧数据时先另行备份，再做明确的迁移；不要把旧数据目录直接设置为新版 userData。
+旧版 `image-new-studio` / `image-tools-desktop` 的配置和历史**不会被自动读取、覆盖或删除**，但保留项目数据结构（`schemaVersion: 1`）兼容。
+
+## 版本元数据、最小源码包与自动发布（Phase 1）
+
+- **版本与构建面板**：点击顶部项目菜单 →「版本与构建」，可查看当前运行实例的 Version / Tag / Commit / 构建时间、GitHub Releases 与最小源码包下载链接，以及 Mac ARM64 / Mac Intel x64 / Windows x64 / Windows ARM64 / Ubuntu 自建的可复制编译命令。
+- **构建元数据**：`npm run generate:build-info`（已集成进 `npm run build:web` 与 `pack`）生成 `build-info.json` 并随桌面 `extraResources` 分发；只读接口 `GET /api/system/version` 受同源与会话 Token 保护且不含任何密钥。
+- **最小源码包**：运行 `npm run bundle:source`（`scripts/create-source-bundle.mjs`）生成最小可编译源码 ZIP 与 `.sha256` 校验文件，排除 `node_modules`、`release`、`output`、`.local`、`.git` 与 `docs/technical-assets`。
+- **四平台自动发布**：推送 `v*.*.*` Tag 或手动触发 `.github/workflows/release.yml` 即可自动校验单测、构建 macOS ARM64 / macOS x64 / Windows x64 / Windows ARM64 安装包与最小源码包、生成 `SHA256SUMS.txt` 并发布至 GitHub Release。
+
+## Ubuntu 服务器容器化 Web 部署与测试
+
+内置多架构（`linux/amd64` / `linux/arm64`）零运行时 npm 依赖的精简 `Dockerfile` 与加固 `docker-compose.yml`（非 root 运行、只读根文件系统、健康探针、严格 SSRF/IMDS 防护）：
+
+```sh
+git clone https://github.com/wanggaoxiong/image-studio.git
+cd image-studio
+cp .env.docker.example .env
+# 按需编辑 .env：
+# - 本机/SSH 隧道或 Nginx/Caddy 反代：保持 BIND_HOST=127.0.0.1
+# - 局域网/公网 IP 直测：设置 BIND_HOST=0.0.0.0、ALLOWED_HOSTS=<你的IP:8798或域名>、STUDIO_ACCESS_TOKEN=<强口令>
+# - 密钥支持双模式：可在 .env 填入 AZURE_OPENAI_*（并可设 LOCK_SERVER_CONFIG=1 锁死服务端配置），或在网页「连接设置」切换「仅当前会话生效（不落盘）」使用浏览器内存级 BYOK。
+docker compose up -d --build
+docker compose ps
+```
+
+> 同机混跑其他容器时，建议在 Ubuntu 宿主机阻断容器访问云主机元数据端点：`sudo iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP`。
 
 ## 输出参数
 
@@ -179,8 +263,10 @@ tests/                        能力、服务、历史与生命周期回归
 
 - 本地服务校验 Host / Origin / Fetch Metadata，敏感 API 需要会话 token；不再开放任意跨域读取。
 - 配置模板导出不包含 Key；导入后单独填写。模板重复项合并且保持活动环境。
-- 配置文件采用原子替换及 `0600` 权限，但 Key **仍是本机明文存储**，尚未接入系统钥匙串；本地恶意软件/同一 OS 用户不在会话防护边界内。
+- 配置文件采用原子替换及 `0600` 权限，新保存的密钥使用加密信封。桌面端优先使用系统 safeStorage 保护主密钥，不可用时可能回退到本地密钥文件；本地恶意软件/同一 OS 用户不在会话防护边界内。
 - 历史索引原子写入，上一份为 `.bak`；图片按内容哈希分离存储。损坏索引可恢复备份，无法恢复时暂停自动保存，不把错误静默当空历史。
 - 「清空历史」和删除结果均移入项目的「最近删除」，不会自动过期；可在版本面板恢复。不是安全擦除，尚未自动垃圾回收资产。
 - 桌面窗口重开复用服务；退出清理服务，父进程意外退出时子进程也会退出。
 - 不同于完整重写，本轮仅拆出了能力表、输出控件、请求客户端和历史存储；剩余较大的 App.jsx 可在后续按工作流逐步拆分。
+
+测试交接：[Ubuntu / Cloudflare Tunnel 准备](deploy/cloudflare-setup.md) · [微信支付离线演练、桌面签名及发行门槛](deploy/validation-2.1.md)。

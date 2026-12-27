@@ -1,6 +1,7 @@
 // Pure workflow rules shared by UI and regression tests. Never carry connection secrets.
 export const defaultDelivery = { enabled: false, trim: true, width: 1024, height: 1024, margin: 48, occupancy: 90, sizeMode: 'fixed', background: 'transparent', color: '#ffffff' }
-export function resultSource(item) { return item?.unformattedUrl || item?.afterUrl || '' }
+export function baseSource(item) { return item?.unformattedUrl || item?.afterUrl || '' }
+export function resultSource(item) { return item?.finalSnapshot ? item.finalSnapshot.afterUrl || '' : baseSource(item) }
 export function resolveDelivery(options, width, height) {
   const resolved = {...defaultDelivery, ...options}
   if (resolved.sizeMode === 'source') Object.assign(resolved, {width, height})
@@ -60,7 +61,7 @@ export function recipeSettings(input) {
   return result
 }
 export function importRecipes(input) {
-  if(!input || input.schemaVersion!==1 || !Array.isArray(input.recipes) || input.recipes.length>100)throw new Error('请选择 Image New 工作配方文件，最多 100 条。')
+  if(!input || input.schemaVersion!==1 || !Array.isArray(input.recipes) || input.recipes.length>100)throw new Error('请选择 Image Studio 工作配方文件，最多 100 条。')
   return input.recipes.map(item=>{
     if(typeof item.name!=='string' || !item.name.trim() || !item.settings)throw new Error('配方名称或参数不完整。')
     const settings=recipeSettings(item.settings)

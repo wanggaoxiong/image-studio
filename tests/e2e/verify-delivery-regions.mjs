@@ -58,7 +58,7 @@ try{
   const boxes=await page.locator('.compare-pane .compare-surface').evaluateAll(nodes=>nodes.map(n=>({top:n.getBoundingClientRect().top,bottom:n.getBoundingClientRect().bottom})))
   assert.ok(Math.abs(boxes[0].top-boxes[1].top)<1&&Math.abs(boxes[0].bottom-boxes[1].bottom)<1)
   await page.screenshot({path:path.join(output,'studio-symmetric-comparison.png'),scale:'css'})
-  await workAction(page,'交付导出');const dialog=page.getByRole('dialog',{name:'交付导出',exact:true}),delivery=dialog.locator('.delivery-settings'),preview=dialog.getByLabel('交付预览',{exact:true})
+  await workAction(page,'交付导出');const dialog=page.getByRole('dialog',{name:'批量交付与规格导出',exact:true}),delivery=dialog.locator('.delivery-settings'),preview=dialog.getByLabel('交付预览',{exact:true})
   assert.equal(await dialog.getByLabel('导出保存方式',{exact:true}).inputValue(),'files')
   assert.equal(await delivery.getByLabel('统一尺寸、居中和留白',{exact:true}).isChecked(),false)
   await dialog.getByLabel('导出保存方式',{exact:true}).selectOption('zip')
@@ -76,7 +76,7 @@ try{
   assert.deepEqual(await rawZip.file(rawManifest.items[0].filename).async('nodebuffer'),Buffer.from(generated.split(',')[1],'base64'))
   // Remember an invalid draft; it only affects export, never generation.
   await delivery.getByLabel('统一尺寸、居中和留白',{exact:true}).check();await delivery.getByLabel('画布宽',{exact:true}).fill('0');await until(async()=>(await preview.innerText()).includes('预览失败'))
-  await dialog.getByRole('button',{name:'关闭导出',exact:true}).click()
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click()
   const originalFile=await download(()=>workAction(page,'下载原始结果'));assert.deepEqual(dimensions(originalFile),{width:600,height:800})
   await row(2).getByRole('button',{name:'重试 / 处理',exact:true}).click();await until(async()=>await row(2).getByRole('button',{name:'重新生成',exact:true}).isEnabled())
   assert.equal(requests.length,2);assert.ok(!JSON.stringify(requests[1]).includes('只保留红色横向商品'))
@@ -86,6 +86,7 @@ try{
   // Transparent source: local crop is explicitly identified, an instruction forces a model request.
   await page.route('**/api/images/edit',route=>{requests.push(route.request().postDataJSON());return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({images:[{dataUrl:generated}]})})})
   await projectAction(page,'新建项目')
+  await page.getByRole('button',{name:'图生图与图像编辑'}).click()
   await page.getByRole('button',{name:/^抠图去背景：/}).click()
   await page.locator('#workspace-image-input').setInputFiles({name:'transparent-object.png',mimeType:'image/png',buffer:Buffer.from(generated.split(',')[1],'base64')})
   await page.getByRole('button',{name:'分别处理多个主体',exact:true}).click();await until(async()=>await page.locator('.inventory-row').count()===1)

@@ -11,6 +11,8 @@ export async function runSubjectTasks({regions,processSubject,onUpdate,concurren
   const publish = () => {
     const items=Object.values(outcomes)
     const snapshot={outcomes:structuredClone(outcomes),completed:items.filter(x=>x.status==='succeeded').length,failed:items.filter(x=>x.status==='failed').length,running:items.filter(x=>x.status==='running').length,stopped:items.filter(x=>x.status==='stopped').length,total:regions.length,startedAt}
+    const interrupted = items.filter(x => x.status === 'interrupted').length
+    if (interrupted) snapshot.interrupted = interrupted
     const operation=publishing.then(()=>onUpdate(snapshot))
     publishing=operation.catch(()=>{});return operation
   }
@@ -25,9 +27,18 @@ export async function runSubjectTasks({regions,processSubject,onUpdate,concurren
       try{await publish()}catch(error){stopForError();throw error}
       try{
         const output=await processSubject(region,index,async stage=>{result.stage=stage;attempt.stage=stage;try{await publish()}catch(error){stopForError();throw error}},attempt.id)
-        Object.assign(result,{status:'succeeded',stage:'已保存',error:''})
-        Object.assign(attempt,{status:'succeeded',stage:'已保存',resultIds:output?.resultIds || []})
-      }catch(error){Object.assign(result,{status:'failed',error:error?.message || '处理失败'});Object.assign(attempt,{status:'failed',error:result.error})}
+        // Partial delivery is terminal, not a failed task eligible for a paid retry.
+        const receipt = output?.receipt
+        const stage = receipt?.partial ? `部分完成 · 已保存 ${receipt.savedCount}/${receipt.requestedCount} 张` : '已保存'
+        const completed = { status:'succeeded', stage, ...(receipt ? { receipt } : {}) }
+        Object.assign(result, completed, {error:''})
+        Object.assign(attempt, completed, {resultIds:output?.resultIds || []})
+      } catch (error) {
+        const status = error.code === 'CANCELLED' ? 'stopped' : error.code === 'JOB_UNCONFIRMED' ? 'interrupted' : 'failed'
+        const failure = { status, error: error?.message || '处理失败', errorCode: error.code || '' }
+        Object.assign(result, failure); Object.assign(attempt, failure)
+        if (status === 'interrupted') control?.stop()
+      }
       result.finishedAt=Date.now();attempt.finishedAt=result.finishedAt
       try{await publish()}catch(error){stopForError();throw error}
     }

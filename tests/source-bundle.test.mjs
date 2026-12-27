@@ -9,11 +9,21 @@ import {sourceFiles,sourceManifest} from '../scripts/lib/source-bundle.mjs'
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 test('minimal source retains required build/test files but excludes dependencies, secrets and output',()=>{
   const names=sourceFiles(root)
-  for(const required of ['package-lock.json','web/package-lock.json','tests/e2e/runtime.mjs','tests/e2e/package-lock.json','scripts/build-mac.sh','scripts/build-win.cmd','desktop/main.cjs','build/icon.icns','START_HERE.md'])assert.ok(names.includes(required),required)
-  for(const name of names)assert.doesNotMatch(name,/(^|\/)(node_modules|dist|release|output|\.local|\.git)(\/|$)|\.log$|\.DS_Store|^docs\/technical-assets/)
+  for(const required of ['START_HERE.html','.gitattributes','docs/MODEL_CAPABILITIES.md','web/src/components/EndpointGroup.jsx','tests/fixtures/saas-server.mjs'])assert.ok(names.includes(required),required)
+  assert.deepEqual(names.filter(file=>file.startsWith('tests/') && file.endsWith('.json')),['tests/e2e/package-lock.json','tests/e2e/package.json'])
+  for(const required of ['package-lock.json','web/package-lock.json','tests/e2e/runtime.mjs','tests/e2e/package-lock.json','scripts/build-mac.sh','scripts/build-win.cmd','scripts/generate-build-info.mjs','desktop/main.cjs','build/icon.icns','START_HERE.md','docs/ARCHITECTURE_ROADMAP.md','web/shared/provider-registry.mjs','Dockerfile','docker-compose.yml','.dockerignore','.env.docker.example'])assert.ok(names.includes(required),required)
+  for(const name of names)assert.doesNotMatch(name,/(^|\/)(node_modules|dist|release|output|\.local|\.git|technical-assets)(\/|$)|\.log$|\.DS_Store|^docs\/technical-assets|^build-info\.json$/)
   assert.ok(!names.includes('web/.env')&&!names.includes('.env'))
-  const manifest=sourceManifest(root,names);assert.equal(manifest.files.length,names.length)
+  const manifest=sourceManifest(root,names)
+  assert.equal(manifest.application,'Image Studio')
+  assert.equal(manifest.files.length,names.length)
   assert.ok(manifest.files.every(f=>/^[a-f0-9]{64}$/.test(f.sha256)))
+})
+test('non-login frontend templates never use type="password" to prevent password-manager autofill corruption',()=>{
+  for(const file of sourceFiles(root).filter(name=>/^web\/(index\.html|src\/.*\.(jsx?|mjs))$/.test(name))){
+    const source=fs.readFileSync(path.join(root,file),'utf8')
+    assert.doesNotMatch(source,/type\s*=\s*["']password["']/,file)
+  }
 })
 test('Mac one-command wrapper forwards safely, without losing bootstrap exit status', {skip:process.platform==='win32'},t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'image-new-one-command-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))

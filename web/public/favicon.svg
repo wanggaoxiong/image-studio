@@ -1,23 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Image Studio">
   <defs>
-    <linearGradient id="g" x1="0%" x2="100%" y1="0%" y2="100%">
-      <stop offset="0%" stop-color="#b35d2f"/>
-      <stop offset="100%" stop-color="#e2925c"/>
+    <linearGradient id="fav-g" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4B7BF5"/>
+      <stop offset="100%" stop-color="#8BB2FF"/>
     </linearGradient>
   </defs>
-  <rect x="132" y="108" width="760" height="760" rx="196" fill="#fbf2e7"/>
-  <rect x="150" y="126" width="724" height="724" rx="184" fill="url(#g)"/>
-  <g stroke="#fff7f2" stroke-linecap="round" stroke-width="58">
-    <path d="M268 298h152"/>
-    <path d="M268 298v152"/>
-    <path d="M604 298h152"/>
-    <path d="M756 298v152"/>
-    <path d="M268 634h152"/>
-    <path d="M268 482v152"/>
-    <path d="M604 634h152"/>
-    <path d="M756 482v152"/>
-    <circle cx="512" cy="494" r="166" fill="none"/>
+  <rect x="0" y="0" width="64" height="64" rx="14.5" fill="#1D2230"/>
+  <g>
+        <circle cx="32" cy="32" r="22.5" fill="none" stroke="url(#fav-g)" stroke-width="6.2"/>
+        <rect x="19.5" y="19.5" width="25" height="25" rx="7" transform="rotate(16 32 32)" fill="url(#fav-g)"/>
+        <circle cx="32" cy="32" r="6.6" fill="#1D2230"/>
+        <circle cx="45.5" cy="17.5" r="3.6" fill="#F8FAFC"/>
   </g>
-  <circle cx="512" cy="494" r="86" fill="#f4994f"/>
-  <circle cx="512" cy="494" r="57" fill="#fff4e9"/>
 </svg>

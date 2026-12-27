@@ -46,11 +46,39 @@ export function updateLibrary(library,command) {
   else throw new Error('不支持的模板操作。')
   return next
 }
-const labels={cutout:'透明抠图',redesign:'素材重设计',retouch:'局部修复',generate:'宣传配图'}
-const bases={cutout:'精准去除背景，完整保留主体轮廓和真实信息，边缘自然，输出透明背景。',redesign:'在原始素材基础上重新设计构图和背景，保持主体真实信息与比例，完整呈现主体。',retouch:'仅修复明确指定的问题，保留其他区域。请补充需要修复的具体位置和要求。',generate:'制作清晰、专业且可交付的配图。请补充具体主体、用途和品牌色，不直接生成未提供的标题或标识。'}
+const labels={cutout:'纯净透明抠图',redesign:'场景重绘升级',retouch:'无痕局部精修',generate:'商业视觉成片'}
+const bases={
+  cutout:'精准分离并去除背景杂物，输出干净透明背景图：',
+  redesign:'严格保持原图主体外观、结构与文字标识不变，升级商业场景与布光：',
+  retouch:'仅针对标注选区执行无痕修补，周边区域保持像素级稳定：',
+  generate:'请将【画面主体】替换为您要生成的具体对象。画面规范：',
+}
+const sceneSubjectExamples={
+  general:'【画面主体：现代极简陶瓷器皿与自然植物陈设】',
+  ecommerce:'【商品主体：高定护肤精华瓶或数码旗舰单品】',
+  food:'【招牌菜品：现做精致主菜或手作特调饮品】',
+  'real-estate':'【空间主体：现代极简客厅或精品商业展厅】',
+  branding:'【品牌概念主体：先锋雕塑感产品组合与艺术装置】',
+  education:'【课程主题主体：现代书桌、打开的精装书本与柔和台灯】',
+  healthcare:'【健康科普主体：洁净现代医学实验室或温和医患沟通场景】',
+  travel:'【旅行目的地：晨雾山谷木屋或海岸日落漫步景观】',
+  portrait:'【人物主体：神态自信自然的职场专业人士半身肖像】',
+  industrial:'【工业装备主体：精密数控机械臂或模块化智能硬件】',
+}
 const industryPresets=industrySceneOptions.flatMap(scene=>Object.keys(labels).map(workflow=>({
   id:`industry-${scene.value}-${workflow}`,name:`${scene.label.replace('场景','')} · ${labels[workflow]}`,category:scene.value,
-  settings:{workflow,promptMode:'standard',prompt:`${bases[workflow]} ${scene.guidance[workflow]}`,size:workflow==='generate'?'1536x1024':'1024x1024',quality:'high',background:workflow==='cutout'?'transparent':'opaque',resultCount:1,delivery:{...defaultDelivery,enabled:workflow==='cutout'}},
+  settings:{
+    workflow,
+    promptMode:'standard',
+    prompt: workflow==='generate'
+      ? `${sceneSubjectExamples[scene.value] || sceneSubjectExamples.general}。${scene.guidance[workflow]}（画面禁止擅自生成未指定的乱码文字或水印）`
+      : `${bases[workflow]}${scene.guidance[workflow]}`,
+    size:workflow==='generate'?'1536x1024':'1024x1024',
+    quality:'high',
+    background:workflow==='cutout'?'transparent':'opaque',
+    resultCount:1,
+    delivery:{...defaultDelivery,enabled:workflow==='cutout'},
+  },
 })))
 const stylePresets=promptReferenceOptions.map(reference=>({
   id:`style-${reference.value}`,name:`${reference.label} · ${labels[reference.workflows[0]]}`,category:reference.scene || 'general',

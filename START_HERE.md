@@ -1,6 +1,14 @@
-# Image New Studio — 最小可编译源码包
+# Image Studio — 最小可编译源码包
 
-这不是已安装应用，也不是离线依赖包。请**先完整解压**，进入里面唯一的 `Image-New` 文件夹，再执行命令，不要在 ZIP 中直接运行。
+这不是已安装应用，也不是离线依赖包。请**先完整解压**，进入里面唯一的 `Image-Studio` 文件夹，再执行命令，不要在 ZIP 中直接运行。
+
+**建议先双击同目录的 `START_HERE.html`，按设备选择命令。** 这份 ZIP 已包含本次源码快照，和 GitHub 默认分支不一定相同，不要再克隆或覆盖它。首次构建需要联网下载依赖，但不需要模型密钥或 GitHub 账号。
+
+推荐在全新、可写的目录中解压。Windows 可在文件夹地址栏输入 `powershell` 并回车；Mac 可在「终端」输入 `cd ` 后拖入 `Image-Studio` 文件夹并回车。看到 `package.json`、`desktop`、`web` 和 `scripts` 才是正确位置。
+
+如收到 `.sha256`，先在 ZIP 所在目录比对摘要：macOS `shasum -a 256 文件名.zip`，Linux `sha256sum 文件名.zip`，Windows PowerShell `Get-FileHash .\文件名.zip -Algorithm SHA256`。把文件名换成实际名称。确认来源可信后，使用 Node 24 在解压目录运行 `node scripts/verify-source.mjs`；输出 `[ok]` 再继续。如校验失败，先重新获取原包，不要在受损副本中安装依赖。
+
+**想测试 SaaS 与桌面联动？** 安装 Node 24，运行 `npm run install:web`、`npm run preview:ops`，先在 `http://127.0.0.1:8898/ops/` 初始化管理员。再按 [2.1.0 验收指南](deploy/validation-2.1.md) 在另一个终端运行桌面沙箱。正式客户授权、支付与部署需另行配置。
 
 ## 四种目标，一条命令完成环境准备、测试与打包
 
@@ -52,10 +60,30 @@ release/builds/win-x64/<本次构建>/
 ```
 
 - **Mac 一键入口默认 `.app + ZIP`**：解压 ZIP，退出旧应用后将新 `.app` 放入“应用程序”（首次启动请遵循系统与组织安全策略）。用户项目、连接位于独立用户数据目录，不在应用包中。
-- 如确需 DMG，显式执行 `bash scripts/build-mac.sh --arch arm64 --targets dir,zip,dmg`。本机曾遇到 DMG 临时卷“资源忙”；该错误不能当成功处理。可选择只交付 ZIP，但不是宣称 DMG 已修复。
+- 如需 DMG，显式执行 `bash scripts/build-mac.sh --arch arm64 --targets dir,zip,dmg`，Intel Mac 改用 `x64`。仅在当前电脑运行可把目标改为 `--targets dir`，省去压缩包和镜像。
 - **Windows 默认 NSIS `.exe` 安装器**：运行本次目录中匹配架构的安装器，按照向导安装。构建脚本不会自动运行安装器或覆盖已有应用。
 - 尚未配置正式发布签名/公证；Mac 使用 ad-hoc 签名，Windows 无正式签名。不要全局关闭系统安全防护。
 - 同系统可指定另一架构打包；编译/包头验证通过不等于目标设备运行通过。请分别在四种目标电脑上启动、导入图片、检查生成/导出/项目恢复。
+
+## Linux / macOS / Windows：只运行 Web，不下载 Electron
+
+在新解压的根目录中逐行执行，遇到错误立即停止。Windows PowerShell 如限制 `npm.ps1`，用 `npm.cmd` 代替 `npm`。
+
+```sh
+npm run install:web
+npm run build:web
+node desktop/server.mjs
+```
+
+默认本机模式：访问 `http://127.0.0.1:8798/`；`http://127.0.0.1:8798/api/health?deep=1` 中 `ok`、`dbHealthy` 应为 `true`。按 Ctrl+C 停止。不要直接双击 `web/dist/index.html`。工作台和运营前端分别生成到 `web/dist` 和 `web/ops-dist`；`/ops/` 的使用权属于 SaaS 平台运营账号。本机服务默认数据在 `.local/`，不要随源码发送。
+
+若要在 Linux 主机**从源码构建容器**，安装 Docker 和 Compose 后在根目录执行 `docker compose config --quiet`、`docker compose build image-studio`。不需要传输预制镜像。启动团队版前以 `.env.docker.example` 为模板在目标机配置独立 `.env`，保留本地绑定，为 `IMAGE_STUDIO_MASTER_KEY` 和 `GUARDIAN_SHARED_SECRET` 设置不同的随机长密钥并妥善备份，再运行 `docker compose up -d`、`docker compose ps`。不要在已有部署目录覆盖 `.env` 或直接替换数据卷。生产部署及 SaaS 上线另见 [授权说明](deploy/editions.md) 和 [备份与恢复](deploy/operations.md)。
+
+## 首次使用与再次分享
+
+普通桌面构建默认 Local Free，不包含商业授权。连接模型时填写接收者自己的端点、实际部署名和密钥。测试连接不等于验证具体模型能出图。调用外部模型可能收费。更新现有软件前先退出旧应用并备份项目。
+
+要再次分享，在已安装 Web 依赖的根目录执行 `npm run bundle:source`，把 `output/source-bundles/` 下新生成的 `.zip` 和 `.zip.sha256` 发给对方即可。同一天重复生成可用 `npm run bundle:source -- --out-dir output/share-02` 选择另一目录。不要压缩整个开发目录，也不要把真实配置写入示例文件或源码。
 
 ## 为什么压缩包很小
 
@@ -86,6 +114,6 @@ Windows 日志示例（避免把命令名和参数连写）：
 $LASTEXITCODE
 ```
 
-检查过慢可在当前会话设置 `IMAGE_NEW_CHECK_TIMEOUT_MS=300000`（PowerShell 用 `$env:IMAGE_NEW_CHECK_TIMEOUT_MS = "300000"`）。网络失败需检查 npm/Electron/builder 的下载地址与企业网络；已校验缓存会被复用，但本包不承诺离线构建。警告、测试夹具故意打印的失败不等于整次构建失败，请看最终测试汇总和退出码。
+检查过慢可在当前会话设置 `IMAGE_STUDIO_CHECK_TIMEOUT_MS=300000`（兼容 `IMAGE_NEW_CHECK_TIMEOUT_MS`，PowerShell 用 `$env:IMAGE_STUDIO_CHECK_TIMEOUT_MS = "300000"`）。网络失败需检查 npm/Electron/builder 的下载地址与企业网络；已校验缓存会被复用，但本包不承诺离线构建。警告、测试夹具故意打印的失败不等于整次构建失败，请看最终测试汇总和退出码。
 
 `SOURCE_MANIFEST.json` 记录每个源码文件的 SHA-256。自行修改源码后完整性检查不再匹配是正常现象；不要篡改清单掩盖传输损坏。完整指南见 `docs/BUILDING.md`，应用操作见 `docs/WORKFLOW_GUIDE.md`。

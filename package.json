@@ -1,12 +1,19 @@
 {
-  "name": "image-new-studio",
-  "version": "1.5.0",
+  "name": "image-studio",
+  "version": "2.1.0",
   "private": true,
-  "description": "Independent Image New Studio with GPT Image 2.5 capabilities",
-  "author": "Eric Wang",
+  "description": "Independent Image Studio with multi-model AI image generation and editing capabilities",
+  "author": "wanggaoxiong",
+  "repository": "https://github.com/wanggaoxiong/image-studio",
   "main": "desktop/main.cjs",
   "scripts": {
+    "generate:build-info": "node scripts/generate-build-info.mjs",
     "generate:brand": "node scripts/ensure-brand-assets.mjs",
+    "verify:commercial": "node tests/e2e/verify-commercial.mjs",
+    "check:saas": "node deploy/check-saas.mjs",
+    "build:ops": "npm --prefix web run build:ops",
+    "bundle:server": "node scripts/release-runtime.mjs",
+    "bundle:source": "node scripts/create-source-bundle.mjs",
     "install:desktop": "node scripts/install-desktop-deps.mjs",
     "install:web": "node scripts/install-deps.mjs web",
     "doctor:mac": "bash scripts/doctor-mac.sh",
@@ -21,7 +28,13 @@
     "dev:web": "cross-env VITE_DEV_API_TARGET=http://127.0.0.1:8798 npm --prefix web run dev -- --host 127.0.0.1",
     "dev:desktop": "wait-on http-get://127.0.0.1:3100 && cross-env ELECTRON_START_URL=http://127.0.0.1:3100 electron .",
     "dev": "concurrently -k -n API,WEB,DESKTOP \"npm:dev:api\" \"npm:dev:web\" \"npm:dev:desktop\"",
-    "build:web": "npm run generate:brand && npm --prefix web run build",
+    "start:lan": "node -e \"Object.assign(process.env,{HOST:'0.0.0.0',PORT:process.env.PORT||'8798'});import('./desktop/server.mjs')\"",
+    "preview:desktop": "node scripts/preview-ops.mjs --desktop",
+    "verify:staging": "node scripts/verify-staging.mjs",
+    "preview:ops": "npm run build:web && node scripts/preview-ops.mjs",
+    "start:saas": "node -e \"Object.assign(process.env,{HOST:'0.0.0.0',PORT:process.env.PORT||'8798',STUDIO_MODE:'saas',STUDIO_OTP_DEV_SANDBOX:'1'});import('./desktop/server.mjs')\"",
+    "seed:roles": "node scripts/seed-test-roles.mjs",
+    "build:web": "npm run generate:build-info && npm run generate:brand && npm --prefix web run build",
     "pack:mac": "node scripts/project-tools.mjs pack --platform mac --targets dir",
     "dist:mac:zip": "node scripts/project-tools.mjs pack --platform mac --targets zip",
     "dist": "node scripts/project-tools.mjs pack",
@@ -34,7 +47,11 @@
     "package:win:x64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\pack-win.ps1 -Arch x64",
     "package:win:arm64": "powershell -ExecutionPolicy Bypass -File .\\scripts\\pack-win.ps1 -Arch arm64",
     "test": "node scripts/run-tests.mjs",
+    "test:offline": "node scripts/run-tests.mjs --offline",
     "check": "node --check desktop/main.cjs && node --check desktop/server.mjs && npm test && npm run build:web",
+    "verify:endpoints": "node tests/e2e/verify-endpoints.mjs",
+    "verify:editions": "node tests/e2e/verify-editions.mjs",
+    "verify:native": "node tests/e2e/verify-native.mjs",
     "verify:workflow": "node tests/e2e/verify-workflow.mjs",
     "verify:projects": "node tests/e2e/verify-project-management.mjs",
     "verify:connections": "node tests/e2e/verify-connections.mjs",
@@ -53,13 +70,13 @@
   "devDependencies": {
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",
-    "electron": "44.3.0",
-    "electron-builder": "26.16.1",
+    "electron": "44.11.6",
+    "electron-builder": "26.18.0",
     "wait-on": "^8.0.3"
   },
   "build": {
-    "appId": "com.ericwang.imagenew",
-    "productName": "Image New Studio",
+    "appId": "com.wanggaoxiong.imagestudio",
+    "productName": "Image Studio",
     "files": [
       "desktop/**/*",
       "package.json"
@@ -78,8 +95,20 @@
         "to": "server.mjs"
       },
       {
+        "from": "desktop/lib",
+        "to": "lib"
+      },
+      {
+        "from": "desktop/providers",
+        "to": "providers"
+      },
+      {
         "from": "web/shared",
         "to": "shared"
+      },
+      {
+        "from": "build-info.json",
+        "to": "build-info.json"
       }
     ],
     "directories": {

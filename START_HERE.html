@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image Studio · 从源码开始</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#192439;font:15px/1.7 system-ui,'PingFang SC','Microsoft YaHei',sans-serif}main{max-width:900px;margin:auto;padding:36px 24px 50px}header,nav,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{font-weight:700;font-size:18px}header span{border-left:1px solid #ccd3e0;padding-left:12px;color:#596783;font-size:13px;font-weight:500}h1{font-size:clamp(26px,4vw,36px);line-height:1.3;letter-spacing:-.03em;margin:32px 0 8px}h2{font-size:18px;margin:0 0 10px}h2 b{color:#345cc6;font:600 14px ui-monospace,monospace;padding-right:12px}h3{font-size:15px;margin:20px 0 6px}p{margin:6px 0;color:#44536c}section{margin:18px 0;padding:20px 24px;border-radius:16px;border:1px solid #dde3ed;background:#fff}code{font: .92em/1.6 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}p code,li code{color:#234ba1;background:#eef3ff;border-radius:5px;padding:2px 5px}.bar{background:#17243a;border-radius:10px;justify-content:space-between;padding:12px 14px;margin:10px 0}.bar code{color:#f4f7ff;white-space:pre-wrap;flex:1;min-width:140px}button{cursor:pointer;color:#344565;border:1px solid #cfd8e7;background:white;border-radius:8px;font:600 13px system-ui;padding:9px 13px}button:hover{border-color:#315fc8}button[aria-pressed=true]{color:#fff;background:#315fc8;border-color:#315fc8}.bar button{background:#293b57;color:#fff;border-color:#52647e;padding:6px 11px}button:focus-visible{outline:3px solid #ee9439;outline-offset:2px}nav{margin:14px 0;gap:7px}ol{padding-left:22px;margin:8px 0}li{margin:4px 0}small,footer{color:#596783;font-size:13px}summary{cursor:pointer;color:#244fae;font-weight:600}details{margin-top:12px}a{color:#244fae}footer{text-align:center}article{border-top:1px solid #e5eaf0}strong{color:#16243c}@media(max-width:560px){main{padding:18px 12px}section{padding:16px}.bar code{font-size:12px}nav button{flex:auto}}@media print{body{background:white}nav,button,details{display:none}article[hidden]{display:block}article,.bar{break-inside:avoid}.bar,.bar code{background:#f5f7fa;color:black}section{padding:10px}}
+</style>
+</head>
+<body><main>
+<header><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#182339"/><circle cx="18" cy="18" r="12" fill="none" stroke="#79a3ff" stroke-width="3"/><rect x="12" y="12" width="12" height="12" rx="4" fill="#79a3ff" transform="rotate(18 18 18)"/><circle cx="18" cy="18" r="3" fill="#182339"/><circle cx="25" cy="10" r="2" fill="white"/></svg>Image Studio <span>源码编译指南</span></header>
+<h1>从源码开始，选你的运行环境</h1>
+<p>只想在浏览器里试用？选「本机 Web」，不必下载 Electron。需要独立应用？在目标系统中选择对应的处理器架构。</p>
+<section><h2><b>01</b>解压并校验</h2>
+<ol><li>确认来源可信，完整解压到新目录。进入包含 <code>package.json</code> 和 <code>scripts</code> 的 <code>Image-Studio</code>，不需要 Git。</li>
+<li>Mac 在终端输入 <code>cd </code>（含空格），拖入文件夹并回车。Windows 在该文件夹地址栏输入 <code>powershell</code> 并回车。</li>
+<li>准备 Node.js 24 和 npm，首次构建需要网络。逐行运行以下命令，最后一行显示 <code>[ok]</code> 再继续。</li></ol>
+<div class="bar"><code>node -v
+node scripts/verify-source.mjs</code></div>
+<small>清单校验用于发现缺件和改动，不证明发布者身份。校验失败请重新获取原包。Docker 用户可在另一台有 Node 的设备上校验。</small>
+</section>
+<section><h2><b>02</b>选择目标，只执行对应的命令</h2>
+<nav aria-label="构建目标"></nav>
+<article data-target="Mac · Apple Silicon"><h3>Mac · Apple Silicon（M 系列）</h3><div class="bar"><code>bash scripts/build-mac.sh --arch arm64</code></div><p>输出：<code>release/builds/mac-arm64/</code> 本次构建目录中的 .app 和 ZIP。</p></article>
+<article data-target="Mac · Intel"><h3>Mac · Intel</h3><div class="bar"><code>bash scripts/build-mac.sh --arch x64</code></div><p>输出：<code>release/builds/mac-x64/</code> 本次构建目录中的 .app 和 ZIP。</p></article>
+<article data-target="Windows · x64"><h3>Windows · Intel / AMD 64 位</h3><div class="bar"><code>.\scripts\build-win.cmd -Arch x64</code></div><p>输出：<code>release/builds/win-x64/</code> 本次构建目录中的 .exe 安装器。</p></article>
+<article data-target="Windows · ARM64"><h3>Windows · ARM64</h3><div class="bar"><code>.\scripts\build-win.cmd -Arch arm64</code></div><p>输出：<code>release/builds/win-arm64/</code> 本次构建目录中的 .exe 安装器。</p></article>
+<article data-target="本机 Web"><h3>浏览器本机版 · Linux / macOS / Windows</h3>
+<p>在无生产配置的本机终端中逐行运行，遇错停止。PowerShell 若限制 npm.ps1，把 npm 换成 npm.cmd。</p>
+<div class="bar"><code>npm run install:web</code></div><div class="bar"><code>npm run build:web</code></div><div class="bar"><code>node desktop/server.mjs</code></div>
+<p>保留终端，浏览器打开 <code>http://127.0.0.1:8798/</code>。检查 <code>/api/health?deep=1</code> 返回的 ok 和 dbHealthy 都为 true。按 Ctrl+C 停止。默认是本地工作台，不是公网 SaaS。</p></article>
+<article data-target="SaaS 验收"><h3>独立管理后台与测试工作台</h3>
+<div class="bar"><code>npm run install:web</code></div><div class="bar"><code>npm run preview:ops</code></div>
+<p>先在 <code>http://127.0.0.1:8898/ops/</code> 创建管理员。工作台在同一端口的根路径。另开终端执行以下两步，可测试桌面授权与解绑。只用测试数据，详见 <code>deploy/validation-2.1.md</code>。</p>
+<div class="bar"><code>npm run install:desktop</code></div><div class="bar"><code>npm run preview:desktop</code></div></article>
+<article data-target="Docker"><h3>Linux 服务器 · 从源码构建 Web 镜像</h3>
+<p>需要 Docker 和 Compose。在新目录中逐行执行，先检查配置，再在目标机器本地构建，无需传输镜像。</p>
+<div class="bar"><code>docker compose config --quiet</code></div><div class="bar"><code>docker compose build image-studio</code></div>
+<p>如需启动团队版，参考 <code>.env.docker.example</code> 在目标机新建 <code>.env</code>，给 IMAGE_STUDIO_MASTER_KEY、GUARDIAN_SHARED_SECRET 分别设置独立的随机长密钥并安全备份。保留本地绑定，勿覆盖旧配置或复用生产数据卷。</p>
+<div class="bar"><code>docker compose up -d
+docker compose ps</code></div><p>默认地址 <code>http://127.0.0.1:8798/</code> 在服务器本机访问。公网 SaaS 和运营后台需另配身份、权限、域名、持久化与备份，详见 <code>deploy/operations.md</code>。</p></article>
+<div id="desktop"><h3>桌面版怎样算成功？</h3><p>等待 <code>[done] Verified artifacts</code>，并确认本次 <code>build-run.json</code> 状态为 <code>complete</code>。Mac 将 .app 复制到“应用程序”；Windows 运行 .exe。系统阻止安装时请按组织安全策略处理，不要关闭系统防护。</p><small>Mac 在“关于本机”查看芯片，Windows 在“设置 → 系统 → 系统信息”查看系统类型。更新前先退出旧应用并备份项目。</small></div>
+</section>
+<section><h2><b>03</b>首次打开</h2><p>先新建项目，导入本地图片，保存、关闭再打开，确认项目可以恢复。普通桌面构建默认为 Local Free，不附带商业授权或模型权重。</p><p>需要生图时，在「连接设置」填写<strong>自己的端点、实际部署名和密钥</strong>。模型预设不代表该端点已经部署，调用可能计费。不要向他人发送密钥或本地数据目录。</p>
+<details><summary>遇到报错怎么办？</summary><p>找不到文件：确认已经解压并进入正确目录。下载失败：检查 npm、Electron 下载地址和网络。桌面构建可运行 <code>npm run doctor</code> 诊断。出现 Resource not found：核对资源地址和实际部署名称。求助时只提供系统、架构、Node 版本和脱敏后的首条报错。</p></details></section>
+<footer>源码包内另附 START_HERE.md、docs/BUILDING.md 和 deploy/editions.md。</footer>
+</main>
+<script>
+const nav = document.querySelector('nav')
+const targets = [...document.querySelectorAll('article')]
+function selectTarget(target) {
+  targets.forEach((item, i) => {
+    item.hidden = target !== item
+    nav.children[i].setAttribute('aria-pressed', String(item === target))
+  })
+  document.querySelector('#desktop').hidden = !/^(Mac|Windows)/.test(target.dataset.target)
+}
+for (const item of targets) {
+  const button = document.createElement('button')
+  button.textContent = item.dataset.target
+  button.onclick = () => selectTarget(item)
+  nav.append(button)
+}
+selectTarget(targets.find(item => item.dataset.target === '本机 Web'))
+for (const bar of document.querySelectorAll('.bar')) {
+  const code = bar.querySelector('code')
+  const button = document.createElement('button')
+  button.textContent = '复制'
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(code.textContent)
+      button.textContent = '已复制'
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents(code)
+      getSelection().removeAllRanges()
+      getSelection().addRange(range)
+      button.textContent = '已选中，请手动复制'
+    }
+    setTimeout(() => { button.textContent = '复制' }, 2400)
+  }
+  bar.append(button)
+}
+</script></body></html>
