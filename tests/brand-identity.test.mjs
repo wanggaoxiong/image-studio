@@ -1,11 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { ensureBrandAssets, matchesBrandSvg } from '../scripts/ensure-brand-assets.mjs'
+import { brandFiles } from '../scripts/lib/tooling.mjs'
 import { resolveBrandFaviconSvgString, resolveEffectiveBrandAssets, followsBrandAccent, LOGO_GEOMETRIES } from '../web/shared/brand-logo.mjs'
 
 test('official artwork and web favicon match the runtime master', () => {
-  assert.equal(fs.readFileSync('build/icon.svg', 'utf8').trim(), decodeURIComponent(resolveEffectiveBrandAssets(null,'dark').logoUrl.split(',')[1]).trim())
-  assert.equal(fs.readFileSync('web/public/favicon.svg', 'utf8').trim(), resolveBrandFaviconSvgString().trim())
+  assert.ok(matchesBrandSvg('build/icon.svg', decodeURIComponent(resolveEffectiveBrandAssets(null,'dark').logoUrl.split(',')[1])))
+  assert.ok(matchesBrandSvg('web/public/favicon.svg', resolveBrandFaviconSvgString()))
+})
+
+test('Windows CRLF checkout reuses both SVGs without regeneration but rejects artwork changes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-brand-crlf-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const originals = new Map()
+  for (const file of brandFiles(process.platform)) {
+    const target = path.join(dir, file)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    if (!file.endsWith('.svg')) {
+      fs.copyFileSync(file, target)
+      continue
+    }
+    const svg = fs.readFileSync(file, 'utf8').replace(/\r?\n/g, '\r\n')
+    fs.writeFileSync(target, svg)
+    originals.set(target, svg)
+  }
+  ensureBrandAssets(dir)
+  for (const [file, svg] of originals) {
+    assert.equal(fs.readFileSync(file, 'utf8'), svg)
+    assert.equal(matchesBrandSvg(file, svg.replace('</svg>', '<circle/></svg>')), false)
+  }
 })
 
 test('linked logo changes with accent while legacy, upload and independent logos are preserved', () => {
