@@ -1,0 +1,36 @@
+name: Ubuntu Staging Check
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  staging:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify subscription rehearsal and three-host routing on loopback
+        run: |
+          npm run install:web
+          npm run check
+          npm run verify:staging
+      - name: Prepare pinned cloudflared twice, without a tunnel or credentials
+        run: |
+          bash deploy/prepare-cloudflared.sh --prepare
+          before=$(sha256sum .env.staging)
+          bash deploy/prepare-cloudflared.sh --prepare
+          test "$before" = "$(sha256sum .env.staging)"
+          grep -qx 'CLOUDFLARE_TUNNEL_TOKEN=' .env.staging
+      - name: Build and preflight SaaS only (no connector, proxy, or published ports)
+        env:
+          CLOUDFLARE_TUNNEL_TOKEN: unused-for-config-only
+        run: |
+          compose=(docker compose --env-file .env.staging -f docker-compose.yml -f deploy/docker-compose.cloudflare.yml)
+          "${compose[@]}" up -d --no-deps --build --wait --wait-timeout 90 image-studio
+          "${compose[@]}" exec -T image-studio node deploy/check-saas.mjs
+          test -z "$(docker port image-studio)"
+          test "$("${compose[@]}" ps --services --status running)" = image-studio

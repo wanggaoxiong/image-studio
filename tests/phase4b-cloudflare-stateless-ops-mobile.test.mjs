@@ -387,15 +387,18 @@ test('Multi-Domain Cloudflare Topology (app / s / ops), SQLite Blob Offload, Asy
   const contract = { action:'create',workspaceId:soloWsId,provider:'test',currency:'USD',amountCents:1000,days:30 }
   assert.equal((await callDomain('app.studio.test','/api/admin/licenses',{cookie:superCookie})).status,403)
   assert.equal((await callDomain('ops.studio.test','/api/admin/licenses',{cookie:soloCookie})).status,403)
+  assert.equal((await callDomain('ops.studio.test','/api/admin/billing',{method:'POST',cookie:superCookie,body:{...contract,provider:'wechatpay-test'}})).status,403)
   const approval = await callDomain('ops.studio.test','/api/admin/billing',{method:'POST',cookie:superCookie,body:contract})
   assert.equal(approval.status,200)
   const receipt = JSON.stringify({type:'subscription.paid',agreementId:approval.json.id,workspaceId:soloWsId,
     provider:'test',currency:'USD',amountCents:1000,cycle:1,invoiceId:'test-inv',externalEventId:'test-event'})
-  const postReceipt = signature => rawWireRequest('app.studio.test','/api/webhooks/payment',{
-    method:'POST',headers:{'Content-Type':'application/json','X-Payment-Signature':signature},rawBody:receipt,
+  const postReceipt = (signature,rawBody = receipt) => rawWireRequest('app.studio.test','/api/webhooks/payment',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Payment-Signature':signature},rawBody,
   })
   assert.equal((await postReceipt('')).status,401)
   const receiptSig = crypto.createHmac('sha256',webhookSecret).update(receipt).digest('hex')
+  const simulated = JSON.stringify({...JSON.parse(receipt),provider:'wechatpay-test'})
+  assert.equal((await postReceipt(crypto.createHmac('sha256',webhookSecret).update(simulated).digest('hex'),simulated)).status,403)
   const initial = await postReceipt(receiptSig)
   assert.equal(initial.status,200)
   assert.equal(initial.json.duplicate,false)

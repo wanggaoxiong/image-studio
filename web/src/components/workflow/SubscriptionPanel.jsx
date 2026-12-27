@@ -51,7 +51,7 @@ export default function SubscriptionPanel({ customers }) {
   </form>
   {billing && <form className="td-card" onSubmit={billingAction}>
     <strong>自动续期 · {customers.find(c => c.id === workspaceId)?.name}</strong>
-    <p>支付网关负责签约与扣款。这里只核对付款回执并延长服务期限，不改变套餐或算力。</p>
+    <p>仅接收已对接网关的付款回执。微信支付目前仅支持离线演练，不能在此签约或扣款。续期不改变套餐或算力。</p>
     {billing.agreement && <p>协议号 {billing.agreement.id} · {billing.agreement.provider} · {billing.agreement.amountCents} 分 {billing.agreement.currency} / {billing.agreement.days} 天 · 已结算 {billing.agreement.cycles} 期 · {billing.agreement.state === 'active' ? '接收中' : '已停止'}</p>}
     {!billing.billingEnabled && <p>尚未配置支付回调密钥，不能开通自动续期。</p>}
     {billing.agreement?.state === 'active' ? <button className="secondary-btn" disabled={busy}>停止接收续费</button> : billing.billingEnabled && <>

@@ -58,7 +58,7 @@ services:
       - docker-socket-proxy
 
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
     container_name: image-studio-cloudflared
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]

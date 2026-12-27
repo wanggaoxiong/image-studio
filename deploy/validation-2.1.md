@@ -31,3 +31,16 @@
 ## 上线前
 
 `npm run check` 后执行 `npm run verify:staging`，在回环地址核对 [预发配置](listingworker.env.example) 与三个 Host 的权限边界，不查询 DNS。部署按 [域名说明](domains.md) 操作，并在真实容器中运行 `node deploy/check-saas.mjs`。预发是独立环境，需独立主密钥、Guardian 密钥、访问策略、验证码投递、HTTPS、备份。确认管理入口已限定访问后再初始化平台管理员并开放注册。外部证书、支付沙箱、真实模型和多系统安装验收未通过前不要转正式环境。
+
+## 微信支付 · 周期扣费前期演练（非官方沙箱）
+
+在源码根目录执行 `node --test tests/wechatpay.test.mjs`。`scripts/lib/wechatpay-rehearsal.mjs` 使用内部事件模型和内存订单，在临时 SQLite 复用真实订阅结算逻辑。仅测试人民币分；显式授权后才可准备订单；受理、处理中和结果未知只查原单，不续期；确认失败才允许显式新尝试；到账核对商户、应用、签约号、金额、订单、周期与支付流水，按服务器协议续期。同笔重复回执不重复延期；取消后禁止新申请，在途结果交人工核对。演练不操作线上数据，不读取商户配置，不调用支付网络。后台和回调均拒绝 `wechatpay-test`。
+
+尚不支持真实签约或扣款。后续先确认商户已开通的具体委托扣款产品、签约模板、通知时限与接口版本，再接入用户签约及解约、扣费前通知、持久订单与定时任务、官方验签及主动查单、异常对账和退款。**不要把微信支付通知地址直接指向内部 HMAC 接口**，不能把 API 密钥当作 `PAYMENT_WEBHOOK_SECRET`。回调网关须独立部署、认证并转换渠道回执。未对接时该变量留空；人工开通仍可用。
+
+## 2.1.0 正式发行门槛
+
+- 分支与 main 的 Build Desktop App 产物仅内部验证。macOS 可用 ad-hoc，Windows 可未签名；不能按公证或受信任发行宣传。CI 交叉编译不等于真机验收。
+- GitHub 受保护环境 `release-signing`：变量 `STUDIO_LICENSE_PUBLIC_KEY`（仅 Ed25519 公钥）、`STUDIO_MAC_IDENTITY`，需要在线激活时设置 `STUDIO_ACTIVATION_ORIGIN`；密钥 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`、`WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`。只在受控环境配置，不上传许可私钥。
+- 正式版 macOS 校验 Developer ID 签名、公证票据与系统评估；Windows 校验应用及安装器的 Authenticode。测试机逐项记录 CPU、操作系统、提交号和文件摘要：首次安装、启动、旧版升级保留项目、离线授权、在线激活/解绑、更新检查与卸载。四目标分别验收，不能用云端编译替代。
+- 先确认待发布 SHA 和签名材料，在该提交手动运行 Release 工作流并保留 draft，复查制品后再发布。不要为测试分支提前推送正式标签：当前仓库的 `vX.Y.Z` push 也会触发 GHCR 正式镜像渠道。main 自动构建只更新 edge 和带 SHA 的测试镜像。

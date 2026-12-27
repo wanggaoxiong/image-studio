@@ -1419,7 +1419,7 @@ async function handleRequest(request, response) {
       }
     }
 
-    // 2.8 External HMAC-Verified Payment Webhook (`POST /api/webhooks/payment` — Stripe / WeChat / Billing Gateway)
+    // 2.8 Internal HMAC billing gateway only. Never accept raw provider callbacks here.
     if (request.method === 'POST' && requestPathname === '/api/webhooks/payment') {
       if (!paymentWebhookSecret) {
         sendJson(response, 503, { error: '支付回调密钥 (PAYMENT_WEBHOOK_SECRET) 未配置。' }); return
@@ -1431,6 +1431,7 @@ async function handleRequest(request, response) {
         sendJson(response, 401, { error: '支付回调签名校验未通过。' }); return
       }
       const payload = JSON.parse(rawBody || '{}')
+      requireFeature(payload.provider !== 'wechatpay-test', '离线演练不能通过支付网关入账。')
       if (payload.type?.startsWith?.('subscription.') || payload.agreementId != null) {
         requireFeature(isSaasMode && !isOpsDomainReq && paymentWebhookSecret.length >= 32, '订阅回调仅支持已配置独立强密钥的 SaaS 工作台。')
         const period = settleCycle(studioDb.coreDb,payload)
@@ -3077,7 +3078,10 @@ async function handleRequest(request, response) {
       }
       if (isSaasMode && requestPathname === '/api/admin/billing' && request.method === 'POST') {
         const input = await parseJsonBody(request)
-        if (input.action !== 'stop') requireFeature(paymentWebhookSecret.length >= 32, '请先配置支付回调密钥')
+        if (input.action !== 'stop') {
+          requireFeature(paymentWebhookSecret.length >= 32, '请先配置支付回调密钥')
+          requireFeature(input.provider !== 'wechatpay-test', '离线演练不能开通线上协议。')
+        }
         const agreement = changeAgreement(studioDb.coreDb,input,webAuth.user.id)
         studioDb.recordBusinessEvent({ traceId, actorId:webAuth.user.id, eventName:`billing_${input.action}`, entityId:agreement.id })
         sendJson(response,200,agreement); return
