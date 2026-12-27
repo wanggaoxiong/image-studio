@@ -1,10 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { startSaasServer } from './fixtures/saas-server.mjs'
 import {
   buildInSceneTextPrompt,
   IN_SCENE_FONT_STYLES,
@@ -102,38 +100,9 @@ test('Static Gates: 1:1 mask dimensions, Arena full-batch history sync, and Lean
 })
 
 test('End-to-End Web Project Blob-Pointer Deduplication & Tenant Isolation Guard', async (t) => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'studio-5b-blob-'))
-  t.after(async () => {
-    await rm(tmpDir, { recursive: true, force: true })
-  })
-
-  const child = spawn(process.execPath, ['desktop/server.mjs'], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PORT: '0',
-      HOST: '127.0.0.1',
-      STUDIO_MODE: 'saas',
-      STUDIO_OTP_DEV_SANDBOX: '1',
-      ALLOW_HTTP_LOOPBACK: '1',
-      IMAGE_STUDIO_MASTER_KEY: 'phase5b-blob-dedup-master-key32!',
-      DATA_DIR: path.join(tmpDir, 'data'),
-      CONFIG_PATH: path.join(tmpDir, 'config.json'),
-      AZURE_OPENAI_BASE_URL: 'http://127.0.0.1:9/openai/v1',
-      AZURE_OPENAI_API_KEY: 'sk-test-key',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  t.after(() => child.kill('SIGTERM'))
-
-  const baseUrl = await new Promise((resolve, reject) => {
-    let buf = ''
-    child.stdout.on('data', (chunk) => {
-      buf += chunk.toString()
-      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(buf)
-      if (m) resolve(`http://127.0.0.1:${m[1]}`)
-    })
-    child.on('exit', (code) => reject(new Error(`Exited (${code}): ${buf}`)))
+  const baseUrl = await startSaasServer(t, {
+    prefix: 'studio-5b-blob-',
+    masterKey: 'phase5b-blob-dedup-master-key32!',
   })
 
   const sess = await (await fetch(`${baseUrl}/api/session`)).json()

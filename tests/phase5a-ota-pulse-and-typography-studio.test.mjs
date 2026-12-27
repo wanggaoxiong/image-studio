@@ -1,10 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { startSaasServer } from './fixtures/saas-server.mjs'
 import {
   analyzeNegativeSpaceZones,
   buildInSceneTextPrompt,
@@ -187,51 +185,10 @@ test('Static Gates: Service Worker PURGE_AND_ACTIVATE + Foreground Wake OTA Sync
 })
 
 test('End-to-End OTA Pulse & Rate-Hike Guard: /api/system/pulse tracks buildId & ratesRevision, and blocks stale-price overcharge with 409 RATES_UPDATED', async (t) => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'studio-5a-ota-'))
-  t.after(async () => {
-    await rm(tmpDir, { recursive: true, force: true })
-  })
-
-  const upstream = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({
-      data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
-      usage: { input_tokens: 80, output_tokens: 400, total_tokens: 480 },
-    }))
-  })
-  await new Promise((r) => upstream.listen(0, '127.0.0.1', r))
-  const upstreamPort = upstream.address().port
-  t.after(() => upstream.close())
-
-  const child = spawn(process.execPath, ['desktop/server.mjs'], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PORT: '0',
-      HOST: '127.0.0.1',
-      STUDIO_MODE: 'saas',
-      BUILD_INFO_PATH: path.join(tmpDir, 'no-existing-build-info.json'),
-      STUDIO_OTP_DEV_SANDBOX: '1',
-      ALLOW_HTTP_LOOPBACK: '1',
-      IMAGE_STUDIO_MASTER_KEY: 'phase5a-ota-pulse-master-key-32b!',
-      DATA_DIR: path.join(tmpDir, 'data'),
-      CONFIG_PATH: path.join(tmpDir, 'config.json'),
-      AZURE_OPENAI_BASE_URL: `http://127.0.0.1:${upstreamPort}/openai/v1`,
-      AZURE_OPENAI_API_KEY: 'sk-test-founder-pool-key',
-      AZURE_OPENAI_IMAGE_MODEL: 'gpt-image-2.5-flare',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  t.after(() => child.kill('SIGTERM'))
-
-  const baseUrl = await new Promise((resolve, reject) => {
-    let buf = ''
-    child.stdout.on('data', (chunk) => {
-      buf += chunk.toString()
-      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(buf)
-      if (m) resolve(`http://127.0.0.1:${m[1]}`)
-    })
-    child.on('exit', (code) => reject(new Error(`Server exited (${code}): ${buf}`)))
+  const baseUrl = await startSaasServer(t, {
+    prefix: 'studio-5a-ota-',
+    masterKey: 'phase5a-ota-pulse-master-key-32b!',
+    usage: { input_tokens: 80, output_tokens: 400, total_tokens: 480 },
   })
 
   const sessInit = await (await fetch(`${baseUrl}/api/session`)).json()

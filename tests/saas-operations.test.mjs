@@ -31,8 +31,9 @@ test('deployment checks flag incomplete settings without returning secrets or UR
 })
 
 test('upgrade gate excludes in-flight tasks and counts stopped tasks separately from failures', t => {
-  const db = createStudioDatabases(temp(t))
-  t.after(() => db.close())
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-ops-'))
+  const db = createStudioDatabases(dir)
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }) })
   assert.ok(prepareUpgrade(db, 0).ok)
   assert.equal(prepareUpgrade(db, 1).reason, 'IN_FLIGHT')
   const { job } = db.createOrReusePersistentJob({ userId: 'user', idempotencyKey: 'new' })

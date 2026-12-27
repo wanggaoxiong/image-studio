@@ -1,10 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { startSaasServer } from './fixtures/saas-server.mjs'
 import { detectBrowserEnvironment, getBrowserInstallGuide } from '../web/shared/browser-install-guide.mjs'
 import { formatCreditsFromMicros } from '../web/shared/finops-estimator.mjs'
 
@@ -80,58 +78,10 @@ test('Static UI Gates: Standalone Web App blur-free viewport, preset sheet top-r
 })
 
 test('End-to-End SaaS Simulation: Cross-sandbox installed-device sync + Founder configurable per-model Credit pricing + Non-Founder Credits-only enforcement', async (t) => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'studio-4h-e2e-'))
-  t.after(async () => {
-    await rm(tmpDir, { recursive: true, force: true })
-  })
-
-  // Mock upstream OpenAI-compatible image endpoint returning variable token usage ($0.028 wholesale)
-  const upstream = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({
-      data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
-      usage: {
-        input_tokens: 100,
-        output_tokens: 500,
-        total_tokens: 600,
-      },
-    }))
-  })
-  await new Promise((r) => upstream.listen(0, '127.0.0.1', r))
-  const upstreamPort = upstream.address().port
-  t.after(() => upstream.close())
-
-  const child = spawn(process.execPath, ['desktop/server.mjs'], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PORT: '0',
-      HOST: '127.0.0.1',
-      STUDIO_MODE: 'saas',
-      STUDIO_OTP_DEV_SANDBOX: '1',
-      ALLOW_HTTP_LOOPBACK: '1',
-      IMAGE_STUDIO_MASTER_KEY: 'phase4h-credit-rates-test-32byte!',
-      DATA_DIR: path.join(tmpDir, 'data'),
-      CONFIG_PATH: path.join(tmpDir, 'config.json'),
-      AZURE_OPENAI_BASE_URL: `http://127.0.0.1:${upstreamPort}/openai/v1`,
-      AZURE_OPENAI_API_KEY: 'sk-test-founder-pool-key',
-      AZURE_OPENAI_IMAGE_MODEL: 'gpt-image-2.5-flare',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  t.after(() => child.kill('SIGTERM'))
-
-  const baseUrl = await new Promise((resolve, reject) => {
-    let buf = ''
-    child.stdout.on('data', (chunk) => {
-      buf += chunk.toString()
-      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(buf)
-      if (m) resolve(`http://127.0.0.1:${m[1]}`)
-    })
-    child.stderr.on('data', (chunk) => {
-      buf += chunk.toString()
-    })
-    child.on('exit', (code) => reject(new Error(`Server exited early (${code}): ${buf}`)))
+  const baseUrl = await startSaasServer(t, {
+    prefix: 'studio-4h-e2e-',
+    masterKey: 'phase4h-credit-rates-test-32byte!',
+    usage: { input_tokens: 100, output_tokens: 500, total_tokens: 600 },
   })
 
   const sessInit = await (await fetch(`${baseUrl}/api/session`)).json()
