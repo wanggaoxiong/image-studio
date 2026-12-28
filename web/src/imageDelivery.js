@@ -2,7 +2,8 @@ import {fitDelivery,resolveDelivery} from './workflow.mjs'
 import {drawLayersOnCanvas2d} from '../shared/layered-canvas.mjs'
 export async function readImage(source) {
   let blob
-  if(typeof source==='string' && source.startsWith('data:')) {
+  if(source instanceof Blob) blob=source
+  else if(typeof source==='string' && source.startsWith('data:')) {
     const comma=source.indexOf(','),header=source.slice(5,comma),payload=source.slice(comma+1)
     const raw=header.includes(';base64')?atob(payload):decodeURIComponent(payload)
     blob=new Blob([Uint8Array.from(raw,character=>character.charCodeAt(0))],{type:header.split(';')[0] || 'image/png'})

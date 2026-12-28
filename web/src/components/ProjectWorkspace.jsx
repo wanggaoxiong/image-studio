@@ -110,10 +110,11 @@ export default function ProjectWorkspace() {
   const serverBlobMapRef = useRef(new Map())
   const busyRef = useRef(false)
   // Take the latest draft exactly once when changing shells, never the original load record.
+  const [commerceOpen,setCommerceOpen]=useState(false)
   const [lite, setLite] = useState(isPhoneViewport)
   useEffect(() => {
-    if (!busy && !switching && !busyRef.current) setLite(isPhoneViewport && !mobileProOverride)
-  }, [busy, switching, isPhoneViewport, mobileProOverride])
+    if (!busy && !switching && !busyRef.current) setLite(isPhoneViewport && !mobileProOverride && !commerceOpen)
+  }, [busy, switching, isPhoneViewport, mobileProOverride, commerceOpen])
   const editorWorkspace = useMemo(() => latest.current?.id === project?.id ? latest.current?.workspace : project?.workspace,
     [lite, editorEpoch, project?.id])
   const isWebTeamMode = authInfo?.studioMode === 'web' || authInfo?.studioMode === 'saas'
@@ -1106,6 +1107,9 @@ export default function ProjectWorkspace() {
                 : null
             }
           />
+          {project && <button type="button" className="toolbar-menu-trigger commerce-trigger" aria-label="电商视觉中心" disabled={busy||switching} onClick={()=>setCommerceOpen(true)}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 7h16l1 14H3L4 7Z M8 10V6a4 4 0 0 1 8 0v4"/></svg><span>电商套图</span>
+          </button>}
           <div className="appbar-portal-slot" ref={setHeaderTarget}/>
           <button
             type="button"
@@ -1251,6 +1255,7 @@ export default function ProjectWorkspace() {
           />
         ) : (
           <App
+            commerceOpen={commerceOpen} closeCommerce={()=>setCommerceOpen(false)}
             product={product}
             headerTarget={headerTarget}
             pricing={isWebTeamMode || todaySummary?.localModelId ? todaySummary || {} : null}

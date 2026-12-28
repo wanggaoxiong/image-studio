@@ -1,0 +1,503 @@
+.cm-shell {
+  width: min(1600px, 100%);
+  height: min(1060px, 100%);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.55;
+  position: relative;
+}
+.cm-shell :where(button, select, input:not([type='checkbox']), textarea) {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  min-width: 0;
+  padding: 8px 11px;
+  font: inherit;
+  line-height: 1.35;
+}
+.cm-shell button {
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.cm-shell button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+.cm-shell button:not(:disabled):hover,
+.cm-shell button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+.cm-shell button.cm-primary {
+  background: var(--accent);
+  color: var(--brand-on-accent, #fff);
+  border-color: transparent;
+}
+.cm-shell :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cm-shell :is(h2, h3, p, fieldset) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.cm-shell h2 {
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+.cm-shell h3 {
+  font-size: 14px;
+}
+.cm-shell :is(p, small, label) {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.cm-shell small {
+  font-size: 11px;
+}
+.cm-shell :where(aside, main, fieldset, label, .cm-title > div) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.cm-shell label,
+.cm-shell .cm-title > div {
+  gap: 4px;
+}
+.cm-shell label :is(input, select, textarea) {
+  background: var(--panel-2);
+  border-color: var(--line);
+  font-size: 13px;
+  resize: vertical;
+  accent-color: var(--accent);
+}
+.cm-shell label.cm-option {
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 0;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.cm-shell .cm-option small {
+  margin-left: auto;
+}
+.cm-option input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+.cm-top,
+.cm-bottom,
+.cm-title,
+.cm-actions,
+.cm-row,
+.cm-top nav {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.cm-actions {
+  flex-wrap: wrap;
+}
+.cm-top,
+.cm-bottom,
+.cm-row {
+  justify-content: space-between;
+}
+.cm-top,
+.cm-bottom {
+  padding: 15px 20px;
+}
+.cm-top {
+  border-bottom: 1px solid var(--line);
+}
+.cm-bottom {
+  border-top: 1px solid var(--line);
+}
+.cm-bottom > div:first-child {
+  min-width: 0;
+  max-width: 60%;
+  overflow-wrap: anywhere;
+}
+.cm-bottom [role='status'] {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.cm-title {
+  min-width: 0;
+}
+.cm-title strong {
+  font-size: 16px;
+}
+.cm-title small {
+  max-width: 24vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-logo {
+  font-size: 21px;
+  font-weight: 800;
+  background: var(--accent);
+  color: white;
+  border-radius: 11px;
+  padding: 4px 13px;
+  line-height: 32px;
+}
+.cm-top nav {
+  background: var(--panel-2);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 0;
+}
+.cm-top nav button {
+  border: 0;
+  color: var(--muted);
+  background: none;
+  padding: 8px 18px;
+  white-space: nowrap;
+}
+.cm-top nav button[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 1px 5px #0001;
+}
+.cm-body {
+  display: grid;
+  grid-template-columns: 254px minmax(0, 1fr) 248px;
+  min-height: 0;
+}
+.cm-body > aside,
+.cm-body > main {
+  padding: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.cm-body > main {
+  background: var(--panel-2);
+  border-inline: 1px solid var(--line);
+  padding: 24px;
+  gap: 18px;
+}
+.cm-body > main > * {
+  flex: none;
+}
+.cm-left fieldset {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.cm-right fieldset {
+  gap: 1px;
+}
+.cm-right fieldset > h3:not(:first-child),
+.cm-right fieldset > label:last-child {
+  margin: 14px 0 7px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+.cm-list {
+  display: grid;
+  gap: 5px;
+  max-height: 32vh;
+  overflow: auto;
+  flex: none;
+}
+.cm-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 8px;
+  min-width: 0;
+}
+.cm-list img,
+.cm-table img {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  object-fit: contain;
+  background: white;
+}
+.cm-list span,
+.cm-list b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-main .cm-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  min-height: 100%;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.cm-empty svg {
+  color: var(--accent);
+  max-width: 100%;
+}
+.cm-empty p {
+  font-size: 14px;
+}
+.cm-empty .cm-actions {
+  justify-content: center;
+}
+.cm-strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 8px 4px;
+}
+.cm-strip > div {
+  display: grid;
+  gap: 5px;
+  position: relative;
+}
+.cm-strip button:not(.cm-x) {
+  padding: 4px;
+  font-size: 11px;
+  opacity: 1;
+}
+.cm-strip img {
+  width: 90px;
+  height: 80px;
+  object-fit: contain;
+  display: block;
+  margin-bottom: 4px;
+}
+.cm-strip select {
+  padding: 4px;
+  font-size: 11px;
+}
+.cm-strip .cm-x {
+  position: absolute;
+  right: -3px;
+  top: -4px;
+  padding: 0 5px;
+  border-radius: 20px;
+}
+.cm-main .cm-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+  gap: 14px;
+}
+.cm-gallery button {
+  text-align: left;
+  padding: 10px;
+  border-radius: 13px;
+  border-color: var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cm-gallery .cm-row {
+  width: 100%;
+}
+.cm-thumb,
+.cm-pair img,
+.cm-blank {
+  width: 100%;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  background: var(--panel-2);
+  border-radius: 8px;
+  object-fit: contain;
+  color: var(--muted);
+}
+.cm-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
+}
+.cm-thumb span {
+  font-size: 23px;
+  font-weight: 400;
+  opacity: 0.65;
+}
+.cm-table {
+  overflow: auto;
+}
+.cm-table table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+}
+.cm-table :is(th, td) {
+  padding: 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.cm-table th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--panel-2);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 1;
+}
+.cm-table button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+}
+.cm-shell [data-state='approved'] {
+  color: #168562;
+}
+.cm-shell :is([data-state='failed'], [data-state='uncertain'], .cm-danger) {
+  color: var(--danger);
+}
+.cm-shell [data-state='review'] {
+  color: var(--accent-deep);
+}
+.cm-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.cm-pair img,
+.cm-blank {
+  background: var(--panel);
+  margin-top: 6px;
+}
+.cm-pair > div {
+  min-width: 0;
+}
+.cm-spec {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+}
+.cm-spec small {
+  display: block;
+}
+.cm-zoom {
+  position: absolute;
+  inset: 0;
+  background: #151821ef;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1%;
+  z-index: 2;
+}
+.cm-zoom img {
+  width: 48%;
+  height: 92%;
+  object-fit: contain;
+}
+.cm-zoom button {
+  position: absolute;
+  right: 15px;
+  top: 15px;
+}
+.cm-shell a {
+  color: var(--accent-deep);
+}
+@media (max-width: 1100px) {
+  .cm-body {
+    grid-template-columns: 215px minmax(0, 1fr) 207px;
+  }
+  .cm-body > aside,
+  .cm-body > main {
+    padding: 12px;
+  }
+  .cm-shell button {
+    font-size: 12px;
+    padding: 7px;
+  }
+  .cm-top,
+  .cm-bottom {
+    padding: 11px;
+  }
+  .cm-main .cm-gallery {
+    grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr));
+  }
+}
+@media (max-width: 820px) {
+  .cm-top,
+  .cm-bottom {
+    flex-wrap: wrap;
+  }
+  .cm-top nav {
+    order: 3;
+    width: 100%;
+  }
+  .cm-top nav button {
+    flex: 1;
+    padding: 6px;
+  }
+  .cm-body {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .cm-body > aside,
+  .cm-body > main {
+    overflow: visible;
+    flex: none;
+  }
+  .cm-body > main {
+    order: -1;
+  }
+  .cm-main .cm-empty {
+    min-height: 330px;
+  }
+  .cm-bottom > div:first-child {
+    max-width: 100%;
+  }
+  .cm-title small {
+    max-width: 44vw;
+  }
+  .cm-zoom {
+    flex-direction: column;
+  }
+  .cm-zoom img {
+    width: 95%;
+    height: 46%;
+  }
+  .cm-shell .cm-pair img {
+    height: auto;
+  }
+}
+.cm-thumb[data-kind='alpha'],
+.cm-pair[data-kind='alpha'] > div:last-child img {
+  background: repeating-conic-gradient(var(--panel) 0 25%, var(--stage-well) 0 50%) center/20px 20px;
+}
+.cm-shell summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cm-shell details p {
+  margin: 7px 0;
+}

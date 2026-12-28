@@ -4,6 +4,10 @@
 
 独立的 Electron + React AI 图像生成、编辑与交付工作台，支持抠图、重设计、局部精修、文生图，以及 GPT Image 2.5 Flare / Sunburst 的模型感知输出参数。三阶段架构演进蓝图见 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
 
+## 2.2.0-beta.1 · 电商套图
+
+工作台顶部 **电商套图** → 导入单款或按 SKU 分组 → 样张与批量生产 → 对比审核 → 按平台导出定稿 ZIP。SaaS 平台管理员可在 `/ops/` 的 **电商交付** 发布内部规格。详见 [电商工作流与验收指南](deploy/commerce.md)。这是测试版，未自动上架，预检不代表平台批准。
+
 ## 2.1.0 · 桌面授权和云端订阅
 
 [本机验收、预发和发行指南](deploy/validation-2.1.md) · [预发域名](deploy/domains.md) · [配置片段](deploy/listingworker.env.example)

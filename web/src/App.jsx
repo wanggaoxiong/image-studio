@@ -2162,7 +2162,9 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+const CommerceStudio = React.lazy(() => import('./commerce/CommerceStudio.jsx'))
+
+function App({ commerceOpen, closeCommerce, product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -2239,6 +2241,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const [exportPreferences,setExportPreferences] = useState(()=>exportSettings(initialWorkspace.exportPreferences,Boolean(window.desktopBridge?.exports)))
   const [approving, setApproving] = useState(false)
   const [exportBusy,setExportBusy] = useState(false)
+  const [commerce,setCommerce] = useState(initialWorkspace.commerce)
+  const [commerceBusy,setCommerceBusy] = useState(false)
   const [workflowDialog,setWorkflowDialog] = useState(null)
   const [focusedSubject,setFocusedSubject] = useState(null)
   const [queueState,setQueueState] = useState({paused:false,stopped:false})
@@ -2312,15 +2316,15 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     return()=>window.removeEventListener('keydown',shortcut)
   },[canvasUndo,isRunning,workflowDialog])
   const workspaceSnapshot = useMemo(() => ({
-    schemaVersion: 1, trash, delivery, exportPreferences,
+    schemaVersion: 1, commerce, trash, delivery, exportPreferences,
     workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount: preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus
-  }), [trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
+  }), [commerce, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
   const durableWorkspaceDeps = useMemo(() => ({
-    trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope,
+    commerce, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope,
     subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background,
     batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap,
     activeImageId, activeResultId, maskEnabled, prompt, history, connection, taskStatus,
-  }), [trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, maskEnabled, prompt, history, connection, taskStatus])
+  }), [commerce, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, maskEnabled, prompt, history, connection, taskStatus])
   const prevDurableRef = useRef(durableWorkspaceDeps)
   snapshotRef.current = workspaceSnapshot
   useEffect(() => {
@@ -2328,7 +2332,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     prevDurableRef.current = durableWorkspaceDeps
     onWorkspaceChange?.(workspaceSnapshot, { silent: !isDurableChange })
   }, [workspaceSnapshot, durableWorkspaceDeps, onWorkspaceChange])
-  useEffect(() => { onBusyChange?.(isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
+  useEffect(() => { onBusyChange?.(commerceBusy || isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [commerceBusy, isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
 
   // Adaptive Web App layout: auto-collapse left sidebar in Refine/History mode or compact desktop windows,
   // auto-expand when returning to Compare mode on standard wide screens, plus Cmd/Ctrl+B manual toggle.
@@ -2423,7 +2427,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   }, [])
 
   useEffect(() => {
-    if (serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings) {
+    if (commerceOpen || serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings) {
       return
     }
     setConfigNotice('可配置云端模型，也可关闭此窗口，前往系统菜单 → 服务管理中心设置本机模型。')
@@ -4517,6 +4521,11 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   return (
     <div className="shell">
       <div className="board">
+        {commerceOpen && <React.Suspense fallback={<span role="status">正在载入电商视觉中心…</span>}>
+          <CommerceStudio value={commerce} onChange={setCommerce} onBusy={setCommerceBusy} onClose={closeCommerce}
+            onSave={next=>checkpoint({commerce:next})} projectName={projectName} readOnly={readOnly} batch={!!product?.batch}
+            context={{saas:product?.deployment==='SaaS',service:serviceMeta,model:priceModel,pricing:activePricing,rates:rateOverrides,projectId,refresh:onGenerationSettled}}/>
+        </React.Suspense>}
         {headerTarget && createPortal(<>
           {(isRunning || hasStatusDetail) && <button aria-label={hasStatusDetail?'查看执行详情':'当前执行状态'} className={`compact-task-status ${isFailureStatus?'failed':''}`} disabled={!hasStatusDetail} onClick={()=>setStatusDetailOpen(true)} title={requestError || globalStatus}><span aria-hidden="true">{isFailureStatus?'!':'●'}</span>{isRunning?'正在处理':globalStatus}</button>}
           <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" popoverClassName="endpoint-menu" disabled={isRunning || configBusy}>

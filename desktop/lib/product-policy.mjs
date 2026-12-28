@@ -37,6 +37,7 @@ export function requireFeature(allowed, message = '当前版本、部署或角�
 
 export function checkGeneration(policy, body, route, engine) {
   if (engine === 'native') requireFeature(policy.native, '原生引擎需要有效的本机专业授权。可在服务管理中心停用。')
+  if (body.commerceBatch === true) requireFeature(policy.batch, '当前版本不支持电商批量生产。')
   if (route === '/api/images/compare') requireFeature(policy.compare, '当前版本不支持多模型对比。')
   if (Number.parseInt(String(body.n), 10) > 1 || Number(body.n) > 1) {
     requireFeature(policy.batch, '当前版本每次仅支持生成一张图片。')

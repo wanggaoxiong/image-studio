@@ -1,6 +1,7 @@
 import { RateCardModal } from './TodayStatusStrip.jsx'
 import { availableReleases } from '../../../shared/releases.mjs'
 import ServiceCenter, { UpdateChannel } from './ServiceCenter.jsx'
+import CommerceRules from '../../commerce/CommerceRules.jsx'
 import LicenseOrders from './LicenseOrders.jsx'
 import SubscriptionPanel from './SubscriptionPanel.jsx'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
@@ -912,6 +913,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           {[
             ['cockpit', '商业总账', '客户 / 充值 / 毛利'],
             ['licenses', '桌面授权', '订单 / 签发 / 续期'],
+            ['commerce','电商交付','平台 / 规格 / 审核'],
             ['upstreams', '模型池', 'Foundry Guard / 429'],
             ['auth', '认证与验证码', '邮箱 / 短信 / 成员邀请'],
             ['sre', 'SRE 审计', '容量 / Trace / 风控'],
@@ -936,6 +938,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           {error && <div className="td-alert error" role="alert">{error}</div>}
           {notice && <div className="td-alert ok" role="status">{notice}</div>}
 
+          {tab === 'commerce' && <CommerceRules/>}
           {tab === 'licenses' && <LicenseOrders/>}
           {tab === 'cockpit' && (
             <div className="td-section-stack">

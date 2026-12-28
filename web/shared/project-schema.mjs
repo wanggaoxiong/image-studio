@@ -1,5 +1,6 @@
+import { validateCommerce, recoverCommerce } from './commerce.mjs'
 export const PROJECT_FIELDS = [
-  'trash', 'recipes', 'delivery', 'exportPreferences', 'workflow', 'industryScene', 'selectedPromptReference', 'processingScope', 'subjectRegionMap',
+  'commerce', 'trash', 'recipes', 'delivery', 'exportPreferences', 'workflow', 'industryScene', 'selectedPromptReference', 'processingScope', 'subjectRegionMap',
   'subjectRuns', 'prompt', 'promptMode', 'size', 'customSizeDraft', 'quality', 'resultCount',
   'background', 'activeWorkspaceTab', 'batchFiles', 'selectedMap', 'referenceMap', 'maskMap',
   'feedbackMap', 'layersMap', 'spatialPinsMap', 'activeImageId', 'activeResultId', 'activeOriginalInputId', 'history',
@@ -50,6 +51,7 @@ export function sanitizeWorkspace(input = {}) {
   for(const run of Object.values(input.subjectRuns || {})) for(const outcome of Object.values(run.outcomes || {})) {
     if(outcome.attempts!==undefined && (!Array.isArray(outcome.attempts) || outcome.attempts.some(attempt=>!attempt || typeof attempt.id!=='string')))throw new Error('项目尝试记录格式无效。')
   }
+  if (input.commerce !== undefined) validateCommerce(input.commerce)
   const result = { schemaVersion: 1 }
   for (const field of PROJECT_FIELDS) if (input[field] !== undefined) result[field] = safeClone(input[field])
   // Mobile <=1.5.2 kept text layers inline. Explicitly cleared Pro layers must stay empty.
@@ -71,6 +73,7 @@ export function sanitizeWorkspace(input = {}) {
 
 export function recoverWorkspace(input) {
   const workspace = sanitizeWorkspace(input)
+  if (workspace.commerce) recoverCommerce(workspace.commerce)
   let interrupted = workspace.taskStatus === 'running' || workspace.taskStatus === 'interrupted'
   workspace.subjectRuns = Object.fromEntries(Object.entries(workspace.subjectRuns || {}).map(([key, run]) => {
     const outcomes = Object.fromEntries(Object.entries(run.outcomes).map(([id, result]) => {

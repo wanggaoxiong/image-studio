@@ -59,7 +59,8 @@ async function databaseOperation(mode,operation) {
     tx.onabort=tx.onerror=()=>{db.close();reject(cause || tx.error || new Error('本机项目操作失败，可能存储空间不足。'))}
   })
 }
-const metadata=record=>({id:record.id,name:record.name,revision:record.revision,updatedAt:record.updatedAt,deletedAt:record.deletedAt || null,assetCount:record.workspace?.batchFiles?.length || 0,resultCount:record.workspace?.history?.length || 0})
+const metadata=record=>({id:record.id,name:record.name,revision:record.revision,updatedAt:record.updatedAt,deletedAt:record.deletedAt || null,assetCount:(record.workspace?.batchFiles?.length || 0)+(record.workspace?.commerce?.items || []).reduce((n,p)=>n+p.photos.length,0),
+    resultCount:(record.workspace?.history?.length || 0)+(record.workspace?.commerce?.items || []).reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0)})
 const listRecords=records=>records.map(metadata).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
 export const libraryStore={
   async read(){if(window.desktopBridge?.library)return window.desktopBridge.library.read();return databaseOperation('readonly',({library})=>library)},

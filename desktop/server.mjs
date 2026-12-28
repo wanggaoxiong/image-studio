@@ -1,7 +1,7 @@
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
 import { agreementFor, changeAgreement, settleCycle } from './lib/billing.mjs'
 import { onlineClient } from './lib/online-license.mjs'
-import { deviceRequest, licenseOrders, manageOrder } from './lib/license-orders.mjs'
+import { deviceRequest, licenseOrders, manageOrder, transaction } from './lib/license-orders.mjs'
 import { desktopLicense, enforcePeriod, renew, subscription } from './lib/entitlements.mjs'
 import { createLocalModels, generateLocal } from './providers/local.mjs'
 import { createLifecycle, deploymentChecks, operationSummary, prepareUpgrade } from './lib/operations.mjs'
@@ -37,6 +37,7 @@ const { getModelCapabilities, canonicalModel, validateImageOptions, resolveCompa
 const { endpointIdentity } = await import(new URL('connection-groups.mjs', sharedDir).href)
 const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraParams } = await import(new URL('provider-registry.mjs', sharedDir).href)
 const { estimateTaskCost } = await import(new URL('finops-estimator.mjs', sharedDir).href)
+const { defaultRules, cleanRules } = await import(new URL('commerce.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
 const { compileLayeredSceneSpec } = await import(new URL('layered-canvas.mjs', sharedDir).href)
 const { resolveEffectiveBrandAssets, resolveBrandFaviconSvgString } = await import(new URL('brand-logo.mjs', sharedDir).href)
@@ -2213,6 +2214,13 @@ async function handleRequest(request, response) {
       }
     }
 
+    // Shared output presets contain only bounded public fields; only platform ops may publish.
+    const commerceRules = () => JSON.parse(studioDb.getMeta('commerce_rules','null')) || defaultRules()
+    if (isSaasMode && requestPathname === '/api/commerce/rules' && request.method === 'GET') {
+      requireFeature(Boolean(webAuth?.user))
+      sendJson(response,200,commerceRules()); return
+    }
+
     // 10. Tenant-Isolated & Blob-Externalized Web Projects (`/api/web-projects*`)
     if (requestPathname.startsWith('/api/web-projects')) {
       const uid = webAuth?.user?.id || 'local'
@@ -3063,6 +3071,21 @@ async function handleRequest(request, response) {
         const {action,code} = await parseJsonBody(request)
         await online.request(action,code)
         sendJson(response,200,{product:product()}); return
+      }
+      if (isSaasMode && requestPathname === '/api/admin/commerce-rules') {
+        if (request.method === 'GET') { sendJson(response,200,commerceRules()); return }
+        if (request.method === 'POST') {
+          const input=cleanRules(await parseJsonBody(request))
+          const saved=transaction(studioDb.coreDb,()=>{
+            const current=commerceRules()
+            if (input.revision!==current.revision) throw Object.assign(Error('规则已被更新，请重新读取'),{status:409})
+            const next={...input,revision:current.revision+1,publishedAt:new Date().toISOString()}
+            studioDb.setMeta('commerce_rules',JSON.stringify(next))
+            studioDb.recordBusinessEvent({traceId,actorId:webAuth.user.id,eventName:'commerce_rules_published',entityId:String(next.revision)})
+            return next
+          })
+          sendJson(response,200,saved);return
+        }
       }
       if (isSaasMode && requestPathname === '/api/admin/licenses') {
         const key = process.env.STUDIO_LICENSE_PUBLIC_KEY

@@ -164,9 +164,9 @@ function generationError(data, fallback) {
  * to prevent Cloudflare's 100-second HTTP 524 proxy timeout on 4K / multi-image runs.
  * In local loopback desktop mode, calls `/api/images/${kind}` directly for 0-overhead compatibility.
  */
-export async function executeCloudflareSafeImageJob(kind, bodyObj, { onStage } = {}) {
+export async function executeCloudflareSafeImageJob(kind, bodyObj, { onStage, persistent = false } = {}) {
   await getSessionToken()
-  if (!bodyObj.localModelId && !sessionMeta.preferAsyncJobs && !(sessionMeta.studioMode === 'web' && bodyObj.projectId)) {
+  if (!persistent && !bodyObj.localModelId && !sessionMeta.preferAsyncJobs && !(sessionMeta.studioMode === 'web' && bodyObj.projectId)) {
     const res = await apiFetch(`/api/images/${kind}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

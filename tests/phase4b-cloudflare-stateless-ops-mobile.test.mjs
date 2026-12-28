@@ -383,6 +383,17 @@ test('Multi-Domain Cloudflare Topology (app / s / ops), SQLite Blob Offload, Asy
     body: { code: rawCode },
   })).status, 400)
 
+  const rulesPath='/api/admin/commerce-rules'
+  const initialRules=await callDomain('ops.studio.test',rulesPath,{cookie:superCookie})
+  assert.equal(initialRules.json.revision,1)
+  const publication={method:'POST',cookie:superCookie,body:initialRules.json}
+  assert.equal((await callDomain('app.studio.test',rulesPath,publication)).status,403)
+  assert.equal((await callDomain('ops.studio.test',rulesPath,{...publication,cookie:soloCookie})).status,403)
+  assert.equal((await callDomain('ops.studio.test',rulesPath,{...publication,body:{revision:1,targets:{}}})).status,400)
+  assert.equal((await callDomain('ops.studio.test',rulesPath,publication)).json.revision,2)
+  assert.equal((await callDomain('ops.studio.test',rulesPath,publication)).status,409)
+  assert.equal((await callDomain('app.studio.test','/api/commerce/rules',{cookie:soloCookie})).json.revision,2)
+
   // Subscription payments extend the approved term but never top up the credit ledger.
   const contract = { action:'create',workspaceId:soloWsId,provider:'test',currency:'USD',amountCents:1000,days:30 }
   assert.equal((await callDomain('app.studio.test','/api/admin/licenses',{cookie:superCookie})).status,403)

@@ -27,7 +27,8 @@ function createProjectStore(userData) {
   }
   const metadata = record => ({
     id:record.id,name:record.name,revision:record.revision,updatedAt:record.updatedAt,deletedAt:record.deletedAt || null,
-    assetCount:record.workspace?.batchFiles?.length || 0,resultCount:record.workspace?.history?.length || 0,
+    assetCount:(record.workspace?.batchFiles?.length || 0)+(record.workspace?.commerce?.items || []).reduce((n,p)=>n+p.photos.length,0),
+    resultCount:(record.workspace?.history?.length || 0)+(record.workspace?.commerce?.items || []).reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0),
   })
   async function bytesIn(dir){let bytes=0;for(const entry of await readdir(dir,{withFileTypes:true})){const file=path.join(dir,entry.name);if(entry.isSymbolicLink())continue;if(entry.isDirectory())bytes+=await bytesIn(file);else if(entry.isFile())bytes+=(await stat(file)).size}return bytes}
   async function list(includeBytes=false) {

@@ -103,3 +103,6 @@
 .output-settings details.output-model-summary { display:block; color:var(--muted); font-size:11.5px; line-height:1.6; margin-block:0 6px; }
 .output-settings details.output-model-summary summary { cursor:pointer; }
 .output-settings details.output-model-summary span { display:block; overflow-wrap:anywhere; }
+
+.commerce-trigger{flex-shrink:0;color:var(--accent-deep);background:var(--accent-soft)}
+@media(max-width:1100px){.commerce-trigger span{display:none}.commerce-trigger{padding:7px}}
