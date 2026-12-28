@@ -190,6 +190,15 @@ export function validateCommerce(c) {
         if (r.modelEdge != null && (!Number.isInteger(r.modelEdge) || r.modelEdge <= 0 || r.modelEdge > 32768)) fail()
         if (r.verified != null && typeof r.verified !== 'boolean') fail()
         if (r.reused != null && typeof r.reused !== 'boolean') fail()
+        if (
+          r.rework !== undefined &&
+          (!Array.isArray(r.rework) ||
+            r.rework.length > 50 ||
+            r.rework.some(
+              (entry) => !validText(entry?.reason, 250) || !validId(entry.attempt) || !validText(entry.at, 40),
+            ))
+        )
+          fail()
         if (r.model != null && !validText(r.model, 512)) fail()
         if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
         if (r.reviewKey != null && !validText(r.reviewKey, 16384)) fail()
@@ -279,6 +288,7 @@ export function stateFor(c, p, k) {
   const r = p.results[k]
   if (!r) return 'todo'
   if (['uncertain', 'running'].includes(r.state)) return r.state
+  if (r.state === 'rejected') return 'rejected'
   if (r.recipe !== recipe(p, k, c.style)) return 'stale'
   if (r.state === 'approved' && (shotIssue(p, k) || (isEdit(p, k) && r.verified !== true))) return 'review'
   if (r.state === 'approved' && (r.reviewKey !== reviewKey(c, p, k) || skuProblem(c.items, p))) return 'review'
@@ -362,7 +372,13 @@ export function beginAttempt(c, id, k, attempt) {
     old = p.results[k]
   if (['running', 'uncertain'].includes(old?.state)) throw Error('请先核对原任务，不能重复提交')
   const previous = old?.src ? { ...old, previous: undefined } : old?.previous
-  return updateResult(c, id, k, { attempt, state: 'running', recipe: recipe(p, k, c.style), previous })
+  return updateResult(c, id, k, {
+    attempt,
+    ...(old?.rework ? { rework: old.rework } : {}),
+    state: 'running',
+    recipe: recipe(p, k, c.style),
+    previous,
+  })
 }
 export function recoverCommerce(c) {
   for (const p of c.items)
@@ -385,4 +401,19 @@ export function photoLabels(name) {
     ([key, label]) => stem.includes(label) || stem.split(/[_ .-]/).includes(key),
   )?.[0]
   return { category, view }
+}
+
+export function nextReview(list, current) {
+  const start = list.indexOf(current)
+  return [...list.slice(start + 1), ...list.slice(0, start)].find((t) => t.state === 'review' && !t.issue)
+}
+export function returnVersion(result, reason, now = new Date().toISOString()) {
+  if (!result?.src || !reason.trim() || reason.length > 250) throw Error('请填写返工原因')
+  return {
+    ...result,
+    state: 'rejected',
+    verified: false,
+    reviewKey: undefined,
+    rework: [...(result.rework || []), { attempt: result.attempt, at: now, reason: reason.trim() }].slice(-50),
+  }
 }

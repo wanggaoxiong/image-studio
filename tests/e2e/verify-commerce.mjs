@@ -176,7 +176,9 @@ try {
       },
     }),
   )
+  await click('调整本款设置')
   await page.getByLabel('商品落地位置').selectOption('85')
+  await click('对比审核')
   await click('复用原底片 · 不扣算力')
   await page.getByText(/找不到匹配的背景底片/).waitFor()
   matchingPlate = true
@@ -228,6 +230,7 @@ try {
     await full.file('amazon/BOT-02/BOT-02_main.jpg').async('nodebuffer'),
   )
   if (process.env.STUDIO_QA_DIR) await copyFile(completePath, join(process.env.STUDIO_QA_DIR, 'example-delivery.zip'))
+  await click('套图工作台')
   await page.getByRole('checkbox', { name: /Amazon US/ }).uncheck()
   await page.getByText('2 / 8 定稿').waitFor()
   await page.setViewportSize({ width: 760, height: 860 })
@@ -253,6 +256,9 @@ try {
   assert.equal(requests[2].kind, 'edit')
   assert.equal(requests[2].images.length, 2)
   await click('退回返工')
+  await page.getByLabel('退回原因').selectOption('文字或商标不一致')
+  await click('确认退回这一张')
+  await page.getByText(/返工记录/).waitFor()
   await click('重新生产')
   await click('恢复上一版')
   await page.locator('.cm-pair [data-state=rejected]').waitFor()
@@ -286,6 +292,7 @@ try {
       json: { status: 'succeeded', result: { jobId: 'edit-scene', images: [{ dataUrl: fixture.src }] } },
     })
   })
+  await click('调整本款设置')
   await page.getByRole('checkbox', { name: /生活场景/ }).check()
   assert.equal(await page.getByLabel('生活场景方式').inputValue(), 'edit')
   assert.equal(await page.getByLabel('静物摄影方式').inputValue(), 'composite')
@@ -295,6 +302,7 @@ try {
   const preview = await page.locator('details[open] .cm-prompt-preview').textContent()
   assert.equal(requests.length, count)
   await page.getByLabel('模型请求尺寸').selectOption('2048')
+  await click('对比审核')
   await page.getByLabel('审核图位').selectOption('still')
   await click('重新生产')
   await page.getByText(/实际模型返回 1280 px/).waitFor()

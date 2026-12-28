@@ -4,6 +4,8 @@ import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
 import { saveBlob } from '../imageDelivery.js'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 import {
+  nextReview,
+  returnVersion,
   isEdit,
   shotNote,
   photoLabels,
@@ -25,6 +27,7 @@ import {
   views,
 } from '../../shared/commerce.mjs'
 import { derive, importPhoto, packageApproved, reviewProof } from './imaging.js'
+import { ReviewQueue, ReturnEditor } from './ReviewTools.jsx'
 import Inspection from './Inspection.jsx'
 import PhotoSettings from './PhotoSettings.jsx'
 import { modelProblem, planCost, runProduction, recompose } from './production.js'
@@ -107,6 +110,8 @@ export default function CommerceStudio({
   const list = tasks(c),
     current = list.filter((t) => t.id === p?.id),
     task = current.find((t) => t.k === k)
+  const following = nextReview(list, task)
+  const [compare, setCompare] = useState('pair')
   const result = p?.results[k],
     approved = list.filter((t) => t.state === 'approved')
   const needsCheck = !!p && isEdit(p, k)
@@ -126,9 +131,11 @@ export default function CommerceStudio({
   }
   const change = (patch) => update({ items: c.items.map((row) => (row === p ? { ...p, ...patch } : row)) })
   const focus = (id, key) => {
+    verify(null)
     select(id)
     choose(key)
     setMode('review')
+    setCompare('pair')
     setZoom(false)
     setError('')
     tell('')
@@ -267,7 +274,7 @@ export default function CommerceStudio({
       }
     })
   }
-  function approve() {
+  function approve(advance = false) {
     guard(async () => {
       if (!canRun || task.issue || !result?.src || task.state !== 'review')
         throw Error(task.issue || '请重新生产后审核')
@@ -289,6 +296,7 @@ export default function CommerceStudio({
           checks,
         }),
       )
+      if (advance && following) focus(following.id, following.k)
       tell('规格预检通过，已保存定稿')
     })
   }
@@ -376,131 +384,141 @@ export default function CommerceStudio({
             e.target.value = ''
           }}
         />
-        <div className="cm-body">
+        <div className="cm-body" data-mode={mode}>
           <aside className="cm-left">
-            <div className="cm-row">
-              <h3>商品清单</h3>
-              <small>{c.items.length} SKU</small>
-            </div>
-            <label>
-              新商品分类
-              <select value={category} disabled={!canRun} onChange={(e) => setCategory(e.target.value)}>
-                <option value="auto">按文件名识别 · 默认家居</option>
-                {names(categories)}
-              </select>
-            </label>
-            {newUpload}
-            {batch && (
-              <details>
-                <summary>按文件名批量分组</summary>
-                <p>
-                  文件名使用 SKU__视角，例如 A01__front.jpg 和 A01__side.jpg。支持 front / side / angle / back / detail
-                  / sole / other。
-                </p>
-                <button disabled={!canRun} onClick={() => pick('grouped')}>
-                  导入多款多视角
-                </button>
-              </details>
-            )}
-            <div className="cm-list">
-              {c.items.map((row) => (
-                <button
-                  key={row.id}
-                  disabled={busy}
-                  aria-pressed={p === row}
-                  onClick={() => {
-                    select(row.id)
-                    setError('')
-                    tell('')
-                  }}
-                >
-                  <img src={row.photos[0].src} alt="" />
-                  <span>
-                    <b>{row.sku || '未命名商品'}</b>
-                    <small>
-                      {categories[row.category]} · 定稿 {approved.filter((t) => t.id === row.id).length}/
-                      {c.kinds.length}
-                    </small>
-                  </span>
-                </button>
-              ))}
-            </div>
-            {p && (
-              <fieldset disabled={!canRun || locked}>
+            {mode === 'review' && p ? (
+              <ReviewQueue items={c.items} list={list} selected={task} focus={focus} busy={busy} labels={labels} />
+            ) : (
+              <>
                 <div className="cm-row">
-                  <h3>商品档案</h3>
-                  <button
-                    className="cm-danger"
-                    onClick={() => {
-                      if (confirm(`移除 ${p.sku} 的素材和所有成果？`)) {
-                        update({ items: c.items.filter((row) => row !== p) })
-                        setMode('gallery')
-                      }
-                    }}
-                  >
-                    移除
-                  </button>
+                  <h3>商品清单</h3>
+                  <small>{c.items.length} SKU</small>
                 </div>
                 <label>
-                  SKU
-                  <input value={p.sku} maxLength={60} onChange={(e) => change({ sku: e.target.value })} />
-                </label>
-                {skuProblem(c.items, p) && <small className="cm-danger">{skuProblem(c.items, p)}</small>}
-                <label>
-                  类目
-                  <select aria-label="类目" value={p.category} onChange={(e) => change({ category: e.target.value })}>
+                  新商品分类
+                  <select value={category} disabled={!canRun} onChange={(e) => setCategory(e.target.value)}>
+                    <option value="auto">按文件名识别 · 默认家居</option>
                     {names(categories)}
                   </select>
                 </label>
-                <label>
-                  商品名称
-                  <input
-                    value={p.name}
-                    maxLength={80}
-                    placeholder="如：低帮帆布鞋"
-                    onChange={(e) => change({ name: e.target.value })}
-                  />
-                </label>
-                <label>
-                  实物颜色
-                  <input
-                    value={p.color}
-                    maxLength={40}
-                    placeholder="以实物为准"
-                    onChange={(e) => change({ color: e.target.value })}
-                  />
-                </label>
-                <label>
-                  已核实卖点
-                  <input
-                    value={p.feature}
-                    maxLength={48}
-                    placeholder="用于卖点图，不自动编造"
-                    onChange={(e) => change({ feature: e.target.value })}
-                  />
-                </label>
-                <label>
-                  抠图容差 · {p.tolerance}
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={p.tolerance}
-                    onChange={(e) => change({ tolerance: Number(e.target.value) })}
-                  />
-                </label>
-                <small>仅适合纯色背景。复杂背景请在创作台精修后导入透明 PNG。</small>
-                {p.category === 'shoes' && (
-                  <label className="cm-option">
-                    <input
-                      type="checkbox"
-                      checked={p.removeShadow !== false}
-                      onChange={(e) => change({ removeShadow: e.target.checked })}
-                    />
-                    分离鞋底原投影
-                  </label>
+                {newUpload}
+                {batch && (
+                  <details>
+                    <summary>按文件名批量分组</summary>
+                    <p>
+                      文件名使用 SKU__视角，例如 A01__front.jpg 和 A01__side.jpg。支持 front / side / angle / back /
+                      detail / sole / other。
+                    </p>
+                    <button disabled={!canRun} onClick={() => pick('grouped')}>
+                      导入多款多视角
+                    </button>
+                  </details>
                 )}
-              </fieldset>
+                <div className="cm-list">
+                  {c.items.map((row) => (
+                    <button
+                      key={row.id}
+                      disabled={busy}
+                      aria-pressed={p === row}
+                      onClick={() => {
+                        select(row.id)
+                        setError('')
+                        tell('')
+                      }}
+                    >
+                      <img src={row.photos[0].src} alt="" />
+                      <span>
+                        <b>{row.sku || '未命名商品'}</b>
+                        <small>
+                          {categories[row.category]} · 定稿 {approved.filter((t) => t.id === row.id).length}/
+                          {c.kinds.length}
+                        </small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {p && (
+                  <fieldset disabled={!canRun || locked}>
+                    <div className="cm-row">
+                      <h3>商品档案</h3>
+                      <button
+                        className="cm-danger"
+                        onClick={() => {
+                          if (confirm(`移除 ${p.sku} 的素材和所有成果？`)) {
+                            update({ items: c.items.filter((row) => row !== p) })
+                            setMode('gallery')
+                          }
+                        }}
+                      >
+                        移除
+                      </button>
+                    </div>
+                    <label>
+                      SKU
+                      <input value={p.sku} maxLength={60} onChange={(e) => change({ sku: e.target.value })} />
+                    </label>
+                    {skuProblem(c.items, p) && <small className="cm-danger">{skuProblem(c.items, p)}</small>}
+                    <label>
+                      类目
+                      <select
+                        aria-label="类目"
+                        value={p.category}
+                        onChange={(e) => change({ category: e.target.value })}
+                      >
+                        {names(categories)}
+                      </select>
+                    </label>
+                    <label>
+                      商品名称
+                      <input
+                        value={p.name}
+                        maxLength={80}
+                        placeholder="如：低帮帆布鞋"
+                        onChange={(e) => change({ name: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      实物颜色
+                      <input
+                        value={p.color}
+                        maxLength={40}
+                        placeholder="以实物为准"
+                        onChange={(e) => change({ color: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      已核实卖点
+                      <input
+                        value={p.feature}
+                        maxLength={48}
+                        placeholder="用于卖点图，不自动编造"
+                        onChange={(e) => change({ feature: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      抠图容差 · {p.tolerance}
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        value={p.tolerance}
+                        onChange={(e) => change({ tolerance: Number(e.target.value) })}
+                      />
+                    </label>
+                    <small>仅适合纯色背景。复杂背景请在创作台精修后导入透明 PNG。</small>
+                    {p.category === 'shoes' && (
+                      <label className="cm-option">
+                        <input
+                          type="checkbox"
+                          checked={p.removeShadow !== false}
+                          onChange={(e) => change({ removeShadow: e.target.checked })}
+                        />
+                        分离鞋底原投影
+                      </label>
+                    )}
+                  </fieldset>
+                )}
+              </>
             )}
           </aside>
           <main className="cm-main">
@@ -616,6 +634,16 @@ export default function CommerceStudio({
                   <h3>商品套图</h3>
                   <small>点击卡片查看与返工</small>
                 </div>
+                <label>
+                  指定样张
+                  <select aria-label="指定样张" value={k} disabled={busy} onChange={(e) => choose(e.target.value)}>
+                    {current.map((t) => (
+                      <option key={t.k} value={t.k}>
+                        {shots[t.k].name} · {t.issue || labels[t.state]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <div className="cm-gallery">
                   {current.map((t) => (
                     <button key={t.k} disabled={busy} onClick={() => focus(p.id, t.k)}>
@@ -647,10 +675,32 @@ export default function CommerceStudio({
                     ))}
                   </select>
                 </div>
-                <div className="cm-pair" data-kind={k}>
+                {result?.src && (
+                  <div className="cm-actions">
+                    {[
+                      ['pair', '并排对照'],
+                      ['full', '完整成图'],
+                      ...(result.previous?.src ? [['history', '对照上一版']] : []),
+                    ].map(([v, n]) => (
+                      <button key={v} aria-pressed={compare === v} onClick={() => setCompare(v)}>
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="cm-pair" data-view={result?.src ? compare : 'pair'} data-kind={k}>
                   <div>
-                    <small>参考原图 · {views[photoFor(p, k).view]}</small>
-                    <img src={photoFor(p, k).src} alt="参考原图" />
+                    {compare === 'history' && result?.previous?.src ? (
+                      <>
+                        <small>上一版 · {labels[result.previous.state]}</small>
+                        <img src={result.previous.src} alt="上一版" />
+                      </>
+                    ) : (
+                      <>
+                        <small>参考原图 · {views[photoFor(p, k).view]}</small>
+                        <img src={photoFor(p, k).src} alt="参考原图" />
+                      </>
+                    )}
                   </div>
                   <div>
                     <small data-state={task.state}>
@@ -695,21 +745,32 @@ export default function CommerceStudio({
                       : `平台实扣 ${formatCreditsFromMicros(result.receipt.chargedMicros, '点')}`}
                   </small>
                 )}
-                <h3>交付预检</h3>
-                {specs.map((s) => (
-                  <div className="cm-spec" key={s.platform}>
-                    <b>
-                      {channels[s.platform]?.name || '素材库'} · {s.role}
-                    </b>
-                    <small>
-                      {s.edge} × {s.edge} · {s.format.toUpperCase()} · ≤ {s.limit} MB
-                    </small>
-                    <p>{s.review}</p>
-                  </div>
-                ))}
-                <p>
-                  请对照实物核实颜色、结构、Logo、数量、文案和素材授权。定稿时验证实际编码与尺寸；平台最终审核以卖家后台为准。
-                </p>
+              </>
+            )}
+          </main>
+          <aside className="cm-right">
+            {mode === 'review' && p ? (
+              <div className="cm-decisions">
+                <div className="cm-row">
+                  <h3>审核决定</h3>
+                  <small>{list.filter((t) => t.state === 'review').length} 张待审</small>
+                </div>
+                <strong>
+                  {shots[k].name} · {labels[task.state]}
+                </strong>
+                {result?.rework?.length > 0 && (
+                  <details open>
+                    <summary>返工记录 · {result.rework.length}</summary>
+                    {result.rework
+                      .slice()
+                      .reverse()
+                      .map((entry) => (
+                        <p key={entry.at}>
+                          {new Date(entry.at).toLocaleString()} · {entry.reason}
+                        </p>
+                      ))}
+                  </details>
+                )}
                 {task.state === 'review' && needsCheck && (
                   <label className="cm-option">
                     <input
@@ -749,12 +810,27 @@ export default function CommerceStudio({
                   )}
                   {task.state === 'review' && (
                     <>
-                      <button disabled={!canRun} onClick={() => reopen({ ...result, state: 'rejected' })}>
-                        退回返工
-                      </button>
-                      <button className="cm-primary" disabled={!canRun || (needsCheck && !checked)} onClick={approve}>
+                      {following && (
+                        <button
+                          className="cm-primary"
+                          disabled={!canRun || !!task.issue || (needsCheck && !checked)}
+                          onClick={() => approve(true)}
+                        >
+                          通过并继续
+                        </button>
+                      )}
+                      <button
+                        className={following ? '' : 'cm-primary'}
+                        disabled={!canRun || !!task.issue || (needsCheck && !checked)}
+                        onClick={() => approve()}
+                      >
                         确认实物一致并定稿
                       </button>
+                      <ReturnEditor
+                        key={reviewId}
+                        disabled={!canRun}
+                        submit={(reason) => reopen(returnVersion(result, reason))}
+                      />
                     </>
                   )}
                   {task.state === 'approved' && (
@@ -771,96 +847,122 @@ export default function CommerceStudio({
                     </button>
                   )}
                 </div>
+                {following && (
+                  <button disabled={busy} onClick={() => focus(following.id, following.k)}>
+                    下一张待审 →
+                  </button>
+                )}
+                <details>
+                  <summary>查看渠道要求 · {specs.length} 项</summary> <h3>交付预检</h3>
+                  {specs.map((s) => (
+                    <div className="cm-spec" key={s.platform}>
+                      <b>
+                        {channels[s.platform]?.name || '素材库'} · {s.role}
+                      </b>
+                      <small>
+                        {s.edge} × {s.edge} · {s.format.toUpperCase()} · ≤ {s.limit} MB
+                      </small>
+                      <p>{s.review}</p>
+                    </div>
+                  ))}
+                  <p>
+                    请对照实物核实颜色、结构、Logo、数量、文案和素材授权。定稿时验证实际编码与尺寸；平台最终审核以卖家后台为准。
+                  </p>
+                </details>
+                <button disabled={busy} onClick={() => setMode('gallery')}>
+                  调整本款设置
+                </button>
+              </div>
+            ) : (
+              <>
+                <fieldset disabled={!canRun || c.items.some(pending)}>
+                  <h3>交付平台</h3>
+                  {Object.entries(channels).map(([key, s]) => (
+                    <label key={key} className="cm-option">
+                      <input
+                        type="checkbox"
+                        checked={c.platforms.includes(key)}
+                        onChange={() => toggle('platforms', key)}
+                      />
+                      {s.name}
+                      <small>{c.rules.targets[key].edge} px</small>
+                    </label>
+                  ))}
+                  <small>内部方图预设，非平台硬性标准。更换平台需重审，不重复生图。</small>
+                  <h3>套图方案</h3>
+                  {Object.entries(shots)
+                    .filter(
+                      ([key, s]) =>
+                        !s.view ||
+                        c.kinds.includes(key) ||
+                        c.items.some((row) => row.photos.some((f) => f.view === s.view)),
+                    )
+                    .map(([key, s]) => (
+                      <label key={key} className="cm-option">
+                        <input type="checkbox" checked={c.kinds.includes(key)} onChange={() => toggle('kinds', key)} />
+                        {s.name}
+                        <small>{s.ai ? 'AI' : '本地'}</small>
+                      </label>
+                    ))}
+                  <label>
+                    统一场景风格
+                    <textarea
+                      maxLength={240}
+                      rows="3"
+                      value={c.style}
+                      onChange={(e) => update({ style: e.target.value })}
+                    />
+                  </label>
+                </fieldset>
+                {p && c.kinds.some((kind) => shots[kind].ai) && (
+                  <PhotoSettings
+                    item={p}
+                    kinds={c.kinds}
+                    style={c.style}
+                    context={context}
+                    change={change}
+                    disabled={!canRun || locked}
+                  />
+                )}
+                {!context.saas && c.platforms.includes('shopify') && (
+                  <label>
+                    Shopify 实拍图格式
+                    <select
+                      disabled={!canRun}
+                      value={c.rules.targets.shopify.format}
+                      onChange={(e) =>
+                        update({
+                          rules: {
+                            ...c.rules,
+                            targets: {
+                              ...c.rules.targets,
+                              shopify: { ...c.rules.targets.shopify, format: e.target.value },
+                            },
+                          },
+                        })
+                      }
+                    >
+                      <option value="jpeg">JPEG</option>
+                      <option value="png">PNG</option>
+                      <option value="webp">WebP</option>
+                    </select>
+                  </label>
+                )}
+                <p>透明图单独入素材库，AI 图保留 JPEG 来源标记。穿搭使用当前编辑模型，不是专业尺码试穿。</p>
+                <details>
+                  <summary>
+                    规则来源 · {ruleVersion} / r{c.rules.revision}
+                  </summary>
+                  {Object.values(channels).map((s) => (
+                    <p key={s.name}>
+                      <a href={s.source} target="_blank" rel="noreferrer">
+                        {s.name} ↗
+                      </a>
+                    </p>
+                  ))}
+                </details>
               </>
             )}
-          </main>
-          <aside className="cm-right">
-            <fieldset disabled={!canRun || c.items.some(pending)}>
-              <h3>交付平台</h3>
-              {Object.entries(channels).map(([key, s]) => (
-                <label key={key} className="cm-option">
-                  <input
-                    type="checkbox"
-                    checked={c.platforms.includes(key)}
-                    onChange={() => toggle('platforms', key)}
-                  />
-                  {s.name}
-                  <small>{c.rules.targets[key].edge} px</small>
-                </label>
-              ))}
-              <small>内部方图预设，非平台硬性标准。更换平台需重审，不重复生图。</small>
-              <h3>套图方案</h3>
-              {Object.entries(shots)
-                .filter(
-                  ([key, s]) =>
-                    !s.view ||
-                    c.kinds.includes(key) ||
-                    c.items.some((row) => row.photos.some((f) => f.view === s.view)),
-                )
-                .map(([key, s]) => (
-                  <label key={key} className="cm-option">
-                    <input type="checkbox" checked={c.kinds.includes(key)} onChange={() => toggle('kinds', key)} />
-                    {s.name}
-                    <small>{s.ai ? 'AI' : '本地'}</small>
-                  </label>
-                ))}
-              <label>
-                统一场景风格
-                <textarea
-                  maxLength={240}
-                  rows="3"
-                  value={c.style}
-                  onChange={(e) => update({ style: e.target.value })}
-                />
-              </label>
-            </fieldset>
-            {p && c.kinds.some((kind) => shots[kind].ai) && (
-              <PhotoSettings
-                item={p}
-                kinds={c.kinds}
-                style={c.style}
-                context={context}
-                change={change}
-                disabled={!canRun || locked}
-              />
-            )}
-            {!context.saas && c.platforms.includes('shopify') && (
-              <label>
-                Shopify 实拍图格式
-                <select
-                  disabled={!canRun}
-                  value={c.rules.targets.shopify.format}
-                  onChange={(e) =>
-                    update({
-                      rules: {
-                        ...c.rules,
-                        targets: {
-                          ...c.rules.targets,
-                          shopify: { ...c.rules.targets.shopify, format: e.target.value },
-                        },
-                      },
-                    })
-                  }
-                >
-                  <option value="jpeg">JPEG</option>
-                  <option value="png">PNG</option>
-                  <option value="webp">WebP</option>
-                </select>
-              </label>
-            )}
-            <p>透明图单独入素材库，AI 图保留 JPEG 来源标记。穿搭使用当前编辑模型，不是专业尺码试穿。</p>
-            <details>
-              <summary>
-                规则来源 · {ruleVersion} / r{c.rules.revision}
-              </summary>
-              {Object.values(channels).map((s) => (
-                <p key={s.name}>
-                  <a href={s.source} target="_blank" rel="noreferrer">
-                    {s.name} ↗
-                  </a>
-                </p>
-              ))}
-            </details>
           </aside>
         </div>
         <div className="cm-bottom">
@@ -878,7 +980,11 @@ export default function CommerceStudio({
                   ? '只读 · 可导出已定稿成果'
                   : blocked.length
                     ? `${blocked.length} 项待补充，批量生产将跳过。${blocked[0].sku} · ${blocked[0].issue}`
-                    : '样张只生产当前商品的首个可用图位，失败项请单独返工。')}
+                    : mode === 'review'
+                      ? '通过或退回只影响当前图位。'
+                      : p
+                        ? `指定样张：${p.sku} · ${shots[k].name} · ${task.issue || labels[task.state]}`
+                        : '先选择方案并导入商品素材。')}
             </div>
           </div>
           <div className="cm-actions">
@@ -894,10 +1000,12 @@ export default function CommerceStudio({
               </button>
             ) : (
               <>
-                <button disabled={!canRun || !current.some(ready)} onClick={() => produce([current.find(ready)])}>
-                  生成样张
-                </button>
-                {batch && (
+                {mode === 'gallery' && (
+                  <button disabled={!canRun || !task || !ready(task)} onClick={() => produce([task])}>
+                    生成样张
+                  </button>
+                )}
+                {batch && mode !== 'review' && (
                   <button className="cm-primary" disabled={!canRun || !planned.length} onClick={() => produce(planned)}>
                     批量生产{planned.length ? ` (${planned.length})` : ''}
                   </button>

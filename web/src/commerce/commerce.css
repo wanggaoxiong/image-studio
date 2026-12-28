@@ -549,3 +549,91 @@
 .cm-patches button canvas {
   cursor: crosshair;
 }
+.cm-body[data-mode='review'] {
+  grid-template-columns: 224px minmax(0, 1fr) 285px;
+}
+.cm-shell .cm-queue button img {
+  width: 56px;
+  height: 54px;
+  object-fit: contain;
+  border-radius: 7px;
+}
+.cm-queue small {
+  display: block;
+}
+.cm-shell .cm-pair[data-view='full'] {
+  grid-template-columns: 1fr;
+}
+.cm-pair[data-view='full'] > div:first-child {
+  display: none;
+}
+.cm-decisions,
+.cm-return {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cm-decisions .cm-actions {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 8px;
+}
+.cm-decisions .cm-primary {
+  order: -1;
+  min-height: 42px;
+}
+.cm-decisions details,
+.cm-return {
+  padding: 12px;
+  background: var(--panel-2);
+  border-radius: 10px;
+}
+.cm-decisions details p {
+  margin: 8px 0;
+}
+.cm-decisions summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cm-top nav {
+  overflow-x: auto;
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .cm-body[data-mode='review'] {
+    grid-template-columns: 180px minmax(0, 1fr) 244px;
+  }
+  .cm-top nav button {
+    padding-inline: 9px;
+  }
+  .cm-body[data-mode='review'] > aside {
+    padding: 11px;
+  }
+}
+@media (max-width: 820px) {
+  .cm-body[data-mode='review'] > .cm-left {
+    order: 3;
+  }
+  .cm-shell .cm-queue {
+    max-height: unset;
+  }
+  .cm-body[data-mode='review'] > .cm-main {
+    padding: 12px;
+  }
+  .cm-body[data-mode='review'] .cm-pair img {
+    max-height: 38vh;
+  }
+  .cm-top nav button {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+  .cm-title {
+    min-width: 0;
+  }
+  .cm-top nav {
+    max-width: 100%;
+  }
+}
