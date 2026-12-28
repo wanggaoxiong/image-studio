@@ -129,12 +129,21 @@ try {
     const body = route.request().postDataJSON()
     requests.push(body)
     await route.fulfill({
-      json: { status: 'succeeded', result: { jobId: 'fixture-' + requests.length, images: [{ dataUrl: fixture.bg }] } },
+      json: {
+        status: 'succeeded',
+        result: {
+          jobId: 'fixture-' + requests.length,
+          images: [{ dataUrl: fixture.bg }],
+          cost: { billingSource: 'platform', chargedMicros: 78750 },
+        },
+      },
     })
   })
   await page.getByRole('checkbox', { name: /静物摄影/ }).check()
   await click('批量生产 (2)')
   await page.getByText(/完成 2 张 · 异常 0/).waitFor({ timeout: 30000 })
+  await page.getByText(/成功项实扣 15\.75 点/).waitFor()
+  assert.equal(await page.locator('.cm-bottom').getByText(/不扣算力/).count(), 0)
   assert.equal(requests.length, 2)
   assert.ok(
     requests.every(
@@ -143,6 +152,7 @@ try {
   )
   assert.notEqual(requests[0].idempotencyKey, requests[1].idempotencyKey)
   await page.locator('.cm-gallery button').filter({ hasText: '静物摄影' }).click()
+  await page.getByText(/平台实扣 7\.875 点/).waitFor()
   await click('确认实物一致并定稿')
   await page.getByText('2 / 8 定稿').waitFor()
   await page.getByLabel('审核图位').selectOption('alpha')

@@ -1,6 +1,6 @@
 import { shots, categories, beginAttempt, updateResult, recipe } from '../../shared/commerce.mjs'
 import { getModelCapabilities } from '../../shared/model-capabilities.mjs'
-import { requestQuote, estimateGeneration, prepareHistoryResults } from '../generationReceipt.mjs'
+import { requestQuote, estimateGeneration, prepareHistoryResults, confirmedCharges } from '../generationReceipt.mjs'
 import { executeCloudflareSafeImageJob, readJob } from '../api.js'
 import { followJob } from '../jobRecovery.mjs'
 import { prepareSubject, makeMaster } from './imaging.js'
@@ -53,6 +53,7 @@ async function send(p, k, style, context, attempt, batch, onStage) {
 
 // Only the user initiates a new attempt. Checkpoint its identity before any billable request.
 export async function runProduction(initial, list, context, { save, stage, stopped, recover = false }) {
+  const settled = []
   let c = initial,
     done = 0,
     failed = 0
@@ -108,6 +109,8 @@ export async function runProduction(initial, list, context, { save, stage, stopp
         model: ai ? pending.model || context.model.model : undefined,
         createdAt: new Date().toISOString(),
       }
+      // Looking up a previous job is not another charge for this batch.
+      if (receipt && !recover) settled.push({ receipt })
       done++
     } catch (error) {
       const uncertain =
@@ -129,5 +132,5 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     await save(c)
     if (result.state === 'uncertain') break
   }
-  return { done, failed, left: list.length - done - failed }
+  return { done, failed, left: list.length - done - failed, charges: confirmedCharges(settled) }
 }

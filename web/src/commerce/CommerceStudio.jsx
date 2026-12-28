@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import WorkflowModal from '../components/workflow/WorkflowModal.jsx'
 import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
 import { saveBlob } from '../imageDelivery.js'
+import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 import {
   defaultRules,
   cleanRules,
@@ -241,7 +242,7 @@ export default function CommerceStudio({
         stopped: () => stop.current,
         stage: tell,
       })
-      tell(`完成 ${summary.done} 张 · 异常 ${summary.failed} 张 · 未提交 ${summary.left} 张`)
+      tell(`完成 ${summary.done} 张 · 异常 ${summary.failed} 张 · 未提交 ${summary.left} 张${summary.charges}`)
       if (queue.length === 1) {
         select(queue[0].id)
         choose(queue[0].k)
@@ -630,7 +631,7 @@ export default function CommerceStudio({
                     {result.model} ·{' '}
                     {result.receipt.chargedMicros == null
                       ? '未计平台点数'
-                      : `平台实扣 ${result.receipt.chargedMicros / 1000000} 点`}
+                      : `平台实扣 ${formatCreditsFromMicros(result.receipt.chargedMicros, '点')}`}
                   </small>
                 )}
                 <h3>交付预检</h3>
@@ -774,7 +775,7 @@ export default function CommerceStudio({
               {approved.length} / {list.length} 定稿
             </strong>{' '}
             · {planned.length} 待生产 · {list.reduce((n, t) => n + (t.k === 'alpha' ? 1 : c.platforms.length), 0)}{' '}
-            个目标文件 · {estimate || '等待报价'}
+            个目标文件{planned.length > 0 && ` · 待生产项：${estimate || '等待报价'}`}
             <div className={error ? 'cm-danger' : ''} role={error ? 'alert' : 'status'}>
               {error ||
                 notice ||
