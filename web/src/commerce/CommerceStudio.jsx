@@ -5,6 +5,7 @@ import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
 import { saveBlob } from '../imageDelivery.js'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 import {
+  itemKinds,
   pendingSpecs,
   nextReview,
   returnVersion,
@@ -34,6 +35,9 @@ import {
 import { importPhoto, packageApproved, reviewProof } from './imaging.js'
 import { ReviewQueue, ReturnEditor } from './ReviewTools.jsx'
 import Director from './Director.jsx'
+import Storyboard from './Storyboard.jsx'
+import Audit from './Audit.jsx'
+import { currentAdvice, inFlight as pending } from '../../shared/commerce-direction.mjs'
 import { reviewRows } from '../../shared/commerce-review.mjs'
 import { remaining, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
 import Orders from './Orders.jsx'
@@ -61,7 +65,6 @@ const names = (map) =>
     </option>
   ))
 const changeChoice = (all, key) => (all.includes(key) ? all.filter((k) => k !== key) : [...all, key])
-const pending = (p) => Object.values(p.results).some((r) => ['running', 'uncertain'].includes(r.state))
 const isNew = (t) => ['todo', 'stale'].includes(t.state)
 const ready = (t) => isNew(t) && !t.issue && !t.reuse && !t.paused
 const imgAccept = 'image/png,image/jpeg,image/webp'
@@ -78,6 +81,21 @@ export default function CommerceStudio({
   context,
 }) {
   const [published, setPublished] = useState(null)
+  const [vision, setVision] = useState(null)
+  useEffect(() => {
+    if (readOnly || context.service?.offline) return
+    let live = true
+    serviceRequest('/api/commerce/director')
+      .then((v) => {
+        if (live) setVision(v)
+      })
+      .catch(() => {
+        if (live) setVision({ error: true })
+      })
+    return () => {
+      live = false
+    }
+  }, [readOnly, context.service?.offline])
   const draft = value || emptyCommerce()
   const c = { ...draft, rules: published || draft.rules || defaultRules() }
   const getRules = async () => cleanRules(await serviceRequest('/api/commerce/rules'))
@@ -117,9 +135,15 @@ export default function CommerceStudio({
     upload = useRef(null),
     importMode = useRef('new')
   const p = c.items.find((row) => row.id === active) || c.items[0]
-  const kinds = p ? c.kinds.filter((key) => applicable(p, key)) : c.kinds
+  const choices = p?.shotKinds || c.kinds
+  const kinds = p ? itemKinds(c, p) : c.kinds
+  const columns = [...new Set(c.items.flatMap((row) => row.shotKinds || c.kinds))]
   const k = kinds.includes(kind) ? kind : kinds[0] || c.kinds[0]
-  const list = tasks(c),
+  const products = new Map(c.items.map((row) => [row.id, row]))
+  const list = tasks(c).map((t) => ({
+      ...t,
+      verdict: t.state === 'review' ? currentAdvice(c, products.get(t.id), t.k)?.verdict : undefined,
+    })),
     current = list.filter((t) => t.id === p?.id),
     task = current.find((t) => t.k === k) || { state: 'todo', issue: '当前商品无适用图位，请调整方案' }
   const [batchFilter, setBatchFilter] = useState('')
@@ -223,8 +247,9 @@ export default function CommerceStudio({
     })
   }
   function director(review) {
-    if (!p || !task.id || readOnly || c.archived || p.localOnly || context.service?.offline) return null
-    const active = review ? task.state === 'review' && result?.src : isEdit(p, k)
+    if (!p || !task.id || vision?.restricted || readOnly || c.archived || p.localOnly || context.service?.offline)
+      return null
+    const active = review ? task.state === 'review' && result?.state === 'review' && result.src : isEdit(p, k)
     if (!active) return null
     const field = k + 'Brief'
     return (
@@ -233,6 +258,9 @@ export default function CommerceStudio({
           p.id,
           k,
           result?.attempt,
+          result?.advice?.at,
+          c.rules.revision,
+          p.direction,
           review,
           p.category,
           p.name,
@@ -245,8 +273,9 @@ export default function CommerceStudio({
         ])}
         item={p}
         kind={k}
-        style={c.style}
-        specs={specs}
+        order={c}
+        persist={persist}
+        available={vision?.available}
         mode={review ? 'review' : 'plan'}
         disabled={!canRun || locked || (review && !reviewer)}
         guard={guard}
@@ -321,13 +350,14 @@ export default function CommerceStudio({
     })
   }
   function toggle(field, key) {
-    const next = changeChoice(c[field], key)
+    const next = changeChoice(field === 'kinds' ? choices : c[field], key)
     if (!next.length) {
       setError('请至少保留一个平台和一种图片类型')
       return
     }
     if (field === 'kinds' && !next.includes(k)) choose(next[0])
-    update({ [field]: next })
+    if (field === 'kinds' && p?.shotKinds) change({ shotKinds: next })
+    else update({ [field]: next })
   }
   function produce(queue, recover = false, host = false) {
     if (!canRun || !queue.length) return
@@ -794,7 +824,7 @@ export default function CommerceStudio({
                     <thead>
                       <tr>
                         <th>SKU</th>
-                        {c.kinds.map((key) => (
+                        {columns.map((key) => (
                           <th key={key}>{shots[key].name}</th>
                         ))}
                       </tr>
@@ -803,10 +833,12 @@ export default function CommerceStudio({
                       {c.items.map((row) => (
                         <tr key={row.id}>
                           <th>{row.sku}</th>
-                          {c.kinds.map((key) => {
+                          {columns.map((key) => {
                             const t = list.find((t) => t.id === row.id && t.k === key)
                             return !t ? (
-                              <td key={key}>{key === 'wear' ? '家居类无穿搭' : '仅鞋靴适用'}</td>
+                              <td key={key}>
+                                {!applicable(row, key) ? (key === 'wear' ? '家居类无穿搭' : '仅鞋靴适用') : '未选入'}
+                              </td>
                             ) : (
                               <td key={t.k}>
                                 <button
@@ -882,6 +914,33 @@ export default function CommerceStudio({
                   视角按文件名或鞋型比例预选，请核对。未识别的标为「其他」。
                   {p.category === 'shoes' && !p.photos.some((f) => f.view === 'sole') ? '尚无鞋底实拍。' : ''}
                 </p>
+                {!readOnly && !p.localOnly && !context.service?.offline && !c.archived && (
+                  <Storyboard
+                    key={JSON.stringify([
+                      p.id,
+                      p.name,
+                      p.category,
+                      p.feature,
+                      p.color,
+                      p.photos.map((f) => [f.id, f.view]),
+                      c.platforms,
+                      c.style,
+                      choices,
+                      c.rules.revision,
+                    ])}
+                    order={c}
+                    item={p}
+                    status={vision}
+                    guard={guard}
+                    disabled={!canRun || locked}
+                    save={async (next, first) => {
+                      await persist(next)
+                      choose(first)
+                      verify(null)
+                      tell('已采纳本款分镜，可先生成样张。其他商品未改变。')
+                    }}
+                  />
+                )}
                 {!current.length && <p className="cm-danger">无适用图位，请在套图方案中选择适合本款的图片类型。</p>}
                 <div className="cm-row">
                   <h3>商品套图</h3>
@@ -936,6 +995,7 @@ export default function CommerceStudio({
                           {isHosted(t) ? '待同步' : labels[t.state]}
                         </small>
                       </div>
+                      {p.direction?.purposes?.[t.k] && <small>{p.direction.purposes[t.k]}</small>}
                       <small>
                         {t.issue ||
                           (isNew(t) && !t.paused && unsupported(t)) ||
@@ -961,6 +1021,22 @@ export default function CommerceStudio({
                     ))}
                   </select>
                 </div>
+                {reviewer && !readOnly && !c.archived && !context.service?.offline && !vision?.restricted && (
+                  <Audit
+                    key={scope}
+                    order={c}
+                    rows={scopedRows}
+                    selected={task}
+                    scope={scope}
+                    status={vision}
+                    guard={guard}
+                    persist={persist}
+                    disabled={!canReview}
+                    tell={tell}
+                    batch={batch}
+                    focus={focus}
+                  />
+                )}
                 {result?.src && (
                   <div className="cm-actions">
                     {[
@@ -1091,6 +1167,7 @@ export default function CommerceStudio({
                         {categories[p.category]} · {plans[p.category + '-v1'].check}
                       </p>
                     </div>
+                    {p.direction?.purposes?.[k] && <p>分镜目的 · {p.direction.purposes[k]}</p>}
                     {director(true)}
                     {result?.rework?.length > 0 && (
                       <details open>
@@ -1250,8 +1327,22 @@ export default function CommerceStudio({
                       ))}
                       <small>内部方图预设，非平台硬性标准。更换平台仅重新校验渠道文件，不改变商品定稿。</small>
                       <h3>套图方案</h3>
+                      {p?.shotKinds && (
+                        <div className="cm-stack">
+                          <b>独立分镜 · 仅本款图位</b>
+                          <button
+                            disabled={locked}
+                            onClick={() => {
+                              if (confirm('本款恢复跟随任务单图位？保留已写入的拍摄要求和历史成果，未选图位不导出。'))
+                                change({ shotKinds: undefined, direction: undefined })
+                            }}
+                          >
+                            跟随任务单图位
+                          </button>
+                        </div>
+                      )}
                       <label>
-                        行业起点
+                        行业起点 · 整单
                         <select
                           aria-label="行业方案"
                           value={c.scheme || ''}
@@ -1265,7 +1356,7 @@ export default function CommerceStudio({
                             if (
                               p &&
                               !confirm(
-                                '替换本单图位和统一风格，保留已有素材和商品类目。受影响的图片需重新确认，未勾选的图片不会导出。继续？',
+                                '替换本单默认图位和统一风格，保留独立分镜的图位、已有素材和商品类目。受影响的图片需重新确认，未勾选的图片不会导出。继续？',
                               )
                             )
                               return
@@ -1287,14 +1378,15 @@ export default function CommerceStudio({
                         .filter(
                           ([key, s]) =>
                             !s.view ||
-                            c.kinds.includes(key) ||
+                            choices.includes(key) ||
                             c.items.some((row) => row.photos.some((f) => f.view === s.view)),
                         )
                         .map(([key, s]) => (
                           <label key={key} className="cm-option">
                             <input
                               type="checkbox"
-                              checked={c.kinds.includes(key)}
+                              checked={choices.includes(key)}
+                              disabled={!!p?.shotKinds && locked}
                               onChange={() => toggle('kinds', key)}
                             />
                             {s.name}
@@ -1304,7 +1396,7 @@ export default function CommerceStudio({
                           </label>
                         ))}
                       <label>
-                        统一场景风格
+                        统一场景风格 · 整单
                         <textarea
                           maxLength={240}
                           rows="3"

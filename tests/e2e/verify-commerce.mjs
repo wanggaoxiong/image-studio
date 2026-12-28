@@ -43,6 +43,35 @@ try {
     errors.push(e.message)
   })
   page.on('dialog', (d) => d.accept())
+  const director = []
+  await page.route('**/api/commerce/director', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { available: true } })
+    const request = route.request().postDataJSON()
+    director.push(request)
+    if (request.mode === 'storyboard')
+      return route.fulfill({
+        json: {
+          category: 'shoes',
+          summary: '用穿搭和细节说明通勤搭配',
+          evidence: '图 1 可见侧标与外底分色',
+          feature: '双色鞋底',
+          frames: [
+            { kind: 'main', purpose: '呈现完整轮廓', brief: '展示外侧，保留透气织纹' },
+            { kind: 'wear', purpose: '展示通勤穿搭', brief: '侧面平拍，前脚踩实' },
+            { kind: 'feature', purpose: '突出可见分色', brief: '浅灰台面，保留上方留白' },
+          ],
+        },
+      })
+    await route.fulfill({
+      json: {
+        verdict: 'fix',
+        summary: '需核对轮廓',
+        evidence: '侧标附近有偏差',
+        brief: '保留侧标，复原鞋带',
+        feature: '',
+      },
+    })
+  })
   await page.goto(`http://127.0.0.1:${readyPort}/ops/`)
   await page.getByPlaceholder('如 admin').fill('preview')
   await page.getByPlaceholder('至少 8 位字符').fill(randomBytes(24).toString('hex') + 'Z!')
@@ -546,14 +575,6 @@ try {
   await page.getByLabel('审核作业', { exact: true }).selectOption(posterId)
   await page.locator('.cm-main h2').filter({ hasText: 'POSTER' }).waitFor()
   await page.getByLabel('审核图位').selectOption('detail')
-  const director = []
-  await page.route('**/api/commerce/director', async (route) => {
-    const request = route.request().postDataJSON()
-    director.push(request)
-    await route.fulfill({
-      json: { summary: '需核对轮廓', evidence: '侧标附近有偏差', brief: '保留侧标，复原鞋带', feature: '' },
-    })
-  })
   await page.locator('.cm-director summary').click()
   await click('对照原图审查')
   await page.getByText('需核对轮廓').waitFor()
@@ -579,9 +600,82 @@ try {
   assert.equal(director[1].mode, 'plan')
   assert.match(director[1].description, /广告点击/)
   assert.equal(edits.length, 8)
+  await page.getByLabel('新商品分类').selectOption('goods')
+  const nextFiles = page.waitForEvent('filechooser')
+  await click('每图一款')
+  await (await nextFiles).setFiles([file('CITY.png'), file('OTHER.png', fixture.second)])
+  await page.locator('.cm-main h2').filter({ hasText: 'CITY' }).waitFor()
+  await page.locator('.cm-board summary').click()
+  await click('广告点击')
+  await page.getByLabel('目标客户与拍摄意图').fill('通勤跑鞋')
+  await click('识别并策划整套')
+  await page.getByText('用穿搭和细节说明通勤搭配', { exact: false }).waitFor()
+  assert.equal(director[2].mode, 'storyboard')
+  assert.equal(director[2].images.length, 1)
+  assert.match(director[2].description, /通勤跑鞋/)
+  await page.getByLabel('确认改为鞋靴').check()
+  await page.getByRole('button', { name: '采纳本款分镜 (2)' }).waitFor()
+  await page.getByLabel(/我已核实此卖点/).check()
+  await page.getByLabel('穿搭 / 上脚分镜').fill('主脚触地，保留原色鞋带')
+  await page.locator('.cm-board').scrollIntoViewIfNeeded()
+  await shot('storyboard')
+  await click('采纳本款分镜 (3)')
+  await page.getByText(/已采纳本款分镜/).waitFor()
+  assert.equal(edits.length, 8)
+  assert.equal(await page.locator('.cm-gallery button').count(), 3)
+  await click('仅生产本款 (3)')
+  await page.getByText(/完成 3 张 · 异常 0/).waitFor({ timeout: 45000 })
+  assert.match(edits.at(-2).prompt, /主脚触地，保留原色鞋带/)
+  assert.match(edits.at(-1).prompt, /双色鞋底/)
+  await click('对比审核')
+  await click('预审待审图 (3)')
+  await page.getByText(/已保存 3 条建议/).waitFor({ timeout: 30000 })
+  assert.equal(director.length, 6)
+  assert.ok(
+    director.slice(-3).every((d) => d.mode === 'review' && d.images.length === 2 && d.description.includes('通勤跑鞋')),
+  )
+  assert.equal(await page.locator('.cm-queue .cm-verdict').count(), 3)
+  await page.locator('.cm-main').evaluate((el) => {
+    el.scrollTop = 0
+  })
+  await shot('audits')
+  await page.reload()
+  await click('关闭连接设置')
+  await click('电商视觉中心')
+  await click('对比审核')
+  await page.locator('.cm-groups button').filter({ hasText: 'CITY' }).click()
+  await page.getByLabel('筛选图位').selectOption('flagged')
+  assert.equal(await page.locator('.cm-queue .cm-verdict').count(), 3)
+  assert.equal(await page.getByRole('button', { name: '预审待审图 (0)' }).isEnabled(), false)
+  assert.equal(await page.getByRole('button', { name: '确认实物一致并定稿' }).isEnabled(), false)
+  assert.equal(edits.length, 11)
+  assert.equal(director.length, 6)
+  await page.getByLabel('预审范围').selectOption('all')
+  await page.getByRole('button', { name: '预审待审图 (4)' }).waitFor()
+  await page.getByLabel('审核图位').selectOption('feature')
+  await page.getByRole('checkbox', { name: /我已核对 AI/ }).check()
+  await click('确认实物一致并定稿')
+  await page.getByText('2 / 14 定稿').waitFor()
+  const setDownload = page.waitForEvent('download')
+  await click('导出定稿 ZIP')
+  const setZip = await JSZip.loadAsync(await readFile(await (await setDownload).path()))
+  const setManifest = JSON.parse(await setZip.file('manifest.json').async('string'))
+  assert.ok(setManifest.files.some((f) => f.path.includes('CITY_feature.')))
+  assert.deepEqual(
+    setManifest.omitted.filter((f) => f.sku === 'CITY').map((f) => f.kind),
+    ['main', 'wear'],
+  )
+  await click('套图工作台')
+  await page.locator('.cm-list button').filter({ hasText: 'OTHER' }).click()
+  await page.locator('.cm-board summary').click()
+  await click('使用手动模板')
+  await click('采纳本款分镜 (3)')
+  await page.getByText(/已采纳本款分镜/).waitFor()
+  assert.equal(director.length, 6)
+  assert.equal(edits.length, 11)
   assert.deepEqual(errors, [])
   console.log(
-    'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change, poster upgrade and native alpha export OK',
+    'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change, poster upgrade native alpha export, per-SKU storyboard, audit reload and custom shot export OK',
   )
 } catch (e) {
   if (page) {

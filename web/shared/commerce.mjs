@@ -51,6 +51,9 @@ export function cleanRules(input) {
   return { revision: input.revision, targets }
 }
 export const categories = { goods: '家居日用', shoes: '鞋靴', apparel: '服装' }
+export const goals = ['商品详情 · 帮助判断实物', '广告点击 · 突出第一眼记忆点', '品牌形象 · 建立系列风格']
+export const verdicts = { fix: '建议返工', check: '需复核', clear: '未见明显异常' }
+export const itemKinds = (c, p) => (p.shotKinds || c.kinds).filter((k) => applicable(p, k))
 export const views = {
   front: '正面',
   side: '侧面',
@@ -203,6 +206,17 @@ export function validateCommerce(c, nested = false) {
       !validText(p.name, 80) ||
       !validText(p.color, 40) ||
       !validText(p.feature, 48) ||
+      (p.shotKinds !== undefined && !options(p.shotKinds, shots)) ||
+      (p.direction !== undefined &&
+        (!goals.includes(p.direction?.goal) ||
+          !validText(p.direction.intent, 300) ||
+          !validText(p.direction.summary, 240) ||
+          !validText(p.direction.evidence, 500) ||
+          !p.direction.purposes ||
+          typeof p.direction.purposes !== 'object' ||
+          Array.isArray(p.direction.purposes) ||
+          Object.entries(p.direction.purposes).some(([k, v]) => !Object.hasOwn(shots, k) || !validText(v, 80)) ||
+          !['manual', 'vision'].includes(p.direction.source))) ||
       typeof p.category !== 'string' ||
       !Object.hasOwn(categories, p.category) ||
       configurableShots.some(
@@ -270,6 +284,19 @@ export function validateCommerce(c, nested = false) {
         )
           fail()
         if (r.batchId !== undefined && !validId(r.batchId)) fail()
+        const a = r.advice
+        if (
+          a !== undefined &&
+          (!completed ||
+            typeof a?.verdict !== 'string' ||
+            !Object.hasOwn(verdicts, a.verdict) ||
+            !validText(a.summary, 240) ||
+            !validText(a.evidence, 500) ||
+            !validText(a.brief, 200) ||
+            !validText(a.key, 16384) ||
+            !validText(a.at, 40))
+        )
+          fail()
         if (r.cloud !== undefined && typeof r.cloud !== 'boolean') fail()
         if (r.model != null && !validText(r.model, 512)) fail()
         if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
@@ -371,20 +398,18 @@ export function stateFor(c, p, k) {
 }
 export function tasks(c, items = c.items) {
   return items.flatMap((p) =>
-    c.kinds
-      .filter((k) => applicable(p, k))
-      .map((k) => ({
-        id: p.id,
-        k,
-        sku: p.sku,
-        batchId: p.results[k]?.batchId,
-        state: stateFor(c, p, k),
-        ai: aiMode(p, k),
-        paused: !!(p.localOnly && aiMode(p, k)),
-        edge: aiEdge(p),
-        reuse: canRecompose(p, k, c.style),
-        issue: skuProblem(c.items, p) || requirement(c, p, k) || shotIssue(p, k),
-      })),
+    itemKinds(c, p).map((k) => ({
+      id: p.id,
+      k,
+      sku: p.sku,
+      batchId: p.results[k]?.batchId,
+      state: stateFor(c, p, k),
+      ai: aiMode(p, k),
+      paused: !!(p.localOnly && aiMode(p, k)),
+      edge: aiEdge(p),
+      reuse: canRecompose(p, k, c.style),
+      issue: skuProblem(c.items, p) || requirement(c, p, k) || shotIssue(p, k),
+    })),
   )
 }
 // A double underscore is deliberate: do not guess that similarly named colour variants are views.

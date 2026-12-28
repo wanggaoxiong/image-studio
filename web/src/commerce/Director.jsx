@@ -1,30 +1,28 @@
 import React, { useState } from 'react'
-import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
-import { readImage } from '../imageDelivery.js'
-import { plans } from '../../shared/commerce-plans.mjs'
-import { photoFor, shots, views, categories, channels } from '../../shared/commerce.mjs'
+import { goals, shots, verdicts } from '../../shared/commerce.mjs'
+import { currentAdvice, withAdvice } from '../../shared/commerce-direction.mjs'
+import { references, analyze } from './vision.js'
 
-async function preview(src, dark) {
-  const { canvas, width, height } = await readImage(src)
-  const ratio = Math.min(1, 1024 / Math.max(width, height))
-  const thumb = document.createElement('canvas')
-  thumb.width = Math.max(1, Math.round(width * ratio))
-  thumb.height = Math.max(1, Math.round(height * ratio))
-  const ctx = thumb.getContext('2d')
-  ctx.fillStyle = dark ? '#30343a' : 'white'
-  ctx.fillRect(0, 0, thumb.width, thumb.height)
-  ctx.drawImage(canvas, 0, 0, thumb.width, thumb.height)
-  return thumb.toDataURL('image/jpeg', 0.9)
-}
-
-export default function Director({ item: p, kind: k, style, specs, mode, disabled, guard, apply, canApply }) {
+export default function Director({
+  item: p,
+  kind: k,
+  order,
+  persist,
+  available,
+  mode,
+  disabled,
+  guard,
+  apply,
+  canApply,
+}) {
   const review = mode === 'review',
-    [goal, setGoal] = useState('商品详情 · 帮助判断实物'),
+    [goal, setGoal] = useState(p.direction?.goal || goals[0]),
     [intent, setIntent] = useState(''),
-    [answer, setAnswer] = useState(null)
-  const original = photoFor(p, k),
-    refs = review ? [original, p.results[k]] : [original, ...p.photos.filter((f) => f !== original)].slice(0, 3)
-  const reset = () => setAnswer(null)
+    [answer, setAnswer] = useState(review ? currentAdvice(order, p, k) : null)
+  const refs = references(p, k, mode)
+  const reset = () => {
+    if (!review) setAnswer(null)
+  }
   function ask() {
     guard(async () => {
       if (
@@ -34,38 +32,31 @@ export default function Director({ item: p, kind: k, style, specs, mode, disable
       )
         return
       reset()
-      const description = JSON.stringify({
-        目标: goal,
-        意图: intent,
-        图位: shots[k].name,
-        参考视角: views[original.view],
-        登记品类: categories[p.category],
-        名称: p.name,
-        颜色: p.color,
-        已核实卖点: p.feature,
-        风格: ['scene', 'still', 'wear', 'feature'].includes(k) ? style : '',
-        类目核对: plans[p.category + '-v1'].check,
-        渠道用途: specs.map(({ platform, role, review }) => [channels[platform]?.name || '素材库', role, review]),
-        已有要求: p[k + 'Brief'] || '',
-        检查重点:
-          k === 'alpha'
-            ? '透明图已衬深灰底，仅检查可见边缘'
-            : k === 'main'
-              ? '主体完整，纯白底，居中，无多余道具，保留真实标识'
-              : shots[k].name,
-      })
-      const images = []
-      for (const ref of refs) images.push(await preview(ref.src, k === 'alpha'))
-      const response = await serviceRequest('/api/commerce/director', { mode, description, images })
+      const response = await analyze(order, p, k, mode, goal, intent)
+      if (review) await persist(withAdvice(order, p.id, k, p.results[k].attempt, response))
       setAnswer(response)
     })
   }
   return (
-    <details className="cm-director">
+    <details className="cm-director" open={(review && !!answer) || undefined}>
       <summary>
         {review ? '多模态审图' : 'AI 拍摄策划'} · {shots[k].name}
       </summary>
       <div className="cm-stack">
+        {answer && (
+          <div className="cm-evidence">
+            <b>
+              {review && (
+                <span className="cm-verdict" data-verdict={answer.verdict}>
+                  {verdicts[answer.verdict]} ·{' '}
+                </span>
+              )}
+              {answer.summary}
+            </b>
+            <p>{answer.evidence}</p>
+            {answer.feature && <p>候选卖点（待核实）：{answer.feature}</p>}
+          </div>
+        )}
         <label>
           创作目标
           <select
@@ -76,9 +67,9 @@ export default function Director({ item: p, kind: k, style, specs, mode, disable
               setGoal(e.target.value)
             }}
           >
-            <option>商品详情 · 帮助判断实物</option>
-            <option>广告点击 · 突出第一眼记忆点</option>
-            <option>品牌形象 · 建立系列风格</option>
+            {goals.map((g) => (
+              <option key={g}>{g}</option>
+            ))}
           </select>
         </label>
         <label>
@@ -94,17 +85,12 @@ export default function Director({ item: p, kind: k, style, specs, mode, disable
             }}
           />
         </label>
-        <button disabled={disabled} onClick={ask}>
-          {review ? '对照原图审查' : '识别商品并策划此图'}
+        <button disabled={disabled || !available} onClick={ask}>
+          {review ? (answer ? '重新审图 · 另计费' : '对照原图审查') : '识别商品并策划此图'}
         </button>
-        <small>需独立配置视觉模型 · 供应商单独计费 · 不自动生图</small>
+        <small>{available ? '供应商单独计费 · 不自动生图' : '需独立配置视觉模型'}</small>
         {answer && (
           <>
-            <div className="cm-evidence">
-              <b>{answer.summary}</b>
-              <p>{answer.evidence}</p>
-              {answer.feature && <p>候选卖点（待核实）：{answer.feature}</p>}
-            </div>
             <label>
               {review ? '返工建议' : '拍摄建议'}
               <textarea

@@ -1,0 +1,276 @@
+import React, { useState } from 'react'
+import { goals, categories, shots, itemKinds } from '../../shared/commerce.mjs'
+import { applyBoard, frameProblem, hasWork } from '../../shared/commerce-direction.mjs'
+import { storyboard } from './vision.js'
+
+const examples = {
+  main: ['先看清商品全貌', '正视实物，柔光均匀照亮轮廓，纯白无阴影，主体完整居中。'],
+  detail: ['放大可验证的细节', '靠近参考图中可见的关键连接处，侧光展现纹理与边缘，避免虚构不可见结构。'],
+  still: ['建立视觉记忆', '三分之四侧光，克制的中性影棚背景，用明暗对比勾勒主体轮廓。'],
+  scene: ['帮助代入使用环境', '场景中只保留与使用相关的物件，环境轻微虚化，焦点放在商品轮廓。'],
+  wear: ['看清实际穿搭比例', '成年人自然穿戴，侧前方拍摄，四肢和衣物不遮挡商品关键细节。'],
+  feature: ['回答顾客的购买疑虑', '上方留白放置已确认的短句，主体居中，文字不遮挡实物，不增加承诺。'],
+}
+function manual(p, goal, intent) {
+  const order = [
+    ['main', 'detail', 'scene', 'wear', 'feature'],
+    ['scene', 'still', 'wear', 'detail', 'feature', 'main'],
+    ['still', 'scene', 'detail', 'wear', 'main'],
+  ][goals.indexOf(goal)]
+  return {
+    source: 'manual',
+    category: p.category,
+    summary: '手动分镜 · ' + goal,
+    evidence: '本地模板没有识别图片，请按实物修改。',
+    feature: '',
+    frames: order
+      .filter((k) => k !== 'wear' || p.category !== 'goods')
+      .map((kind) => ({
+        kind,
+        purpose: examples[kind][0],
+        brief: [examples[kind][1], kind !== 'main' && intent.trim()].filter(Boolean).join(' ').slice(0, 200),
+      })),
+  }
+}
+export default function Storyboard({ order: c, item: p, status, disabled, guard, save }) {
+  const [goal, setGoal] = useState(p.direction?.goal || goals[0]),
+    [intent, setIntent] = useState(p.direction?.intent || ''),
+    [board, setBoard] = useState(null),
+    [category, setCategory] = useState(p.category),
+    [feature, setFeature] = useState(''),
+    [verified, verify] = useState(false),
+    [loading, setLoading] = useState(false)
+  function propose(value) {
+    setCategory(p.category)
+    verify(false)
+    setFeature(value.feature)
+    setBoard({ ...value, frames: value.frames.map((f) => ({ ...f, selected: !p[f.kind + 'Brief']?.trim() })) })
+  }
+  function plan() {
+    if (
+      !status?.available ||
+      disabled ||
+      !confirm(
+        `发送本款前 ${Math.min(3, p.photos.length)} 张参考图缩略图、商品资料、目标和渠道要求给视觉模型？调用 1 次，可能单独计费，不会生图。`,
+      )
+    )
+      return
+    guard(async () => {
+      setLoading(true)
+      try {
+        propose({ ...(await storyboard(c, p, goal, intent)), source: 'vision' })
+      } finally {
+        setLoading(false)
+      }
+    })
+  }
+  const preview = { ...p, category, feature: p.feature.trim() || (verified ? feature : '') }
+  const chosen = board?.frames.filter((f) => f.selected && !frameProblem(preview, f.kind)) || []
+  function edit(kind, patch) {
+    setBoard({ ...board, frames: board.frames.map((f) => (f.kind === kind ? { ...f, ...patch } : f)) })
+  }
+  function adopt() {
+    guard(async () => {
+      const next = applyBoard(c, p.id, {
+        ...board,
+        goal,
+        intent,
+        category,
+        feature,
+        confirmed: verified,
+        frames: chosen,
+      })
+      const target = next.items.find((i) => i.id === p.id)
+      const removed = itemKinds(c, p).filter((k) => !target.shotKinds.includes(k))
+      if (
+        !confirm(
+          `仅更新 ${p.sku} · ${categories[category]}，写入 ${chosen.length} 条拍摄要求。\n本款图位：${target.shotKinds.map((k) => shots[k].name).join('、')}。${removed.length ? '\n不再计划：' + removed.map((k) => shots[k].name).join('、') + '。' : ''}\n保留已有成果，不自动生产。继续？`,
+        )
+      )
+        return
+      await save(next, chosen[0].kind)
+      setBoard(null)
+    })
+  }
+  return (
+    <details className="cm-board">
+      <summary>
+        <strong>AI 视觉总监</strong>
+        <span>
+          {p.direction
+            ? `${p.direction.source === 'vision' ? 'AI' : '手动'}分镜 · ${p.direction.goal.split(' · ')[0]}`
+            : '整套策划 · 仅当前 SKU'}
+        </span>
+      </summary>
+      <div className="cm-stack">
+        {p.direction && !board && (
+          <div className="cm-strategy">
+            <b>已采纳 · {p.direction.summary}</b>
+            <p>{p.direction.evidence}</p>
+          </div>
+        )}
+        <div className="cm-actions">
+          {goals.map((g) => (
+            <button
+              key={g}
+              disabled={disabled}
+              aria-pressed={goal === g}
+              title={g}
+              onClick={() => {
+                if (g !== goal) {
+                  setGoal(g)
+                  setBoard(null)
+                }
+              }}
+            >
+              {g.split(' · ')[0]}
+            </button>
+          ))}
+        </div>
+        <label>
+          目标客户与拍摄意图
+          <textarea
+            disabled={disabled}
+            rows={2}
+            maxLength={300}
+            placeholder="例如：面向城市通勤人群，用细节和穿搭说明这款鞋如何搭配日常服装"
+            value={intent}
+            onChange={(e) => {
+              setIntent(e.target.value)
+              setBoard(null)
+            }}
+          />
+        </label>
+        <div className="cm-actions">
+          <button className="cm-primary" disabled={disabled || !status?.available} onClick={plan}>
+            {loading ? '正在分析商品…' : '识别并策划整套'}
+          </button>
+          <button disabled={disabled} onClick={() => propose(manual(p, goal, intent))}>
+            使用手动模板
+          </button>
+          <small>
+            {status?.available
+              ? '最多 3 张参考图 · 1 次视觉调用，另计费'
+              : !status
+                ? '检查视觉配置…'
+                : status.restricted
+                  ? '当前账号未开放视觉服务'
+                  : status.error
+                    ? '无法读取视觉配置'
+                    : '未配置独立视觉服务 · 手动模板不外发图片'}
+          </small>
+        </div>
+        {!status?.available && !status?.restricted && (
+          <small>在服务端设置 STUDIO_VISION_ENDPOINT、STUDIO_VISION_MODEL 和 STUDIO_VISION_KEY 后重启服务。</small>
+        )}
+        {board && (
+          <>
+            <div className="cm-strategy">
+              <b>
+                {board.source === 'vision' ? 'AI 建议' : '手动模板'} · {board.summary}
+              </b>
+              <p>{board.evidence}</p>
+              {board.source === 'vision' && (
+                <p>
+                  识别类目：{categories[board.category] || '待确认'} · 登记类目：{categories[p.category]}
+                </p>
+              )}
+              {categories[board.category] &&
+                board.category !== p.category &&
+                (hasWork(p) ? (
+                  <small>已有生产记录，保留登记类目，请在商品档案核实。</small>
+                ) : (
+                  <label className="cm-option">
+                    <input
+                      type="checkbox"
+                      checked={category === board.category}
+                      disabled={disabled}
+                      onChange={(e) => setCategory(e.target.checked ? board.category : p.category)}
+                    />
+                    确认改为{categories[board.category]}
+                  </label>
+                ))}
+              {p.feature.trim() ? (
+                <p>已登记卖点：{p.feature}</p>
+              ) : board.frames.some((f) => f.kind === 'feature') ? (
+                <>
+                  <label>
+                    候选卖点 · 核实后用于卖点图
+                    <input
+                      maxLength={48}
+                      disabled={disabled}
+                      value={feature}
+                      onChange={(e) => {
+                        setFeature(e.target.value)
+                        verify(false)
+                      }}
+                    />
+                  </label>
+                  <label className="cm-option">
+                    <input
+                      type="checkbox"
+                      disabled={disabled || !feature.trim()}
+                      checked={verified}
+                      onChange={(e) => verify(e.target.checked)}
+                    />
+                    我已核实此卖点，允许写入商品档案
+                  </label>
+                </>
+              ) : (
+                board.feature && <p>候选卖点（未核实）：{board.feature}</p>
+              )}
+            </div>
+            <div className="cm-frames">
+              {board.frames.map((f, i) => {
+                const problem = frameProblem(preview, f.kind)
+                return (
+                  <div className="cm-frame" key={f.kind} data-selected={f.selected && !problem}>
+                    <label className="cm-option">
+                      <input
+                        type="checkbox"
+                        disabled={disabled || !!problem}
+                        checked={f.selected && !problem}
+                        onChange={(e) => edit(f.kind, { selected: e.target.checked })}
+                      />
+                      <b>{shots[f.kind].name}</b>
+                      <small>{String(i + 1).padStart(2, '0')}</small>
+                    </label>
+                    <p>{f.purpose}</p>
+                    {problem ? (
+                      <small>{problem}</small>
+                    ) : (
+                      <>
+                        {p[f.kind + 'Brief']?.trim() && <small>勾选将替换手填要求</small>}
+                        <textarea
+                          aria-label={shots[f.kind].name + '分镜'}
+                          rows={4}
+                          maxLength={200}
+                          disabled={disabled || !f.selected}
+                          value={f.brief}
+                          onChange={(e) => edit(f.kind, { brief: e.target.value })}
+                        />
+                      </>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+            <div className="cm-actions">
+              <button
+                className="cm-primary"
+                disabled={disabled || !chosen.length || chosen.some((f) => !f.brief.trim())}
+                onClick={adopt}
+              >
+                采纳本款分镜 ({chosen.length})
+              </button>
+              <button disabled={disabled} onClick={() => setBoard(null)}>
+                放弃草案
+              </button>
+              <small>未采纳的草案切换商品或页面后丢弃。采纳不会自动生成。</small>
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  )
+}

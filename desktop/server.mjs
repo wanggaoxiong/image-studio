@@ -1,4 +1,4 @@
-import { adviseCommerce } from './lib/commerce-director.mjs'
+import { adviseCommerce, visionConfigured } from './lib/commerce-director.mjs'
 import { dispatchCommerceBatch } from './lib/commerce-batch.mjs'
 import { commerceOverview } from './lib/commerce-approval.mjs'
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
@@ -2225,11 +2225,18 @@ async function handleRequest(request, response) {
     }
 
     // Opt-in preview: independent provider billing, never charge the image wallet or reuse an image key.
-    if (requestPathname === '/api/commerce/director' && request.method === 'POST') {
-      requireFeature(!offline && (isAuthMode ? webAuth?.user?.isPlatformSuperadmin : host === '127.0.0.1'), '视觉策划预览仅开放给本机在线模式或平台管理员。')
+    if (requestPathname === '/api/commerce/director' && ['GET','POST'].includes(request.method)) {
+      const allowed = !offline && (isAuthMode ? webAuth?.user?.isPlatformSuperadmin === true : host === '127.0.0.1')
+      if (request.method === 'GET' && !allowed) {
+        sendJson(response, 200, { available: false, restricted: true }); return
+      }
+      requireFeature(allowed, '视觉策划预览仅开放给本机在线模式或平台管理员。')
       if (isAuthMode) {
         authRbac.assertPermission(webAuth, 'project:write')
         authRbac.assertPermission(webAuth, 'image:generate')
+      }
+      if (request.method === 'GET') {
+        sendJson(response, 200, { available: visionConfigured() }); return
       }
       const raw = await readBody(request, 6 * 1024 * 1024)
       let input

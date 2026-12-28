@@ -25,7 +25,13 @@ test('Director accepts only bounded advice, distinct reference/candidate message
     })
   })
   const answer = await adviseCommerce({ ...input, endpoint: 'https://untrusted.invalid' }, env)
-  assert.deepEqual(answer, { summary: '建议核对', evidence: '鞋底区域模糊', brief: '保持外底颜色', feature: '' })
+  assert.deepEqual(answer, {
+    verdict: 'check',
+    summary: '建议核对',
+    evidence: '鞋底区域模糊',
+    brief: '保持外底颜色',
+    feature: '',
+  })
   const request = requests[0]
   assert.equal(request.url, env.STUDIO_VISION_ENDPOINT)
   assert.equal(request.options.redirect, 'error')
@@ -78,4 +84,30 @@ test('Review navigation stays within SKU and batch, preserving unassigned histor
   assert.equal(tasks(c)[0].batchId, 'x')
   c.items[0].results.main.batchId = {}
   assert.throws(() => validateCommerce(c))
+})
+
+const storyboard = {
+  summary: '运动风格',
+  category: 'shoes',
+  evidence: '侧标可见',
+  feature: '撞色设计',
+  frames: [{ kind: 'wear', purpose: '演示上脚', brief: '保留双色鞋底' }],
+}
+test('Storyboard validates output shape, allowed slots and safety before presenting model suggestions', async (t) => {
+  let answer = storyboard
+  t.mock.method(globalThis, 'fetch', async () => reply({ ...answer, approved: true, model: 'override' }))
+  const plan = () => adviseCommerce({ ...input, mode: 'storyboard' }, env)
+  assert.deepEqual(await plan(), storyboard)
+  for (const frames of [
+    [],
+    [null],
+    [...storyboard.frames, ...storyboard.frames],
+    ['oops'],
+    [{ ...storyboard.frames[0], kind: 'constructor' }],
+    [{ ...storyboard.frames[0], brief: 'a'.repeat(201) }],
+    [{ ...storyboard.frames[0], brief: '博彩充值官网' }],
+  ]) {
+    answer = { ...storyboard, frames }
+    await assert.rejects(plan(), { status: 422 })
+  }
 })

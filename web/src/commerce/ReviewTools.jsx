@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { orderId, orderName } from '../../shared/commerce-orders.mjs'
-import { shots, tasks } from '../../shared/commerce.mjs'
+import { shots, tasks, verdicts } from '../../shared/commerce.mjs'
 import { reviewGroups, reviewRows } from '../../shared/commerce-review.mjs'
 
 export function ReviewQueue({ order, switchJob, list, focus, selected, busy, labels, batch, selectBatch }) {
@@ -18,11 +18,13 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
   const active = useRef(null),
     row = useRef(null)
   useEffect(() => {
+    if (selected.id && !reviewRows(list, selected.id, batch, filter).includes(selected) && filter !== 'all')
+      filterBy('all')
     if (window.innerWidth > 820) {
       active.current?.scrollIntoView({ block: 'nearest' })
       row.current?.scrollIntoView({ block: 'nearest' })
     }
-  }, [selected.id, selected.k, batch, filter])
+  }, [selected.id, selected.k, batch])
   const changeGroup = (sku, scope, by) => {
     const candidates = reviewRows(list, sku, scope, by)
     const next = candidates.find((t) => t.state === 'review' && !t.issue) || candidates[0]
@@ -89,7 +91,16 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
             <img alt="" loading="lazy" src={order.items.find((o) => o.id === g.id).photos[0].src} />
             <b>{g.sku}</b>
             <small>
-              {g.review} 待审 · {g.approved}/{g.total} 定稿{g.issue > 0 ? ` · ${g.issue} 异常` : ''}
+              <span>{g.review} 待审</span> ·{' '}
+              <span>
+                {g.approved}/{g.total} 定稿
+              </span>
+              {g.flagged > 0 && (
+                <b className="cm-verdict" data-verdict="check">
+                  {g.flagged} 张重点复核
+                </b>
+              )}
+              {g.issue > 0 && <span> · {g.issue} 异常</span>}
             </small>
           </button>
         ))}
@@ -109,6 +120,7 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
       >
         <option value="all">全部图位</option>
         <option value="review">待审核</option>
+        <option value="flagged">AI 重点复核</option>
         <option value="rejected">需返工</option>
         <option value="issue">异常与待补充</option>
         <option value="approved">已定稿</option>
@@ -128,6 +140,11 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
               <span>
                 <b>{shots[t.k].name}</b>
                 <small data-state={t.state}>{t.issue || labels[t.state]}</small>
+                {t.verdict && (
+                  <small className="cm-verdict" data-verdict={t.verdict}>
+                    AI · {verdicts[t.verdict]}
+                  </small>
+                )}
               </span>
             </button>
           )
