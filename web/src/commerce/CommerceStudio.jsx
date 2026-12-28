@@ -10,6 +10,8 @@ import {
   returnVersion,
   isEdit,
   shotNote,
+  productionModes,
+  processLabel,
   photoLabels,
   defaultRules,
   cleanRules,
@@ -58,7 +60,7 @@ const names = (map) =>
 const changeChoice = (all, key) => (all.includes(key) ? all.filter((k) => k !== key) : [...all, key])
 const pending = (p) => Object.values(p.results).some((r) => ['running', 'uncertain'].includes(r.state))
 const isNew = (t) => ['todo', 'stale'].includes(t.state)
-const ready = (t) => isNew(t) && !t.issue && !t.reuse
+const ready = (t) => isNew(t) && !t.issue && !t.reuse && !t.paused
 const imgAccept = 'image/png,image/jpeg,image/webp'
 
 export default function CommerceStudio({
@@ -118,6 +120,7 @@ export default function CommerceStudio({
     current = list.filter((t) => t.id === p?.id),
     task = current.find((t) => t.k === k) || { state: 'todo', issue: '当前商品无适用图位，请调整方案' }
   const following = nextReview(list, task)
+  const [darkMat, setDarkMat] = useState(false)
   const [compare, setCompare] = useState('pair')
   const result = p?.results[k],
     approved = list.filter((t) => t.state === 'approved')
@@ -235,7 +238,7 @@ export default function CommerceStudio({
         for (const row of rows) row.category = photoLabels(row.photos[0].name).category || 'goods'
       if (!batch && rows.length > 1) throw Error('当前版本每项目可处理一个商品')
       if (c.items.length + rows.length > 50) throw Error('单项目最多 50 个 SKU')
-      if (c.scheme) for (const row of rows) row.stillBlend = 'edit'
+      if (c.scheme) for (const row of rows) Object.assign(row, productionModes.professional)
       update({ items: [...c.items, ...rows] })
       select(rows[0].id)
       setMode('gallery')
@@ -253,6 +256,7 @@ export default function CommerceStudio({
   function produce(queue, recover = false, host = false) {
     if (!canRun || !queue.length) return
     guard(async () => {
+      if (!recover && queue.some((t) => t.paused)) throw Error('经济模式不调用 AI，请切换生产方式')
       if (queue.some(protectedShot)) throw Error('请先联系空间管理员撤销定稿')
       if (!recover && queue.some((t) => pending(c.items.find((row) => row.id === t.id))))
         throw Error('请先找回该商品上次未确认的模型任务')
@@ -584,17 +588,24 @@ export default function CommerceStudio({
                         onChange={(e) => change({ tolerance: Number(e.target.value) })}
                       />
                     </label>
-                    <small>仅适合纯色背景。复杂背景请在创作台精修后导入透明 PNG。</small>
-                    {p.category === 'shoes' && (
-                      <label className="cm-option">
-                        <input
-                          type="checkbox"
-                          checked={p.removeShadow !== false}
-                          onChange={(e) => change({ removeShadow: e.target.checked })}
-                        />
-                        分离鞋底原投影
-                      </label>
-                    )}
+                    <label className="cm-option">
+                      <input
+                        type="checkbox"
+                        checked={p.protectLight !== false}
+                        onChange={(e) => change({ protectLight: e.target.checked })}
+                      />
+                      保护浅色主体
+                    </label>
+                    <small>纯白背景自动将容差限制在 8 以内，避免误删鞋带等浅色细节。关闭后使用手动容差。</small>
+                    <label className="cm-option">
+                      <input
+                        type="checkbox"
+                        checked={p.removeShadow !== false}
+                        onChange={(e) => change({ removeShadow: e.target.checked })}
+                      />
+                      分离底部原投影
+                    </label>
+                    <small>仅影响本地抠图与合成，透明 PNG 沿用原通道。旧成图请重新生产或复用底片。</small>
                   </fieldset>
                 )}
               </>
@@ -780,6 +791,10 @@ export default function CommerceStudio({
                   ))}
                 </div>
                 <p>
+                  类目：{categories[p.category]}。
+                  {p.category === 'goods' && !photoLabels(p.photos[0].name).category
+                    ? '如为鞋靴或服装，请核对左侧类目。'
+                    : ''}
                   视角按文件名或鞋型比例预选，请核对。未识别的标为「其他」。
                   {p.category === 'shoes' && !p.photos.some((f) => f.view === 'sole') ? '尚无鞋底实拍。' : ''}
                 </p>
@@ -814,7 +829,13 @@ export default function CommerceStudio({
                           {isHosted(t) ? '待同步' : labels[t.state]}
                         </small>
                       </div>
-                      <small>{t.issue || p.results[t.k]?.error || shotNote(p, t.k)}</small>
+                      <small>
+                        {t.issue ||
+                          p.results[t.k]?.error ||
+                          (t.paused && !p.results[t.k]?.src
+                            ? '经济模式 · 已跳过'
+                            : processLabel(p, t.k, p.results[t.k]))}
+                      </small>
                     </button>
                   ))}
                 </div>
@@ -842,13 +863,25 @@ export default function CommerceStudio({
                         {n}
                       </button>
                     ))}
+                    {k === 'alpha' && (
+                      <button aria-pressed={darkMat} onClick={() => setDarkMat(!darkMat)}>
+                        深底检查
+                      </button>
+                    )}
                   </div>
                 )}
-                <div className="cm-pair" data-view={result?.src ? compare : 'pair'} data-kind={k}>
+                <div
+                  data-dark={k === 'alpha' && darkMat}
+                  className="cm-pair"
+                  data-view={result?.src ? compare : 'pair'}
+                  data-kind={k}
+                >
                   <div>
                     {compare === 'history' && result?.previous?.src ? (
                       <>
-                        <small>上一版 · {labels[result.previous.state]}</small>
+                        <small>
+                          上一版 · {labels[result.previous.state]} · {processLabel(p, k, result.previous)}
+                        </small>
                         <img src={result.previous.src} alt="上一版" />
                       </>
                     ) : (
@@ -860,7 +893,7 @@ export default function CommerceStudio({
                   </div>
                   <div>
                     <small data-state={task.state}>
-                      {shots[k].name} · {labels[task.state]}
+                      {shots[k].name} · {labels[task.state]} · {processLabel(p, k, result)}
                     </small>
                     {result?.src ? <img src={result.src} alt="生产母图" /> : <div className="cm-blank">暂无母图</div>}
                   </div>
@@ -885,11 +918,15 @@ export default function CommerceStudio({
                     )}
                   </div>
                 )}
-                <p>{task.issue || result?.error || shotNote(p, k)}</p>
+                <p>
+                  {task.issue ||
+                    result?.error ||
+                    (task.state === 'stale' ? `下次生产：${processLabel(p, k)}` : shotNote(p, k))}
+                </p>
                 {result?.notes?.map((note) => (
                   <p key={note}>· {note}</p>
                 ))}
-                {result?.src && shots[k].ai && task.state !== 'stale' && (
+                {result?.src && task.ai && task.state !== 'stale' && (
                   <Inspection key={`${p.id}-${k}-${result.attempt}`} item={p} result={result} />
                 )}
                 {result?.receipt && (
@@ -936,7 +973,14 @@ export default function CommerceStudio({
                     <strong>
                       {shots[k].name} · {labels[task.state]}
                     </strong>
-                    <p className="cm-run-note">{plans[p.category + '-v1'].check}</p>
+                    <div className="cm-run-note">
+                      <b>{processLabel(p, k, result)}</b>
+                      {task.state === 'stale' && <p>下次生产：{processLabel(p, k)}</p>}
+                      {task.paused && <p>经济模式 · 已暂停模型调用</p>}
+                      <p>
+                        {categories[p.category]} · {plans[p.category + '-v1'].check}
+                      </p>
+                    </div>
                     {result?.rework?.length > 0 && (
                       <details open>
                         <summary>返工记录 · {result.rework.length}</summary>
@@ -996,7 +1040,10 @@ export default function CommerceStudio({
                           </button>
                         </>
                       ) : (
-                        <button disabled={!canRun || !available(task) || !!task.issue} onClick={() => produce([task])}>
+                        <button
+                          disabled={!canRun || task.paused || !available(task) || !!task.issue}
+                          onClick={() => produce([task])}
+                        >
                           {task.reuse ? '重新生成背景 · 调用模型' : result?.src ? '重新生产' : '生产此图'}
                         </button>
                       )}
@@ -1130,7 +1177,19 @@ export default function CommerceStudio({
                               onChange={() => toggle('kinds', key)}
                             />
                             {s.name}
-                            <small>{s.ai ? 'AI' : '本地'}</small>
+                            <small>
+                              {p
+                                ? isEdit(p, key)
+                                  ? 'AI 直出'
+                                  : s.ai
+                                    ? 'AI 合成'
+                                    : '本地'
+                                : s.ai
+                                  ? 'AI'
+                                  : key === 'main' && c.scheme
+                                    ? 'AI 直出'
+                                    : '本地'}
+                            </small>
                           </label>
                         ))}
                       <label>
@@ -1143,7 +1202,7 @@ export default function CommerceStudio({
                         />
                       </label>
                     </fieldset>
-                    {p && c.kinds.some((kind) => shots[kind].ai) && (
+                    {p && c.kinds.some((kind) => kind === 'main' || shots[kind].ai) && (
                       <PhotoSettings
                         item={p}
                         kinds={kinds}

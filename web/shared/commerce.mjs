@@ -68,7 +68,7 @@ export const looks = {
 }
 export const models = { any: '不限', female: '成年女性', male: '成年男性' }
 export const isScene = (k) => k === 'scene' || k === 'still'
-export const isEdit = (p, k) => k === 'wear' || (isScene(k) && p[`${k}Blend`] === 'edit')
+export const isEdit = (p, k) => k === 'wear' || ((isScene(k) || k === 'main') && p[`${k}Blend`] === 'edit')
 export const aiEdge = (p) => p.aiEdge ?? 1024
 export const shots = {
   main: { name: '白底主图', note: '保留商品 · 居中排版' },
@@ -82,6 +82,31 @@ export const shots = {
   angle: { name: '斜侧实拍', view: 'angle', note: '使用已标注的斜侧图' },
   back: { name: '背面实拍', view: 'back', note: '使用已标注的背面图' },
   sole: { name: '鞋底实拍', view: 'sole', note: '只使用鞋底实拍' },
+}
+export const aiMode = (p, k) => (isEdit(p, k) ? 'edit' : shots[k].ai)
+export const usesModel = (k, processing) => !!shots[k].ai || processing === 'edit'
+export function processLabel(p, k, r) {
+  // The current selection may differ from the pixels that are still on screen.
+  if (r?.src) {
+    if (r.processing === 'edit' || r.processing === 'wear') return 'AI 直出'
+    if (r.processing === 'composite') return 'AI 背景＋原图合成'
+    if (!r.processing && shots[k].ai) return '历史 AI 任务 · 方式未记录'
+    if (k === 'detail') return r.notes?.some((n) => n.includes('中心区域')) ? '本地中心裁切' : '本地实拍裁切'
+    return '本地处理'
+  }
+  if (isEdit(p, k)) return 'AI 直出'
+  return shots[k].ai ? 'AI 背景＋原图合成' : '本地处理'
+}
+export const productionModes = {
+  professional: { mainBlend: 'edit', stillBlend: 'edit', sceneBlend: 'edit', localOnly: false },
+  fidelity: { mainBlend: 'local', stillBlend: 'composite', sceneBlend: 'composite', localOnly: false },
+  economy: { mainBlend: 'local', stillBlend: 'composite', sceneBlend: 'composite', localOnly: true },
+}
+export function selectedMode(p) {
+  if (p.localOnly) return 'economy'
+  if (isEdit(p, 'main') && isEdit(p, 'scene') && isEdit(p, 'still')) return 'professional'
+  if (!isEdit(p, 'main') && !isEdit(p, 'scene') && !isEdit(p, 'still')) return 'fidelity'
+  return 'custom'
 }
 export function emptyCommerce() {
   return {
@@ -103,6 +128,7 @@ export function newItem(sku, photos, category = 'goods') {
     feature: '',
     tolerance: 28,
     // Only new SKUs opt into reference-based scene generation. Missing fields mean legacy composite.
+    stillBlend: 'edit',
     sceneBlend: 'edit',
     results: {},
   }
@@ -169,9 +195,12 @@ export function validateCommerce(c, nested = false) {
       !validText(p.feature, 48) ||
       typeof p.category !== 'string' ||
       !Object.hasOwn(categories, p.category) ||
+      ![undefined, 'local', 'edit'].includes(p.mainBlend) ||
+      (p.localOnly !== undefined && typeof p.localOnly !== 'boolean') ||
+      (p.protectLight !== undefined && typeof p.protectLight !== 'boolean') ||
       ![undefined, 'composite', 'edit'].includes(p.sceneBlend) ||
       ![undefined, 'composite', 'edit'].includes(p.stillBlend) ||
-      ['scene', 'still', 'wear'].some((k) => p[`${k}Brief`] !== undefined && !validText(p[`${k}Brief`], 200)) ||
+      ['scene', 'still', 'wear', 'main'].some((k) => p[`${k}Brief`] !== undefined && !validText(p[`${k}Brief`], 200)) ||
       ![undefined, 1024, 2048].includes(p.aiEdge) ||
       (p.removeShadow !== undefined && typeof p.removeShadow !== 'boolean') ||
       (p.ground !== undefined && (!Number.isInteger(p.ground) || p.ground < 60 || p.ground > 94)) ||
@@ -215,7 +244,7 @@ export function validateCommerce(c, nested = false) {
         const completed = ['approved', 'review', 'rejected'].includes(r.state)
         if (r !== current && (!completed || r.previous != null)) fail()
         if (completed ? !image(r.src) : r.src != null) fail()
-        if (r.state === 'uncertain' && !shots[k].ai) fail()
+        if (r.state === 'uncertain' && !aiMode(p, k)) fail()
         if (r.notes != null && (!Array.isArray(r.notes) || r.notes.some((n) => !validText(n, 200)))) fail()
         if (r.processing != null && !['composite', 'edit', 'wear', 'local'].includes(r.processing)) fail()
         if (r.modelEdge != null && (!Number.isInteger(r.modelEdge) || r.modelEdge <= 0 || r.modelEdge > 32768)) fail()
@@ -265,20 +294,21 @@ export function recipe(p, k, style) {
     photoFor(p, k).view,
     k === 'wear' ? p.photos.map((f) => [f.id, f.view]) : k === 'detail' ? null : p.tolerance,
     k === 'feature' ? p.feature : null,
-    shots[k].ai ? [style, p.name] : null,
+    aiMode(p, k) ? [k === 'main' ? '' : style, p.name] : null,
   ]
   // Keep beta.1 recipes byte-identical for default settings, including jobs in flight.
-  if (isScene(k) && isEdit(p, k)) {
+  if ((isScene(k) || k === 'main') && isEdit(p, k)) {
     fields[6] = p.photos.map((f) => [f.id, f.view])
     fields.push('edit')
   } else if (k !== 'wear' && k !== 'detail') {
-    if (p.category === 'shoes' && p.removeShadow === false) fields.push('keep-shadow')
+    if (p.protectLight === false) fields.push('manual-cutout')
+    if (p.removeShadow === false) fields.push('keep-shadow')
     if (isScene(k) && p.ground != null) fields.push(['ground', p.ground])
   }
   if (k === 'wear' && ((p.look || 'default') !== 'default' || (p.modelType || 'any') !== 'any'))
     fields.push([p.look || 'default', p.modelType || 'any'])
   if (isEdit(p, k) && p[`${k}Brief`]?.trim()) fields.push(['brief', p[`${k}Brief`].trim()])
-  if (shots[k].ai && aiEdge(p) !== 1024) fields.push(['edge', aiEdge(p)])
+  if (aiMode(p, k) && aiEdge(p) !== 1024) fields.push(['edge', aiEdge(p)])
   return JSON.stringify(fields)
 }
 // Reusing a previously billed background is allowed only for local placement changes.
@@ -295,6 +325,7 @@ export function canRecompose(p, k, style) {
         {
           ...p,
           tolerance: fields[6],
+          protectLight: !fields.includes('manual-cutout'),
           removeShadow: !fields.includes('keep-shadow'),
           ground: fields.find((v) => Array.isArray(v) && v[0] === 'ground')?.[1],
         },
@@ -307,7 +338,7 @@ export function canRecompose(p, k, style) {
   }
 }
 export function shotNote(p, k) {
-  return isScene(k) && isEdit(p, k) ? 'AI 直出 · 核对商品细节' : shots[k].note
+  return isEdit(p, k) ? 'AI 直出 · 核对商品细节' : shots[k].note
 }
 export function shotIssue(p, k) {
   if (shots[k].view && !p.photos.some((photo) => photo.view === shots[k].view)) return `缺少${views[shots[k].view]}实拍`
@@ -336,7 +367,8 @@ export function tasks(c, items = c.items) {
         k,
         sku: p.sku,
         state: stateFor(c, p, k),
-        ai: isEdit(p, k) ? 'edit' : shots[k].ai,
+        ai: aiMode(p, k),
+        paused: !!(p.localOnly && aiMode(p, k)),
         edge: aiEdge(p),
         reuse: canRecompose(p, k, c.style),
         issue: skuProblem(c.items, p) || requirement(c, p, k) || shotIssue(p, k),
@@ -387,7 +419,7 @@ export function deliverySpecs(p, k, platforms, rules = defaultRules()) {
       platform: key,
       edge,
       limit,
-      format: shots[k].ai ? 'jpeg' : format || 'jpeg',
+      format: aiMode(p, k) ? 'jpeg' : format || 'jpeg',
       role,
       review: note ? `${review} · ${note}` : review,
     }
@@ -447,8 +479,8 @@ export function recoverCommerce(c) {
   for (const p of c.items)
     for (const [k, r] of Object.entries(p.results))
       if (r.state === 'running') {
-        r.state = shots[k].ai ? 'uncertain' : 'failed'
-        r.error = shots[k].ai ? '上次任务中断，请找回原任务，不要重复扣费' : '本地处理中断，可重新生产'
+        r.state = aiMode(p, k) ? 'uncertain' : 'failed'
+        r.error = aiMode(p, k) ? '上次任务中断，请找回原任务，不要重复扣费' : '本地处理中断，可重新生产'
       }
 }
 

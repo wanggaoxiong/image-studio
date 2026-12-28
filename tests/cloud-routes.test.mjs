@@ -94,6 +94,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   // After the batch acknowledgement, the browser is absent until all slots are processed.
   const { model } = await call('/api/config')
   const item = newItem('SH-1', [{id:'shoe',name:'shoe.png',view:'side',src:`data:image/png;base64,${samplePngBase64}`}], 'shoes')
+  item.stillBlend = 'composite'
   let commerce = {...emptyCommerce(), items:[item], kinds:['still','scene']}
   const rows = commerce.kinds.map(k => {
     const attempt = crypto.randomUUID()

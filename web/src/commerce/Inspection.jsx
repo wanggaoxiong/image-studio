@@ -11,7 +11,7 @@ function samples(canvas, size) {
   return ctx.getImageData(0, 0, size, size).data
 }
 async function compare(p, result) {
-  const ref = await prepareSubject(p, 'main'),
+  const ref = await prepareSubject(p, 'alpha'),
     out = await readImage(result.src)
   const box = ref.bounds,
     size = Math.max(box.width, box.height) / 0.9

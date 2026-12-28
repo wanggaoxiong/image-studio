@@ -1,10 +1,25 @@
+import { shotPrompt } from '../web/shared/commerce-prompts.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { contactSpan, separateShadow } from '../web/shared/commerce-mask.mjs'
+import {
+  cutoutTolerance,
+  whiteSweep,
+  unmatteWhite,
+  removeBackdrop,
+  contactSpan,
+  separateShadow,
+} from '../web/shared/commerce-mask.mjs'
 import { alignProduct, comparePatch } from '../web/shared/commerce-inspection.mjs'
 import {
   emptyCommerce,
   newItem,
+  processLabel,
+  productionModes,
+  selectedMode,
+  recoverCommerce,
+  beginAttempt,
+  deliverySpecs,
+  defaultRules,
   photoLabels,
   photoFor,
   recipe,
@@ -96,7 +111,7 @@ test('Commerce direct shots / briefs and modes only invalidate the selected shot
     c = { ...emptyCommerce(), items: [p], kinds: ['still', 'scene', 'wear'] }
   assert.deepEqual(
     tasks(c).map((t) => t.ai),
-    ['generate', 'edit', 'edit'],
+    ['edit', 'edit', 'edit'],
   )
   const recipes = () => c.kinds.map((k) => recipe(p, k, c.style))
   const original = recipes()
@@ -149,4 +164,105 @@ test('Commerce inspection / finds a shifted product, refuses a blank frame, flag
     100,
   )
   assert.equal(comparePatch(ref.fill(0), ref), null)
+})
+
+test('White sweep preserves connected pale laces, defringes white edges, respects explicit tolerance and masks', () => {
+  const w = 80,
+    h = 60,
+    pixels = new Uint8ClampedArray(w * h * 4).fill(255)
+  const at = (x, y) => 4 * (x + w * y)
+  for (let y = 25; y < 52; y++) for (let x = 8; x < 72; x++) pixels.set([95, 115, 105, 255], at(x, y))
+  for (let y = 16; y < 25; y++) for (let x = 25; x < 44; x++) pixels.set([241, 239, 237, 255], at(x, y))
+  pixels.set([224, 226, 226, 255], at(7, 35))
+  const bright = whiteSweep(pixels, w, h)
+  assert.equal(bright, true)
+  const manual = pixels.slice(),
+    p = item()
+  removeBackdrop(manual, w, h, cutoutTolerance({ ...p, protectLight: false }, bright))
+  assert.equal(manual[at(35, 19) + 3], 0)
+  removeBackdrop(pixels, w, h, cutoutTolerance(p, bright))
+  unmatteWhite(pixels, w, h)
+  assert.equal(pixels[at(35, 19) + 3], 255)
+  assert.equal(pixels[at(35, 15) + 3], 0)
+  assert.ok(pixels[at(7, 35) + 3] < 255 && pixels[at(7, 35)] < 224)
+  assert.equal(cutoutTolerance(p, false), 28)
+  assert.equal(cutoutTolerance({ ...p, tolerance: 4 }, true), 4)
+  const mask = pixels.slice()
+  assert.equal(whiteSweep(mask, w, h), false)
+  assert.equal(removeBackdrop(mask, w, h, 28), 'alpha')
+  assert.deepEqual(mask, pixels)
+})
+
+test('Shoe floor: preserve the curved rim, remove disconnected JPEG tails and neutral highlight trapped under shoe', () => {
+  const w = 320,
+    h = 140,
+    data = new Uint8ClampedArray(4 * w * h)
+  const pixel = (x, y) => 4 * (x + y * w)
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      const light = y < 120 ? 213 : x >= 100 && x < 220 ? 24 : y < 136 ? null : 156
+      if (light != null) data.set([light, light, light, 255], pixel(x, y))
+    }
+  }
+  for (let x = 84; x < 100; x++)
+    for (let y = 120; y < 136; y++) {
+      const value = y === 134 ? 26 : y === 135 ? 248 : 200
+      data.set([value, value, value, 255], pixel(x, y))
+    }
+  data.set([207, 200, 189, 255], pixel(35, 139))
+  assert.equal(separateShadow(data, w, { x: 0, y: 0, width: w, height: h }), true)
+  for (const x of [0, 35, 79, 91, 254, 314]) assert.equal(data[pixel(x, 139) + 3], 0)
+  assert.equal(data[pixel(91, 135) + 3], 0)
+  assert.ok(data[pixel(91, 134) + 3] > 128)
+  assert.equal(data[pixel(140, 139) + 3], 255)
+})
+
+test('Studio modes preserve original provenance, direct main has its own review gate, recipe and AI delivery', () => {
+  const p = item()
+  delete p.stillBlend
+  const c = { ...emptyCommerce(), items: [p], kinds: ['main', 'still', 'scene', 'wear', 'alpha'] }
+  assert.equal(tasks(c)[1].ai, 'generate')
+  const old = { src: 'blob://w/prior.jpg', processing: 'composite' }
+  Object.assign(p, productionModes.professional)
+  assert.equal(selectedMode(p), 'professional')
+  assert.equal(processLabel(p, 'still', old), 'AI 背景＋原图合成')
+  assert.equal(processLabel(p, 'still'), 'AI 直出')
+  assert.equal(tasks(c)[0].ai, 'edit')
+  assert.equal(tasks(c)[4].ai, undefined)
+  const key = recipe(p, 'main', 'sun')
+  p.tolerance = 51
+  assert.equal(recipe(p, 'main', 'cloud'), key)
+  const prompt = shotPrompt(p, 'main', 'red floor', p.photos)
+  assert.match(prompt, /浅色鞋带/)
+  assert.match(prompt, /纯白/)
+  assert.doesNotMatch(prompt, /red floor/)
+  const rules = defaultRules()
+  rules.targets.shopify.format = 'png'
+  assert.equal(deliverySpecs(p, 'main', ['shopify'], rules)[0].format, 'jpeg')
+  const pending = beginAttempt(c, p.id, 'main', 'new')
+  recoverCommerce(pending)
+  validateCommerce(pending)
+  assert.equal(pending.items[0].results.main.state, 'uncertain')
+  p.results.main = {
+    src: 'blob://w/main.jpg',
+    attempt: 'id',
+    state: 'approved',
+    recipe: key,
+    reviewKey: reviewKey(c, p, 'main'),
+    processing: 'edit',
+  }
+  assert.equal(tasks(c)[0].state, 'review')
+  p.results.main.verified = true
+  assert.equal(tasks(c)[0].state, 'approved')
+  Object.assign(p, productionModes.economy)
+  assert.deepEqual(
+    tasks(c)
+      .filter((t) => t.paused)
+      .map((t) => t.k),
+    ['still', 'scene', 'wear'],
+  )
+  assert.equal(tasks(c)[0].state, 'stale')
+  assert.equal(deliverySpecs(p, 'main', ['shopify'], rules)[0].format, 'png')
+  for (const patch of [{ mainBlend: 'invalid' }, { localOnly: 1 }, { protectLight: 'no' }])
+    assert.throws(() => validateCommerce({ ...c, items: [{ ...p, ...patch }] }))
 })

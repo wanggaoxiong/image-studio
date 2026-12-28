@@ -8,12 +8,20 @@ import {
   photoLabels,
   channels,
   isEdit,
+  usesModel,
   aiEdge,
   deliverySpecs,
   approved,
   ruleVersion,
 } from '../../shared/commerce.mjs'
-import { removeBackdrop, separateShadow, contactSpan } from '../../shared/commerce-mask.mjs'
+import {
+  cutoutTolerance,
+  whiteSweep,
+  unmatteWhite,
+  removeBackdrop,
+  separateShadow,
+  contactSpan,
+} from '../../shared/commerce-mask.mjs'
 
 function surface(edge, height = edge) {
   const canvas = document.createElement('canvas')
@@ -72,18 +80,24 @@ export async function prepareSubject(p, k) {
   if (k === 'detail' || isEdit(p, k)) return image
   const { width, height, context } = image
   const frame = context.getImageData(0, 0, width, height)
-  const method = removeBackdrop(frame.data, width, height, p.tolerance)
+  const white = whiteSweep(frame.data, width, height)
+  const tolerance = cutoutTolerance(p, white)
+  const method = removeBackdrop(frame.data, width, height, tolerance)
   if (method === 'edge') context.putImageData(frame, 0, 0)
   let bounds = alphaBounds(context, width, height)
   const cleaned =
-    method === 'edge' && p.category === 'shoes' && p.removeShadow !== false && separateShadow(frame.data, width, bounds)
-  if (cleaned) {
+    method === 'edge' &&
+    (white || p.category === 'shoes') &&
+    p.removeShadow !== false &&
+    separateShadow(frame.data, width, bounds)
+  if (white && method === 'edge') unmatteWhite(frame.data, width, height)
+  if (cleaned || white) {
     context.putImageData(frame, 0, 0)
     bounds = alphaBounds(context, width, height)
   }
   if (bounds.empty || bounds.width * bounds.height < width * height * 0.003)
     throw Error('主体太小，请调整抠图容差或换透明 PNG')
-  return { ...image, bounds, method, cleaned, contact: contactSpan(frame.data, width, bounds) }
+  return { ...image, bounds, method, cleaned, tolerance, contact: contactSpan(frame.data, width, bounds) }
 }
 function drawProduct(ctx, image, ratio, y) {
   const { bounds: b, canvas } = image,
@@ -117,9 +131,10 @@ function placeOnFloor(ctx, subject, k, ground) {
     ctx.fillRect(-1, -1, 2, 2)
     ctx.restore()
   }
-  layer(w * 0.62, 0.048, 0.18)
-  layer(footprint * 0.82, 0.018, 0.32)
-  layer(footprint * 0.61, 0.005, 0.56)
+  // Ambient penumbra, then tighter occlusion only below the actual contact span.
+  layer(Math.min(w * 0.58, footprint * 0.85), w * 0.05, 0.14)
+  layer(footprint * 0.67, w * 0.018, 0.23)
+  layer(footprint * 0.55, w * 0.005, 0.36)
   drawProduct(ctx, subject, k === 'still' ? 0.72 : 0.58, floor - h / 2)
   return Math.round(floor * 100)
 }
@@ -129,10 +144,12 @@ export async function makeMaster(p, k, subject, generated) {
     ctx = surface(edge)
   const notes = []
   let modelEdge
-  if (subject.cleaned) notes.push('已分离鞋底原投影，请核对外底边缘；可在商品档案关闭')
+  if (subject.tolerance != null && subject.tolerance !== p.tolerance)
+    notes.push(`已保护浅色主体 · 实际抠图容差 ${subject.tolerance}`)
+  if (subject.cleaned) notes.push('已分离原投影，请核对底部边缘；可在商品档案关闭')
   if (subject.method === 'edge') notes.push('已抠除边缘相连的近似纯色背景，核对边缘与孔洞')
   if (Math.max(subject.width, subject.height) < 1200) notes.push('原图分辨率偏低，请检查放大清晰度')
-  if (k === 'alpha' || k === 'main' || shots[k].view) {
+  if (k === 'alpha' || (k === 'main' && !isEdit(p, k)) || shots[k].view) {
     if (k !== 'alpha') {
       ctx.fillStyle = 'white'
       ctx.fillRect(0, 0, edge, edge)
@@ -213,7 +230,7 @@ export async function derive(src, k, spec, processing) {
   )
   const extension = await imageExtension(raw)
   if (extension !== (format === 'jpeg' ? 'jpg' : format)) throw Error('文件实际编码异常')
-  const blob = shots[k].ai ? await markAI(raw, k === 'wear', processing === 'edit') : raw
+  const blob = usesModel(k, processing) ? await markAI(raw, k === 'wear', processing === 'edit') : raw
   if (blob.size > limit * 1024 ** 2) throw Error(`超过内部交付上限 ${limit} MB`)
   // Re-open final bytes, not the pre-encoding canvas.
   {
@@ -258,11 +275,11 @@ export async function reviewProof(result, k) {
   ctx.fillRect(0, 956, 1024, 68)
   ctx.fillStyle = '#fff'
   ctx.font = 'bold 25px sans-serif'
-  ctx.fillText(`${shots[k].name}  /  ${shots[k].ai ? 'AI · ' : ''}审核样张 · 非定稿`, 28, 999)
+  ctx.fillText(`${shots[k].name}  /  ${usesModel(k, result.processing) ? 'AI · ' : ''}审核样张 · 非定稿`, 28, 999)
   const jpg = await new Promise((resolve, reject) =>
     ctx.canvas.toBlob((blob) => (blob ? resolve(blob) : reject(Error('样张编码失败'))), 'image/jpeg', 0.9),
   )
-  return shots[k].ai ? markAI(jpg, k === 'wear', result.processing === 'edit') : jpg
+  return usesModel(k, result.processing) ? markAI(jpg, k === 'wear', result.processing === 'edit') : jpg
 }
 export async function packageApproved(c, report, delta = false) {
   const prior = baseline(c.deliveries),
@@ -312,7 +329,7 @@ export async function packageApproved(c, report, delta = false) {
           height: spec.edge,
           bytes: blob.size,
           role: spec.role,
-          ai: !!shots[k].ai,
+          ai: usesModel(k, r.processing),
           model: r.model,
           processing: r.processing,
           modelEdge: r.modelEdge,

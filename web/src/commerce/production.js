@@ -110,6 +110,7 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     const { id, k, ai } = task,
       p = c.items.find((row) => row.id === id)
     const old = p.results[k]
+    if(!recover && ai && p.localOnly) throw Error('经济模式不调用 AI，请先切换生产方式')
     if (task.issue && !recover) throw Error(`${p.sku} · ${task.issue}`)
     if (recover && (!ai || old?.state !== 'uncertain' || old.recipe !== recipe(p, k, c.style)))
       throw Error('请先恢复提交时的素材和风格，再找回原任务')

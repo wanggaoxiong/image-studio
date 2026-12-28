@@ -6,7 +6,8 @@ export function referencePhotos(p, { model, service }) {
 }
 
 const details = {
-  shoes: '锁定鞋头弧度、鞋面拼片与走线、鞋带孔位、侧标方向、外底厚度和分色。',
+  shoes:
+    '锁定鞋头弧度、鞋面拼片与走线、鞋带孔位、侧标方向、外底厚度和分色。浅色鞋带、鞋舌、网面及鞋口保持实体和纹理，不得穿透背景。鞋底保留本色，不带原图白色地面、白条或双重投影。',
   apparel: '锁定领型、袖长、门襟、印花位置和面料质感，褶皱须符合重力。',
   goods: '锁定部件数量、接口位置、长宽比例、表面纹理和材质反光。',
 }
@@ -22,19 +23,21 @@ export function shotPrompt(p, k, style, refs) {
   const subject = [p.name, p.color].filter(Boolean).join(' ') || categories[p.category]
   const angles = refs.map((photo, i) => `图${i + 1}：${views[photo.view]}`).join('，')
   const shot =
-    k === 'wear'
-      ? `虚拟${p.modelType && p.modelType !== 'any' ? models[p.modelType] : '成年模特'}，${looks[p.look || 'default']}。` +
-        (p.category === 'shoes'
-          ? '上脚特写，主脚鞋头到后跟完整清晰，鞋口贴合脚踝，左右脚结构正确，支撑脚踩实地面。'
-          : '穿搭实拍感，衣料随身体自然垂坠，手臂、头发和配饰不遮挡关键设计。')
-      : `${stage}。${k === 'scene' ? settings[p.category] : '无缝影棚台面，侧上方大柔光箱勾勒材质，反侧柔和补光'}。` +
-        '保留首图商品数量和视角，轮廓完整，四周留白，不出现人物。接触处有柔和短阴影，反射、光向和透视统一，不悬浮、不留白边。'
+    k === 'main'
+      ? '制作电商纯白底主图，保持首图的数量、朝向与比例。背景为均匀纯白 RGB(255,255,255)，四边纯白，去除地面、投影、倒影和白边。完整商品长边占画面约 90%，居中留白，不裁切，不加道具或文字。'
+      : k === 'wear'
+        ? `虚拟${p.modelType && p.modelType !== 'any' ? models[p.modelType] : '成年模特'}，${looks[p.look || 'default']}。` +
+          (p.category === 'shoes'
+            ? '上脚特写，主脚鞋头到后跟完整清晰，鞋口贴合脚踝，左右脚结构正确，支撑脚踩实地面。'
+            : '穿搭实拍感，衣料随身体自然垂坠，手臂、头发和配饰不遮挡关键设计。')
+        : `${stage}。${k === 'scene' ? settings[p.category] : '无缝影棚台面，侧上方大柔光箱勾勒材质，反侧柔和补光'}。` +
+          '保留首图商品数量和视角，轮廓完整，四周留白，不出现人物。仅在实际受力接触点有紧贴地面的短阴影，边缘向外柔和衰减，反射、光向和透视统一，不悬浮、不留白边。'
   return [
     `直接拍成一张方形电商成片，商品是${subject}。${angles}。以图1为主体依据，不照搬原背景。`,
     refs.length > 1 && '其余图片仅补充同款细节，不增加商品数量，不做拼图。',
     shot,
     `保留实物原色、结构和已有标识，不能镜像、虚构配件、添加文案或水印。${details[p.category]}`,
-    style.trim() && `系列风格：${style.trim()}`,
+    k !== 'main' && style.trim() && `系列风格：${style.trim()}`,
     p[`${k}Brief`]?.trim() && `本图拍摄要求（场景与光线优先按此执行，商品保持不变）：${p[`${k}Brief`].trim()}`,
   ]
     .filter(Boolean)

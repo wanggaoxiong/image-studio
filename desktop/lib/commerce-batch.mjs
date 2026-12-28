@@ -21,6 +21,7 @@ function resolveRow(c, row, config, projectId) {
   const r = p?.results[k]
   if (
     !task?.ai ||
+    task.paused ||
     task.issue ||
     task.state !== 'uncertain' ||
     r.cloud !== true ||

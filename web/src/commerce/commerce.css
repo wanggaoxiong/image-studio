@@ -493,6 +493,9 @@
 .cm-pair[data-kind='alpha'] > div:last-child img {
   background: repeating-conic-gradient(var(--panel) 0 25%, var(--stage-well) 0 50%) center/20px 20px;
 }
+.cm-pair[data-dark='true'] > div:last-child img {
+  background: #34383d;
+}
 .cm-shell summary {
   cursor: pointer;
   font-size: 12px;

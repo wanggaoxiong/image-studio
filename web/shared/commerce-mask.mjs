@@ -1,3 +1,44 @@
+// Only cap the threshold on a clean white sweep. Broad tolerances otherwise let
+// the flood cross off-white laces and mesh that touch the background.
+export function whiteSweep(data, w, h) {
+  const white = (i) => Math.min(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) >= 252 && data[i * 4 + 3] === 255
+  let count = 0
+  for (let x = 0; x < w; x++) count += Number(white(x)) + Number(white((h - 1) * w + x))
+  for (let y = 0; y < h; y++) count += Number(white(y * w)) + Number(white((y + 1) * w - 1))
+  return count >= 0.98 * 2 * (w + h) && [0, w - 1, w * (h - 1), w * h - 1].every(white)
+}
+
+export const cutoutTolerance = (p, white) =>
+  white && p.protectLight !== false ? Math.min(8, p.tolerance) : p.tolerance
+
+// Reconstruct fractional coverage at the cut edge on white only. A pale edge
+// against a pale interior is not assumed to be a transparent hole.
+export function unmatteWhite(data, w, h) {
+  const stride = 4 * w,
+    offsets = [-4, 4, -stride, stride]
+  for (let y = 1; y < h - 1; y++)
+    for (let i = y * stride + 4; i < (y + 1) * stride - 4; i += 4) {
+      if (data[i + 3] !== 255) continue
+      let contrast = 0,
+        neighbors = 0
+      for (const d of offsets) {
+        if (data[i + d + 3] === 0) continue
+        neighbors++
+        if (!data[i - d + 3])
+          contrast = Math.max(contrast, 255 - Math.min(data[i + d], data[i + d + 1], data[i + d + 2]))
+      }
+      const ink = 255 - Math.min(data[i], data[i + 1], data[i + 2])
+      if (!neighbors && ink < 30) {
+        data[i + 3] = 0
+        continue
+      }
+      if (!contrast || ink >= contrast || ink > 110) continue
+      const coverage = Math.max(ink / contrast, ink / 110, 0.15)
+      for (let c = 0; c < 3; c++) data[i + c] = 255 - (255 - data[i + c]) / coverage
+      data[i + 3] = 255 * coverage
+    }
+}
+
 // Remove only the connected backdrop. Never erase isolated bright regions inside a product.
 export function removeBackdrop(rgba, w, h, tolerance) {
   const pixels = w * h,
@@ -53,7 +94,7 @@ export function separateShadow(data, width, bounds) {
       r = data[i],
       g = data[i + 1],
       b = data[i + 2]
-    return Math.max(r, g, b) - Math.min(r, g, b) <= 16
+    return Math.max(r, g, b) - Math.min(r, g, b) <= 24
   }
   const tail = (x) => {
     let y = bottom
@@ -75,40 +116,99 @@ export function separateShadow(data, width, bounds) {
     }
     if (run < w * 0.025) return false
   }
+  // Follow the two tails inward. Clear even fragmented JPEG fringes, but
+  // stop when a solid contact patch begins. Never cut a horizontal stripe.
   let removed = 0
-  for (let x = left; x < left + w; x++) {
-    let y = bottom
-    while (y > bottom - band && !opaque(x, y)) y--
-    const end = y
-    while (y > bottom - band && opaque(x, y) && neutral(x, y)) y--
-    // Retain continuous neutral material and stop at coloured tread.
-    if (y === bottom - band || y === end) continue
-    if (opaque(x, y)) {
-      // At the contact point a gradient may merge with a coloured rim. Never erase
-      // a solid dark tread just because it is neutral like the shadow.
-      let low = 255,
-        high = 0
-      for (let row = end; row > y; row--) {
-        const l = data[4 * (row * width + x)]
-        low = Math.min(low, l)
-        high = Math.max(high, l)
+  const light = (x, y) => {
+    const i = 4 * (y * width + x)
+    return Math.min(data[i], data[i + 1], data[i + 2])
+  }
+  const cuts = new Map()
+  for (const direction of [1, -1]) {
+    const start = direction === 1 ? left : left + w - 1
+    let supported = 0
+    for (let n = 0; n < w / 2; n++) {
+      const x = start + n * direction
+      let end = bottom
+      while (end > bottom - band && !opaque(x, end)) end--
+      if (end <= bottom - band) continue
+      // Find daylight between the underside and the studio floor shadow.
+      let split = -1
+      for (let y = end - 1; y >= bottom - band; y--) {
+        if (!opaque(x, y) && !opaque(x, y - 1)) {
+          split = y
+          break
+        }
       }
-      if (high - low < 12) continue
-    }
-    for (let row = end; row > y; row--) {
-      data[4 * (row * width + x) + 3] = 0
-      removed++
+      if (split < 0) {
+        // Close to the floor the gap can be a thin highlight between two
+        // darker contours. Keep the first (outsole) contour, not its reflection.
+        const limit = bottom - Math.round(band * 0.65)
+        let best = 19
+        for (let y = limit; y < end; y++) {
+          const peak = light(x, y)
+          const rim = Math.min(light(x, y - 1), light(x, y - 2))
+          const prominence = peak - Math.max(rim, Math.min(light(x, y + 1), light(x, end - 1)))
+          if (rim < 85 && prominence > best) {
+            split = y - 1
+            best = prominence
+          }
+        }
+      }
+      if (split < 0) {
+        if (++supported >= Math.max(2, Math.round(w * 0.006))) break
+        continue
+      }
+      let colored = 0,
+        count = 0
+      for (let y = split + 1; y <= end; y++)
+        if (opaque(x, y)) {
+          count++
+          if (!neutral(x, y)) colored++
+        }
+      if (colored > count * 0.4) continue
+      supported = 0
+      cuts.set(x, split)
     }
   }
-  // JPEG ringing can leave tiny isolated fragments below the former shadow.
-  // Keep material connected to the shoe or a continuous tread.
-  for (let x = left; x < left + w; x++) {
-    let count = 0
-    for (let row = bottom; row >= bottom - band; row--) if (opaque(x, row)) count++
-    if (count > 3) continue
-    for (let row = bottom; row > bottom - band; row--) {
-      if (opaque(x, row) && !opaque(x, row - 3) && !opaque(x, row - 4) && !opaque(x, row - 5))
-        data[4 * (row * width + x) + 3] = 0
+  // Smooth only the short transition from daylight to contact. JPEG ringing can
+  // otherwise leave single-column islands or a hard step where two shadows join.
+  const edge = new Int32Array(w)
+  for (let i = 0; i < w; i++) {
+    const x = left + i
+    let y = cuts.get(x) ?? bottom
+    while (y > bottom - band && !opaque(x, y)) y--
+    edge[i] = y
+  }
+  const radius = Math.max(2, Math.min(16, Math.round(w * 0.018)))
+  for (let i = 0; i < w; i++) {
+    const x = left + i
+    let last = edge[i]
+    if (i >= radius && i < w - radius && last > bottom - band && neutral(x, last)) {
+      const near = edge.slice(i - radius, i + radius + 1)
+      if (near.some((_, j) => cuts.has(x - radius + j)) && near.every((y) => y > bottom - band)) {
+        // Estimate the underside at this column from both sides of the seam.
+        // Bound the fit so it cannot eat through a continuous outsole.
+        const median = near.sort()[radius]
+        const span = near[radius + 2] - near[radius - 2]
+        if (span <= 5 && median > bottom - band + 2) {
+          const average = near.slice(radius - 2, radius + 3).reduce((sum, y) => sum + y, 0) / 5
+          let boundary = Math.min(last + 0.5, average, median + 0.4) - 0.35
+          for (let d = 2; d <= radius; d++) {
+            for (const side of [-1, 1]) {
+              const j = i + d * side
+              if (cuts.has(left + j) && edge[j] >= bottom - band * 0.45)
+                boundary = Math.min(boundary, edge[j] + d * 0.23 + 0.1)
+            }
+          }
+          last = Math.ceil(boundary)
+          data[4 * (last * width + x) + 3] *= 1 + boundary - last
+        }
+      }
+    }
+    for (let y = bottom; y > last; y--) {
+      if (opaque(x, y)) removed++
+      data[4 * (y * width + x) + 3] = 0
     }
   }
   return removed > 0
@@ -120,7 +220,7 @@ export function contactSpan(data, width, bounds) {
   let start = w,
     end = -1
   for (let col = 0; col < w; col++)
-    for (let row = y + h - 1; row >= y + h - Math.ceil(h * 0.035); row--) {
+    for (let row = y + h - 1; row >= y + h - Math.ceil(h * 0.012); row--) {
       if (data[4 * (row * width + x + col) + 3] > 128) {
         start = Math.min(start, col)
         end = col

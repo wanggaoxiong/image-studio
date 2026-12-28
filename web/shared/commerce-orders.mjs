@@ -33,7 +33,7 @@ export function remaining(c) {
   const current = tasks(c)
   return c.run.rows.flatMap((row) => {
     const task = current.find((t) => t.id === row.id && t.k === row.k)
-    if (!task || task.issue || task.reuse || !['todo', 'stale'].includes(task.state)) return []
+    if (!task || task.paused || task.issue || task.reuse || !['todo', 'stale'].includes(task.state)) return []
     const p = c.items.find((o) => o.id === row.id)
     return (p.results[row.k]?.attempt || '') === row.before && recipe(p, row.k, c.style) === row.recipe ? [task] : []
   })
