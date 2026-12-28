@@ -48,7 +48,7 @@ export function modelProblem(list, { service, model }) {
 }
 export function referencePhotos(p, { model, service }) {
   const caps = getModelCapabilities(model.capabilityModel || model.model, service?.customModels)
-  return caps.features.multiImageEdit ? p.photos : p.photos.slice(0, 1)
+  return caps.features?.multiImageEdit ? p.photos : p.photos.slice(0, 1)
 }
 
 const details = {

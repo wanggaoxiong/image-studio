@@ -1,5 +1,5 @@
 import React from 'react'
-import { referencePhotos, shotPrompt } from './production.js'
+import { modelProblem, referencePhotos, shotPrompt } from './production.js'
 import { isEdit, isScene, looks, models, shots } from '../../shared/commerce.mjs'
 const options = (map) =>
   Object.entries(map).map(([key, label]) => (
@@ -65,7 +65,11 @@ export default function PhotoSettings({ item: p, kinds, change, disabled, style,
           </label>
         </>
       )}
-      {direct.length > 0 && <small>AI 直出将发送 {refs.length} 张参考图，可能重绘商品，需逐图核对。</small>}
+      {direct.length > 0 && (
+        <small>
+          {modelProblem([{ ai: 'edit' }], context) || `AI 直出将发送 ${refs.length} 张参考图，可能重绘商品，需逐图核对。`}
+        </small>
+      )}
       {direct.map((k) => (
         <details key={k}>
           <summary>
