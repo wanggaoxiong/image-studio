@@ -1,3 +1,4 @@
+import { plans, applicable, requirement } from './commerce-plans.mjs'
 import { validateDeliveries } from './commerce-delivery.mjs'
 // These are Studio delivery presets, not a claim that a marketplace accepts an item.
 export const ruleVersion = 'commerce-1'
@@ -120,6 +121,7 @@ export function validateCommerce(c, nested = false) {
   }
   if (
     c?.version !== 1 ||
+    (c.scheme !== undefined && (typeof c.scheme !== 'string' || !Object.hasOwn(plans, c.scheme))) ||
     (c.deliveries !== undefined && !validateDeliveries(c.deliveries)) ||
     !options(c.platforms, channels) ||
     !options(c.kinds, shots) ||
@@ -319,22 +321,25 @@ export function stateFor(c, p, k) {
   if (['uncertain', 'running'].includes(r.state)) return r.state
   if (r.state === 'rejected') return 'rejected'
   if (r.recipe !== recipe(p, k, c.style)) return 'stale'
-  if (r.state === 'approved' && (shotIssue(p, k) || (isEdit(p, k) && r.verified !== true))) return 'review'
+  if (r.state === 'approved' && (requirement(c, p, k) || shotIssue(p, k) || (isEdit(p, k) && r.verified !== true)))
+    return 'review'
   if (r.state === 'approved' && (!reviewMatches(c, p, k, r.reviewKey) || skuProblem(c.items, p))) return 'review'
   return r.state
 }
 export function tasks(c, items = c.items) {
   return items.flatMap((p) =>
-    c.kinds.map((k) => ({
-      id: p.id,
-      k,
-      sku: p.sku,
-      state: stateFor(c, p, k),
-      ai: isEdit(p, k) ? 'edit' : shots[k].ai,
-      edge: aiEdge(p),
-      reuse: canRecompose(p, k, c.style),
-      issue: skuProblem(c.items, p) || shotIssue(p, k),
-    })),
+    c.kinds
+      .filter((k) => applicable(p, k))
+      .map((k) => ({
+        id: p.id,
+        k,
+        sku: p.sku,
+        state: stateFor(c, p, k),
+        ai: isEdit(p, k) ? 'edit' : shots[k].ai,
+        edge: aiEdge(p),
+        reuse: canRecompose(p, k, c.style),
+        issue: skuProblem(c.items, p) || requirement(c, p, k) || shotIssue(p, k),
+      })),
   )
 }
 // A double underscore is deliberate: do not guess that similarly named colour variants are views.

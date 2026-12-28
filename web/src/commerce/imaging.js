@@ -1,3 +1,4 @@
+import { applicable } from '../../shared/commerce-plans.mjs'
 import { baseline, matchesDelivery } from '../../shared/commerce-delivery.mjs'
 import JSZip from 'jszip'
 import { readImage, alphaBounds, renderDelivery, imageExtension } from '../imageDelivery.js'
@@ -273,6 +274,7 @@ export async function packageApproved(c, report, delta = false) {
   let bytes = 0
   for (const p of c.items)
     for (const k of c.kinds) {
+      if (!applicable(p, k)) continue
       const sku = p.sku.trim(),
         r = p.results[k]
       if (!approved(c, p, k)) {

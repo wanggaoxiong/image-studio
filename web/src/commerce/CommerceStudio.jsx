@@ -1,3 +1,4 @@
+import { plans, planPatch, applicable } from '../../shared/commerce-plans.mjs'
 import React, { useState, useRef, useEffect } from 'react'
 import WorkflowModal from '../components/workflow/WorkflowModal.jsx'
 import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
@@ -103,17 +104,18 @@ export default function CommerceStudio({
   const [producing, setProducing] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [zoom, setZoom] = useState(false)
-  const [category, setCategory] = useState('auto')
+  const [category, setCategory] = useState(plans[c.scheme]?.category || 'auto')
   const [verification, verify] = useState(null)
   const lock = useRef(false),
     stop = useRef(false),
     upload = useRef(null),
     importMode = useRef('new')
   const p = c.items.find((row) => row.id === active) || c.items[0]
-  const k = c.kinds.includes(kind) ? kind : c.kinds[0]
+  const kinds = p ? c.kinds.filter((key) => applicable(p, key)) : c.kinds
+  const k = kinds.includes(kind) ? kind : kinds[0] || c.kinds[0]
   const list = tasks(c),
     current = list.filter((t) => t.id === p?.id),
-    task = current.find((t) => t.k === k)
+    task = current.find((t) => t.k === k) || { state: 'todo', issue: '当前商品无适用图位，请调整方案' }
   const following = nextReview(list, task)
   const [compare, setCompare] = useState('pair')
   const result = p?.results[k],
@@ -220,6 +222,7 @@ export default function CommerceStudio({
         for (const row of rows) row.category = photoLabels(row.photos[0].name).category || 'goods'
       if (!batch && rows.length > 1) throw Error('当前版本每项目可处理一个商品')
       if (c.items.length + rows.length > 50) throw Error('单项目最多 50 个 SKU')
+      if (c.scheme) for (const row of rows) row.stillBlend = 'edit'
       update({ items: [...c.items, ...rows] })
       select(rows[0].id)
       setMode('gallery')
@@ -304,6 +307,8 @@ export default function CommerceStudio({
   function deliver(delta = false) {
     guard(async () => {
       await verifyRules()
+      if (c.items.some((row) => !list.some((t) => t.id === row.id)))
+        throw Error('有商品未配置适用图位，请先调整套图方案')
       const partial = approved.length !== list.length
       if (
         partial &&
@@ -437,8 +442,8 @@ export default function CommerceStudio({
                       if (readOnly) onChange(next)
                       else await persist(next)
                       select(next.items[0]?.id)
-                      choose(next.kinds[0])
-                      setCategory('auto')
+                      choose(plans[next.scheme]?.sample || next.kinds[0])
+                      setCategory(plans[next.scheme]?.category || 'auto')
                       setMode('gallery')
                     })
                   }
@@ -484,7 +489,7 @@ export default function CommerceStudio({
                         <b>{row.sku || '未命名商品'}</b>
                         <small>
                           {categories[row.category]} · 定稿 {approved.filter((t) => t.id === row.id).length}/
-                          {c.kinds.length}
+                          {list.filter((t) => t.id === row.id).length}
                         </small>
                       </span>
                     </button>
@@ -601,6 +606,26 @@ export default function CommerceStudio({
                   </g>
                 </svg>
                 <h2>从一件商品开始</h2>
+                <div className="cm-plans">
+                  {Object.entries(plans).map(([id, plan]) => (
+                    <button
+                      key={id}
+                      disabled={!canRun}
+                      aria-pressed={c.scheme === id}
+                      onClick={() => {
+                        update(planPatch(id))
+                        setCategory(plan.category)
+                        choose(plan.sample)
+                      }}
+                    >
+                      <b>{plan.name}</b>
+                      <small>{plan.brief}</small>
+                      <small>
+                        {plan.kinds.length} 张 · 先试{shots[plan.sample].name}
+                      </small>
+                    </button>
+                  ))}
+                </div>
                 <p>
                   拖入同款的多角度实拍，第一张作为主图。
                   <br />
@@ -641,16 +666,19 @@ export default function CommerceStudio({
                       {c.items.map((row) => (
                         <tr key={row.id}>
                           <th>{row.sku}</th>
-                          {list
-                            .filter((t) => t.id === row.id)
-                            .map((t) => (
+                          {c.kinds.map((key) => {
+                            const t = list.find((t) => t.id === row.id && t.k === key)
+                            return !t ? (
+                              <td key={key}>不适用</td>
+                            ) : (
                               <td key={t.k}>
                                 <button disabled={busy} onClick={() => focus(row.id, t.k)} data-state={t.state}>
                                   {row.results[t.k]?.src && <img src={row.results[t.k].src} alt="" />}
                                   {labels[t.state]}
                                 </button>
                               </td>
-                            ))}
+                            )
+                          })}
                         </tr>
                       ))}
                     </tbody>
@@ -704,6 +732,7 @@ export default function CommerceStudio({
                   视角按文件名或鞋型比例预选，请核对。未识别的标为「其他」。
                   {p.category === 'shoes' && !p.photos.some((f) => f.view === 'sole') ? '尚无鞋底实拍。' : ''}
                 </p>
+                {!current.length && <p className="cm-danger">无适用图位，请在套图方案中选择适合本款的图片类型。</p>}
                 <div className="cm-row">
                   <h3>商品套图</h3>
                   <small>点击卡片查看与返工</small>
@@ -742,7 +771,7 @@ export default function CommerceStudio({
                 <div className="cm-row">
                   <h2>{p.sku}</h2>
                   <select aria-label="审核图位" disabled={busy} value={k} onChange={(e) => choose(e.target.value)}>
-                    {c.kinds.map((key) => (
+                    {kinds.map((key) => (
                       <option key={key} value={key}>
                         {shots[key].name}
                       </option>
@@ -854,6 +883,7 @@ export default function CommerceStudio({
                     <strong>
                       {shots[k].name} · {labels[task.state]}
                     </strong>
+                    <p className="cm-run-note">{plans[p.category + '-v1'].check}</p>
                     {result?.rework?.length > 0 && (
                       <details open>
                         <summary>返工记录 · {result.rework.length}</summary>
@@ -986,6 +1016,39 @@ export default function CommerceStudio({
                       ))}
                       <small>内部方图预设，非平台硬性标准。更换平台仅重新校验渠道文件，不改变商品定稿。</small>
                       <h3>套图方案</h3>
+                      <label>
+                        行业起点
+                        <select
+                          aria-label="行业方案"
+                          value={c.scheme || ''}
+                          onChange={(e) => {
+                            const id = e.target.value
+                            if (!id) {
+                              update({ scheme: undefined })
+                              setCategory('auto')
+                              return
+                            }
+                            if (
+                              p &&
+                              !confirm(
+                                '替换本单图位和统一风格，保留已有素材和商品类目。受影响的图片需重新确认，未勾选的图片不会导出。继续？',
+                              )
+                            )
+                              return
+                            setCategory(plans[id].category)
+                            choose(plans[id].sample)
+                            update(planPatch(id))
+                          }}
+                        >
+                          <option value="">自选组合</option>
+                          {Object.entries(plans).map(([id, plan]) => (
+                            <option key={id} value={id}>
+                              {plan.name} · v1
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {c.scheme && <p>建议素材：{plans[c.scheme].brief}。未备齐实拍的图位将单独提示。</p>}
                       {Object.entries(shots)
                         .filter(
                           ([key, s]) =>
@@ -1017,7 +1080,7 @@ export default function CommerceStudio({
                     {p && c.kinds.some((kind) => shots[kind].ai) && (
                       <PhotoSettings
                         item={p}
-                        kinds={c.kinds}
+                        kinds={kinds}
                         style={c.style}
                         context={context}
                         change={change}

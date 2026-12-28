@@ -682,3 +682,39 @@
   background: var(--panel);
   color: var(--muted);
 }
+.cm-plans {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: min(100%, 620px);
+}
+.cm-shell .cm-plans button {
+  display: grid;
+  gap: 7px;
+  text-align: left;
+  background: var(--panel);
+  padding: 15px 12px;
+}
+.cm-shell .cm-plans button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.cm-shell .cm-plans small {
+  display: block;
+}
+.cm-shell .cm-queue {
+  max-height: none;
+}
+@media (max-width: 620px) {
+  .cm-plans {
+    grid-template-columns: 1fr;
+  }
+  .cm-shell .cm-plans button {
+    padding: 8px;
+    grid-template-columns: 1fr 2fr;
+    align-items: center;
+  }
+  .cm-shell .cm-plans small:last-child {
+    display: none;
+  }
+}

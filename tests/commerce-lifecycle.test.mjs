@@ -93,3 +93,17 @@ test('Delivery: only unchanged artifacts are omitted in a delta. Returned files 
   assert(!baseline([returned]).has('a'))
   assert.equal(d.events.length, 1)
 })
+import { plans, planPatch } from '../web/shared/commerce-plans.mjs'
+test('Industry plans pin a real detail requirement and exclude inapplicable shots in mixed catalogs', () => {
+  for (const [id, plan] of Object.entries(plans)) {
+    const { p, c } = fixture()
+    Object.assign(c, planPatch(id))
+    p.category = plan.category
+    p.results = {}
+    validateCommerce(c)
+    assert.ok(c.kinds.includes(plan.sample))
+    assert.match(tasks(c).find((t) => t.k === 'detail').issue, /细节/)
+    const rows = tasks({ ...c, kinds: ['wear', 'sole', 'main'] })
+    assert.equal(rows.length, plan.category === 'goods' ? 1 : plan.category === 'apparel' ? 2 : 3)
+  }
+})
