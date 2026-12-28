@@ -3,14 +3,21 @@ import { channels, defaultRules } from '../../shared/commerce.mjs'
 import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
 
 export default function CommerceRules() {
+  const [stats, setStats] = useState(null)
   const [rules, setRules] = useState(null),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState('')
+  function refreshStats() {
+    serviceRequest('/api/admin/commerce-overview')
+      .then(({ counts }) => setStats(counts))
+      .catch(() => setStats(null))
+  }
   async function request(input) {
     setBusy(true)
     try {
       const saved = await serviceRequest('/api/admin/commerce-rules', input)
       setRules(saved)
+      refreshStats()
       setMessage(input ? `已发布第 ${saved.revision} 版` : '')
     } catch (e) {
       setMessage(e.message)
@@ -29,9 +36,20 @@ export default function CommerceRules() {
       className="td-section-stack"
       onSubmit={(e) => {
         e.preventDefault()
-        if (confirm('发布到所有 SaaS 空间？规格变化的定稿将需要重新审核，母图保留。')) request(rules)
+        if (confirm('发布到所有 SaaS 空间？规格变化的渠道文件需要重新预检，母图保留。')) request(rules)
       }}
     >
+      <section className="td-card">
+        <h3>近 7 天 · 全平台电商活动</h3>
+        <p>
+          {stats
+            ? `托管 ${stats.commerce_batch || 0} 批 · 团队定稿 ${stats.commerce_approved || 0} 次 · 退回返工 ${stats.commerce_rejected || 0} 次 · 交付 ${stats.commerce_exported || 0} 版 · 验收 ${stats.commerce_accepted || 0} 版`
+            : '暂无活动数据'}
+        </p>
+        <button type="button" disabled={busy} onClick={refreshStats}>
+          刷新活动
+        </button>
+      </section>
       <div className="td-card">
         <h3>电商交付规则 · 第 {rules?.revision ?? '—'} 版</h3>
         <p>

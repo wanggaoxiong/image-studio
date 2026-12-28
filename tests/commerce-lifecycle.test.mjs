@@ -107,3 +107,100 @@ test('Industry plans pin a real detail requirement and exclude inapplicable shot
     assert.equal(rows.length, plan.category === 'goods' ? 1 : plan.category === 'apparel' ? 2 : 3)
   }
 })
+import { reviewChanges, commerceOverview } from '../desktop/lib/commerce-approval.mjs'
+import { DatabaseSync } from 'node:sqlite'
+test('Shared review is role-bound, independent of order position, and seals the approved assets', () => {
+  const { c } = fixture(),
+    approved = structuredClone(c)
+  const creator = { role: 'creator' },
+    manager = { role: 'admin' }
+  const product = approved.items[0]
+  Object.assign(product.results.main, { state: 'approved', reviewKey: reviewKey(c, product, 'main') })
+  assert.throws(() => reviewChanges(c, approved, creator), { status: 403 })
+  assert.throws(() => reviewChanges(approved, approved, { ...creator, sharing: true }), { status: 403 })
+  assert.deepEqual(reviewChanges(c, approved, manager), [{ type: 'approved', attempt: 'main' }])
+  assert.deepEqual(reviewChanges(approved, switchOrder(approved, null, 'B'), creator), [])
+  assert.throws(() => reviewChanges(approved, c, creator), { status: 403 })
+  for (const change of [
+    (p) => (p.photos[0].src = 'blob://w/changed.png'),
+    (p) => (p.results.main.src = 'blob://w/new.png'),
+    (p) => (p.results.main.attempt = 'new'),
+  ]) {
+    const next = structuredClone(approved)
+    change(next.items[0])
+    assert.throws(() => reviewChanges(approved, next, creator), { status: 403 })
+  }
+  const delivery = {
+    number: 1,
+    events: [{ status: 'exported', at: 't' }],
+    status: 'exported',
+    files: [{ hash: 'example' }],
+  }
+  const book = { ...approved, deliveries: [delivery] }
+  assert.throws(() => reviewChanges(approved, book, creator), { status: 403 })
+  assert.throws(() => reviewChanges(book, approved, manager), { status: 403 })
+  assert.throws(() => reviewChanges(book, { ...approved, deliveries: [{ ...delivery, files: [] }] }, manager), {
+    status: 403,
+  })
+  assert.equal(
+    reviewChanges(book, { ...book, deliveries: [advanceDelivery(delivery, 'sent')] }, manager)[0].type,
+    'sent',
+  )
+})
+test('Ops reports recent counts without customer records', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec(
+      `CREATE TABLE telemetry_business_events(event_name TEXT,created_at TEXT,actor_id TEXT);INSERT INTO telemetry_business_events VALUES('commerce_approved','2026-12-27T12:00:00Z','example'),('commerce_batch','2026-12-10T12:00:00Z','example'),('other','2026-12-27T12:00:00Z','example')`,
+    )
+    assert.deepEqual(commerceOverview(db, Date.parse('2026-12-28')).counts, { commerce_approved: 1 })
+  } finally {
+    db.close()
+  }
+})
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createStudioDatabases } from '../desktop/lib/db-core.mjs'
+import { createAuthRbacController } from '../desktop/lib/auth-rbac.mjs'
+import { sanitizeWorkspace } from '../web/shared/project-schema.mjs'
+
+test('Shared workspace handoff persists exactly one decision and checks project revision and workspace', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'commerce-team-'))
+  const db = createStudioDatabases(dir)
+  t.after(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const store = createAuthRbacController(db)
+  const { c, p } = fixture()
+  const input = { id: 'shared', workspace: { commerce: c }, visibility: 'workspace' }
+  const member = { role: 'creator' }
+  const log = []
+  const reviewer = { role: 'admin', audit: (project, event) => log.push({ project, ...event }) }
+  const saved = store.saveWebProject('maker', input, sanitizeWorkspace, 'team', member)
+  input.revision = saved.revision
+  Object.assign(p.results.main, { state: 'approved', reviewKey: reviewKey(c, p, 'main') })
+  assert.throws(() => store.saveWebProject('maker', { ...input, role: 'owner' }, sanitizeWorkspace, 'team', member), {
+    status: 403,
+  })
+  assert.throws(() => store.saveWebProject('reviewer', input, sanitizeWorkspace, 'other', reviewer), { status: 403 })
+  assert.throws(() => store.loadWebProject('reviewer', input.id, 'other'), { status: 404 })
+  const approved = store.saveWebProject('reviewer', input, sanitizeWorkspace, 'team', reviewer)
+  assert.deepEqual(log, [{ project: input.id, type: 'approved', attempt: 'main' }])
+  assert.throws(() => store.saveWebProject('maker', input, sanitizeWorkspace, 'team', member), { status: 409 })
+  assert.throws(
+    () =>
+      store.mutateWebProject(
+        'maker',
+        { id: input.id, revision: approved.revision, action: 'set-visibility', visibility: 'private' },
+        'team',
+        member,
+      ),
+    { status: 403 },
+  )
+  assert.equal(
+    store.loadWebProject('maker', input.id, 'team').workspace.commerce.items[0].results.main.state,
+    'approved',
+  )
+})

@@ -230,6 +230,7 @@ export function validateCommerce(c, nested = false) {
             ))
         )
           fail()
+        if (r.cloud !== undefined && typeof r.cloud !== 'boolean') fail()
         if (r.model != null && !validText(r.model, 512)) fail()
         if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
         if (r.reviewKey != null && !validText(r.reviewKey, 16384)) fail()

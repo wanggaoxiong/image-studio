@@ -1,3 +1,4 @@
+import { reviewChanges } from './commerce-approval.mjs'
 import crypto from 'node:crypto'
 import { generateHighEntropyToken, generateSortableId } from './db-core.mjs'
 import {
@@ -976,7 +977,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     }
   }
 
-  function saveWebProject(userId, input = {}, sanitizeWorkspaceFn = (x) => x, workspaceId = '') {
+  function saveWebProject(userId, input = {}, sanitizeWorkspaceFn = (x) => x, workspaceId = '', access = {}) {
     const id = String(input.id || '').trim()
     if (!id) throw Object.assign(new Error('项目 ID 不能为空。'), { status: 400 })
     const existing = coreDb.prepare('SELECT * FROM web_projects WHERE id = ?').get(id)
@@ -997,6 +998,8 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const bytes = Buffer.byteLength(workspaceJson, 'utf8')
     const name = String(input.name || '未命名项目').trim().slice(0, 80) || '未命名项目'
     const visibility = input.visibility === 'workspace' ? 'workspace' : (existing?.visibility || 'private')
+    const events = visibility === 'workspace' ? reviewChanges(existing && JSON.parse(existing.workspace_json).commerce,
+      workspace.commerce, {role:access.role, sharing:existing?.visibility !== 'workspace'}) : []
     const nextRev = (existing?.revision || 0) + 1
     const now = new Date().toISOString()
     const commerceItems = [workspace.commerce,...(workspace.commerce?.orders||[])].flatMap(c=>c?.items||[])
@@ -1015,10 +1018,11 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
       `).run(id, userId, String(workspaceId || ''), name, visibility, userId, nextRev, workspaceJson, assetCount, resultCount, bytes, now)
     }
+    for (const event of events) access.audit?.(id,event)
     return { id, name, visibility, revision: nextRev, updatedAt: now, deletedAt: null, assetCount, resultCount, bytes }
   }
 
-  function mutateWebProject(userId, input = {}, workspaceId = '') {
+  function mutateWebProject(userId, input = {}, workspaceId = '', access = {}) {
     const id = String(input.id || '').trim()
     const row = workspaceId
       ? coreDb.prepare("SELECT * FROM web_projects WHERE id = ? AND workspace_id = ? AND (owner_user_id = ? OR visibility = 'workspace')").get(id, workspaceId, userId)
@@ -1037,6 +1041,8 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const nextRev = row.revision + 1
     if (input.action === 'set-visibility') {
       const nextVis = input.visibility === 'workspace' ? 'workspace' : 'private'
+      const commerce = JSON.parse(row.workspace_json).commerce
+      if (commerce && nextVis !== row.visibility) reviewChanges(commerce,commerce,{role:access.role,sharing:true})
       coreDb.prepare('UPDATE web_projects SET visibility = ?, revision = ?, updated_at = ? WHERE id = ?').run(nextVis, nextRev, now, id)
       return { id, name: row.name, visibility: nextVis, revision: nextRev, deletedAt: row.deleted_at || null, updatedAt: now }
     }

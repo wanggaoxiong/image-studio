@@ -35,7 +35,8 @@ import Orders from './Orders.jsx'
 import Deliveries from './Deliveries.jsx'
 import Inspection from './Inspection.jsx'
 import PhotoSettings from './PhotoSettings.jsx'
-import { modelProblem, planCost, runProduction, recompose } from './production.js'
+import { readJob } from '../api.js'
+import { hostBatch, modelProblem, planCost, runProduction, recompose } from './production.js'
 import './commerce.css'
 
 const labels = {
@@ -96,7 +97,7 @@ export default function CommerceStudio({
     if (JSON.stringify(c.rules) !== JSON.stringify(latest)) throw Error('运营规则已更新，请核对最新规格再操作')
   }
   const [active, select] = useState(c.items[0]?.id)
-  const [kind, choose] = useState(c.kinds[0])
+  const [kind, choose] = useState(plans[c.scheme]?.sample || c.kinds[0])
   const [mode, setMode] = useState('gallery')
   const [notice, tell] = useState('')
   const [error, setError] = useState('')
@@ -125,12 +126,24 @@ export default function CommerceStudio({
   const checked = reviewId !== null && verification === reviewId
   const reusable = list.filter((t) => t.reuse && t.state === 'stale')
   const blocked = list.filter((t) => isNew(t) && t.issue)
-  const planned = list.filter(ready),
+  const shared = context.access?.shared
+  const reviewer = !shared || context.access.manager
+  const protectedShot = (t) => !reviewer && c.items.find((row) => row.id === t.id)?.results[t.k]?.state === 'approved'
+  const waiting = new Set(c.items.filter(pending).map((row) => row.id))
+  const available = (t) => !waiting.has(t.id) && !protectedShot(t)
+  const planned = list.filter((t) => ready(t) && available(t)),
     estimate = planCost(planned, context)
   const specs = p ? deliverySpecs(p, k, c.platforms, c.rules) : []
   const canRun = !(readOnly || busy || c.archived)
-  const resume = remaining(c)
-  const locked = !!p && pending(p)
+  const resume = remaining(c).filter(available)
+  const cloudEnabled = context.saas && batch && !shared && context.pricing?.billingSource === 'platform'
+  const hosted = list.filter(
+    (t) => t.state === 'uncertain' && c.items.find((row) => row.id === t.id).results[t.k].cloud,
+  )
+  const eligible = planned.filter((t) => t.ai).slice(0, 8)
+  const isHosted = (t) => hosted.includes(t)
+  const canReview = canRun && reviewer
+  const locked = !!p && (pending(p) || (!reviewer && Object.values(p.results).some((r) => r.state === 'approved')))
   const update = (patch) => {
     onChange({ ...c, ...patch })
     tell('')
@@ -148,8 +161,8 @@ export default function CommerceStudio({
     tell('')
   }
   const persist = async (next) => {
-    onChange(next)
     await onSave(next)
+    onChange(next)
   }
   async function guard(fn) {
     if (lock.current) return
@@ -237,9 +250,10 @@ export default function CommerceStudio({
     if (field === 'kinds' && !next.includes(k)) choose(next[0])
     update({ [field]: next })
   }
-  function produce(queue, recover = false) {
+  function produce(queue, recover = false, host = false) {
     if (!canRun || !queue.length) return
     guard(async () => {
+      if (queue.some(protectedShot)) throw Error('请先联系空间管理员撤销定稿')
       if (!recover && queue.some((t) => pending(c.items.find((row) => row.id === t.id))))
         throw Error('请先找回该商品上次未确认的模型任务')
       if (!batch && queue.length > 1) throw Error('当前版本仅支持单张生产')
@@ -261,10 +275,16 @@ export default function CommerceStudio({
           : '静物与场景仅向模型发送背景提示词。'
         if (
           !window.confirm(
-            `生产 ${queue.length} 张母图，其中 ${ai.length} 次模型调用（${[...new Set(ai.map((t) => t.edge + ' px'))].join(' / ')}）。${cost}。\n${warn}\n${context.service.model || '当前模型'} · 已完成的调用可能计费，是否继续？`,
+            `${host ? '云端托管：接单后关闭网页仍会执行。返回生产矩阵同步生成结果。\n' : ''}生产 ${queue.length} 张母图，其中 ${ai.length} 次模型调用（${[...new Set(ai.map((t) => t.edge + ' px'))].join(' / ')}）。${cost}。\n${warn}\n${context.service.model || '当前模型'} · 已完成的调用可能计费，是否继续？`,
           )
         )
           return
+      }
+      if (host) {
+        tell('正在保存任务并等待云端确认，请勿关闭…')
+        await hostBatch(c, queue, context, persist, serviceRequest)
+        tell(`云端已接单 ${queue.length} 张，可关闭网页。返回生产矩阵同步结果。`)
+        return
       }
       stop.current = false
       setProducing(true)
@@ -284,7 +304,7 @@ export default function CommerceStudio({
   }
   function approve(advance = false) {
     guard(async () => {
-      if (!canRun || task.issue || !result?.src || task.state !== 'review')
+      if (!canReview || task.issue || !result?.src || task.state !== 'review')
         throw Error(task.issue || '请重新生产后审核')
       if (needsCheck && !checked) throw Error('请先核对款式、颜色与商标')
       await verifyRules()
@@ -389,6 +409,7 @@ export default function CommerceStudio({
             <div>
               <strong>电商视觉中心</strong>
               <small>
+                {shared ? (reviewer ? '团队审核 · ' : '团队制作 · ') : ''}
                 {projectName} · {batch ? '批量生产' : '单品模式'}
               </small>
             </div>
@@ -583,7 +604,7 @@ export default function CommerceStudio({
             {mode === 'delivery' ? (
               <Deliveries
                 book={book}
-                canRun={canRun}
+                canRun={canReview}
                 busy={busy}
                 save={(deliveries) => guard(() => persist({ ...c, deliveries }))}
               />
@@ -647,10 +668,31 @@ export default function CommerceStudio({
                 <div className="cm-run-note">
                   {list.filter((t) => t.state === 'review').length} 待审 ·{' '}
                   {list.filter((t) => t.state === 'rejected').length} 返工 ·{' '}
-                  {list.filter((t) => t.state === 'uncertain').length} 待找回 ·{' '}
-                  {list.filter((t) => t.state === 'failed').length}{' '}
-                  失败。前台批次关闭后停止派单，返回时可重新确认未提交项。
+                  {hosted.length > 0 && `${hosted.length} 待同步 · `}
+                  {list.filter((t) => t.state === 'uncertain' && !isHosted(t)).length} 待找回 ·{' '}
+                  {list.filter((t) => t.state === 'failed').length} 失败。普通批次关页停止派单，云端托管批次不受影响。
                 </div>
+                {(cloudEnabled || hosted.length > 0) && (
+                  <section className="cm-host">
+                    <div>
+                      <strong>云端托管</strong>
+                      <small>
+                        {hosted.length
+                          ? '同步只读取原任务，不重复计费。可在系统 → 云端任务中停止。'
+                          : '仅托管 AI 图位，每批最多 8 张。接单后可关页，本地合成在同步时完成。'}
+                      </small>
+                    </div>
+                    {hosted.length ? (
+                      <button disabled={!canRun} onClick={() => produce(hosted, true)}>
+                        同步云端结果 ({hosted.length})
+                      </button>
+                    ) : (
+                      <button disabled={!canRun || !eligible.length} onClick={() => produce(eligible, false, true)}>
+                        托管 AI 图位 ({eligible.length})
+                      </button>
+                    )}
+                  </section>
+                )}
                 <p>选择任一单元格查看原图、成图和审核要求。</p>
                 <div className="cm-table">
                   <table>
@@ -672,9 +714,13 @@ export default function CommerceStudio({
                               <td key={key}>不适用</td>
                             ) : (
                               <td key={t.k}>
-                                <button disabled={busy} onClick={() => focus(row.id, t.k)} data-state={t.state}>
+                                <button
+                                  disabled={busy}
+                                  onClick={() => focus(row.id, t.k)}
+                                  data-state={isHosted(t) ? 'review' : t.state}
+                                >
                                   {row.results[t.k]?.src && <img src={row.results[t.k].src} alt="" />}
-                                  {labels[t.state]}
+                                  {isHosted(t) ? '待同步' : labels[t.state]}
                                 </button>
                               </td>
                             )
@@ -688,6 +734,11 @@ export default function CommerceStudio({
             ) : mode === 'gallery' ? (
               <>
                 <div className="cm-row">
+                  {hosted.length > 0 && (
+                    <button disabled={busy} onClick={() => setMode('matrix')}>
+                      云端任务待同步 ({hosted.length}) →
+                    </button>
+                  )}
                   <h2>
                     {p.sku} <small>{p.name}</small>
                   </h2>
@@ -759,7 +810,9 @@ export default function CommerceStudio({
                       </div>
                       <div className="cm-row">
                         <b>{shots[t.k].name}</b>
-                        <small data-state={t.state}>{labels[t.state]}</small>
+                        <small data-state={isHosted(t) ? 'review' : t.state}>
+                          {isHosted(t) ? '待同步' : labels[t.state]}
+                        </small>
                       </div>
                       <small>{t.issue || p.results[t.k]?.error || shotNote(p, t.k)}</small>
                     </button>
@@ -860,7 +913,7 @@ export default function CommerceStudio({
                 </p>
                 <p>实际文件会重新编码校验。部分交付需确认缺项。</p>
                 {book.length > 0 && (
-                  <button disabled={!canRun || !approved.length} onClick={() => deliver(true)}>
+                  <button disabled={!canReview || !approved.length} onClick={() => deliver(true)}>
                     仅导出变化文件
                   </button>
                 )}
@@ -868,7 +921,7 @@ export default function CommerceStudio({
                   .filter((t) => t.state !== 'approved')
                   .map((t) => (
                     <button key={t.id + t.k} disabled={busy} onClick={() => focus(t.id, t.k)}>
-                      {t.sku} · {shots[t.k].name} · {labels[t.state]}
+                      {t.sku} · {shots[t.k].name} · {isHosted(t) ? '待同步' : labels[t.state]}
                     </button>
                   ))}
               </>
@@ -901,7 +954,7 @@ export default function CommerceStudio({
                       <label className="cm-option">
                         <input
                           type="checkbox"
-                          disabled={!canRun}
+                          disabled={!canReview}
                           checked={checked}
                           onChange={(e) => verify(e.target.checked ? reviewId : null)}
                         />
@@ -921,16 +974,29 @@ export default function CommerceStudio({
                           </button>
                           <button
                             disabled={!canRun}
-                            onClick={() => {
-                              if (confirm('仅在已核对原任务未交付后继续。再次生产可能计费。'))
-                                reopen({ ...result, state: 'failed', error: '已人工核对，可手动重试' })
-                            }}
+                            onClick={() =>
+                              guard(async () => {
+                                if (!confirm('仅在已核对原任务未交付后继续。再次生产可能计费。')) return
+                                if (result.cloud) {
+                                  const { jobs } = await readJob(`/api/jobs?key=${encodeURIComponent(result.attempt)}`)
+                                  if (!Array.isArray(jobs) || jobs.some((j) => j.status !== 'failed'))
+                                    throw Error('云端存在原任务，请先同步或停止')
+                                }
+                                await persist(
+                                  updateResult(c, p.id, k, {
+                                    ...result,
+                                    state: 'failed',
+                                    error: '已人工核对，可手动重试',
+                                  }),
+                                )
+                              })
+                            }
                           >
                             已人工核对
                           </button>
                         </>
                       ) : (
-                        <button disabled={!canRun || !!task.issue} onClick={() => produce([task])}>
+                        <button disabled={!canRun || !available(task) || !!task.issue} onClick={() => produce([task])}>
                           {task.reuse ? '重新生成背景 · 调用模型' : result?.src ? '重新生产' : '生产此图'}
                         </button>
                       )}
@@ -939,7 +1005,7 @@ export default function CommerceStudio({
                           {following && (
                             <button
                               className="cm-primary"
-                              disabled={!canRun || !!task.issue || (needsCheck && !checked)}
+                              disabled={!canReview || !!task.issue || (needsCheck && !checked)}
                               onClick={() => approve(true)}
                             >
                               通过并继续
@@ -947,28 +1013,28 @@ export default function CommerceStudio({
                           )}
                           <button
                             className={following ? '' : 'cm-primary'}
-                            disabled={!canRun || !!task.issue || (needsCheck && !checked)}
+                            disabled={!canReview || !!task.issue || (needsCheck && !checked)}
                             onClick={() => approve()}
                           >
                             确认实物一致并定稿
                           </button>
                           <ReturnEditor
                             key={reviewId}
-                            disabled={!canRun}
+                            disabled={!canReview}
                             submit={(reason) => reopen(returnVersion(result, reason))}
                           />
                         </>
                       )}
                       {task.state === 'approved' && (
                         <button
-                          disabled={!canRun}
+                          disabled={!canReview}
                           onClick={() => reopen({ ...result, state: 'review', reviewKey: undefined, verified: false })}
                         >
                           撤销定稿
                         </button>
                       )}
                       {result?.previous && !locked && (
-                        <button disabled={!canRun} onClick={() => reopen(result.previous)}>
+                        <button disabled={!canReview} onClick={() => reopen(result.previous)}>
                           恢复上一版
                         </button>
                       )}
@@ -1143,15 +1209,17 @@ export default function CommerceStudio({
                 notice ||
                 (c.archived
                   ? '任务单已归档 · 在套图工作台恢复编辑'
-                  : readOnly
-                    ? '只读 · 可导出已定稿成果'
-                    : blocked.length
-                      ? `${blocked.length} 项待补充，批量生产将跳过。${blocked[0].sku} · ${blocked[0].issue}`
-                      : mode === 'review'
-                        ? '通过或退回只影响当前图位。'
-                        : p
-                          ? `指定样张：${p.sku} · ${shots[k].name} · ${task.issue || labels[task.state]}`
-                          : '先选择方案并导入商品素材。')}
+                  : !reviewer
+                    ? '共享项目 · 请由空间管理员审核与交付，已定稿的商品素材已锁定。'
+                    : readOnly
+                      ? '只读 · 可导出已定稿成果'
+                      : blocked.length
+                        ? `${blocked.length} 项待补充，批量生产将跳过。${blocked[0].sku} · ${blocked[0].issue}`
+                        : mode === 'review'
+                          ? '通过或退回只影响当前图位。'
+                          : p
+                            ? `指定样张：${p.sku} · ${shots[k].name} · ${task.issue || labels[task.state]}`
+                            : '先选择方案并导入商品素材。')}
             </div>
           </div>
           <div className="cm-actions">
@@ -1168,7 +1236,10 @@ export default function CommerceStudio({
             ) : (
               <>
                 {mode === 'gallery' && (
-                  <button disabled={!canRun || !task || !ready(task)} onClick={() => produce([task])}>
+                  <button
+                    disabled={!canRun || !task || !available(task) || !ready(task)}
+                    onClick={() => produce([task])}
+                  >
                     生成样张
                   </button>
                 )}
@@ -1177,7 +1248,7 @@ export default function CommerceStudio({
                     批量生产{planned.length ? ` (${planned.length})` : ''}
                   </button>
                 )}
-                <button disabled={busy || c.archived || !approved.length} onClick={() => deliver()}>
+                <button disabled={!reviewer || busy || c.archived || !approved.length} onClick={() => deliver()}>
                   导出定稿 ZIP
                 </button>
               </>

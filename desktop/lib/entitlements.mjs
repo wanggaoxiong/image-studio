@@ -76,7 +76,7 @@ export function renew(db, { workspaceId, orderId, days, graceDays = 7 }, actor, 
 }
 export function enforcePeriod(period, method, route) {
   if (period.status !== 'read_only' || method === 'GET') return
-  if (route === '/api/jobs' || route.startsWith('/api/images/') || route.startsWith('/api/web-projects') ||
+  if (route === '/api/jobs' || route === '/api/commerce/batches' || route.startsWith('/api/images/') || route.startsWith('/api/web-projects') ||
     ['/api/user/templates', '/api/shares', '/api/shares/lock', '/api/audio/transcribe', '/api/layers/plan'].includes(route)) {
     deny('云端创作订阅已到期，仍可读取和导出原有作品。请联系管理员续期。', 403)
   }

@@ -1,3 +1,5 @@
+import { dispatchCommerceBatch } from './lib/commerce-batch.mjs'
+import { commerceOverview } from './lib/commerce-approval.mjs'
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
 import { agreementFor, changeAgreement, settleCycle } from './lib/billing.mjs'
 import { onlineClient } from './lib/online-license.mjs'
@@ -1400,7 +1402,7 @@ async function handleRequest(request, response) {
     }
 
     if (!lifecycle.accepting && request.method === 'POST' &&
-        (requestPathname === '/api/jobs' || requestPathname.startsWith('/api/images/'))) {
+        (requestPathname === '/api/jobs' || requestPathname === '/api/commerce/batches' || requestPathname.startsWith('/api/images/'))) {
       sendJson(response, 503, { error: '服务暂停接单，已提交任务可继续查询或停止。' }); return
     }
 
@@ -2221,11 +2223,29 @@ async function handleRequest(request, response) {
       sendJson(response,200,commerceRules()); return
     }
 
+    if (isSaasMode && requestPathname === '/api/commerce/batches' && request.method === 'POST') {
+      authRbac.assertPermission(webAuth, 'project:write')
+      authRbac.assertPermission(webAuth, 'image:generate')
+      requireFeature(currentProduct(webAuth).batch)
+      const input = await parseJsonBody(request)
+      const generation = resolveEffectiveGenerationContext(await getRuntimeConfig(), { commerceBatch:true }, webAuth, request)
+      const result = dispatchCommerceBatch(input, generation, {
+        studioDb, authRbac, currentProduct, prepareComparison, executeTrackedGeneration, acquireJobSlot, releaseJobSlot, blobStore,
+        checkContent: (prompt, workflow) => enforceContentSafetyWithTrace({ prompts:[prompt], workflow, webAuth, request, traceId }),
+      })
+      if (!result.deduped) studioDb.recordBusinessEvent({traceId,actorId:generation.userId,actorRole:webAuth.effectiveRole,
+        eventName:'commerce_batch',entityId:input.projectId,meta:{count:result.jobs.length}})
+      sendJson(response,202,result); return
+    }
+
     // 10. Tenant-Isolated & Blob-Externalized Web Projects (`/api/web-projects*`)
     if (requestPathname.startsWith('/api/web-projects')) {
       const uid = webAuth?.user?.id || 'local'
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
       const blobNs = wsId || uid || 'local'
+      const role = isSaasMode ? webAuth?.activeWorkspace?.memberRole : webAuth?.user?.role
+      const access = {role, audit:(entityId,meta)=>studioDb.recordBusinessEvent({traceId,actorId:uid,actorRole:role,
+        eventName:`commerce_${meta.type}`,entityId,meta})}
       if (request.method === 'GET' && requestPathname === '/api/web-projects') {
         const includeBytes = parsedUrl.searchParams.get('includeBytes') === '1'
         sendJson(response, 200, { projects: authRbac.listWebProjects(uid, includeBytes, wsId) }); return
@@ -2244,14 +2264,14 @@ async function handleRequest(request, response) {
         const sanitized = sanitizeWorkspace(body.workspace || { schemaVersion: 1 })
         const blobPointers = []
         const externalized = await blobStore.externalizeWorkspaceBlobs(sanitized, blobNs, blobPointers)
-        const savedMeta = authRbac.saveWebProject(uid, { ...body, workspace: externalized }, (x) => x, wsId)
+        const savedMeta = authRbac.saveWebProject(uid, { ...body, workspace: externalized }, (x) => x, wsId, access)
         sendJson(response, 200, { ...savedMeta, blobPointers })
         return
       }
       if (request.method === 'POST' && requestPathname === '/api/web-projects/mutate') {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'project:write')
         const body = await parseJsonBody(request)
-        sendJson(response, 200, authRbac.mutateWebProject(uid, body, wsId)); return
+        sendJson(response, 200, authRbac.mutateWebProject(uid, body, wsId, access)); return
       }
     }
 
@@ -3071,6 +3091,9 @@ async function handleRequest(request, response) {
         const {action,code} = await parseJsonBody(request)
         await online.request(action,code)
         sendJson(response,200,{product:product()}); return
+      }
+      if (isSaasMode && requestPathname === '/api/admin/commerce-overview' && request.method === 'GET') {
+        sendJson(response,200,commerceOverview(studioDb.telemetryDb)); return
       }
       if (isSaasMode && requestPathname === '/api/admin/commerce-rules') {
         if (request.method === 'GET') { sendJson(response,200,commerceRules()); return }

@@ -1,3 +1,4 @@
+import { emptyCommerce, newItem, beginAttempt } from '../web/shared/commerce.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Server } from 'node:http'
@@ -19,6 +20,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
     IMAGE_STUDIO_MASTER_KEY: 'synthetic-test-only'.repeat(2), MAX_CONCURRENT_JOBS: '1' }
   let app, calls = 0
   const started = Promise.withResolvers()
+  const batchSubmitted = Promise.withResolvers()
   t.after(() => {
     process.env = oldEnv
     app?.emit('close')
@@ -27,7 +29,9 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   t.mock.method(Server.prototype, 'listen', function () { app = this; return this })
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
     assert.equal(new URL(url).port, '9')
-    if (++calls === 1) return Response.json({ data: [{ b64_json: samplePngBase64 }] })
+    calls++
+    if (calls === 4) batchSubmitted.resolve()
+    if (calls !== 2) return Response.json({ data: [{ b64_json: samplePngBase64 }] })
     started.resolve()
     return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true }))
   })
@@ -86,4 +90,39 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   }
   assert.equal((await call(`/api/jobs/${job.jobId}/stop`, {})).stopped, false)
   assert.equal(calls, 2)
+
+  // After the batch acknowledgement, the browser is absent until all slots are processed.
+  const { model } = await call('/api/config')
+  const item = newItem('SH-1', [{id:'shoe',name:'shoe.png',view:'side',src:`data:image/png;base64,${samplePngBase64}`}], 'shoes')
+  let commerce = {...emptyCommerce(), items:[item], kinds:['still','scene']}
+  const rows = commerce.kinds.map(k => {
+    const attempt = crypto.randomUUID()
+    commerce = beginAttempt(commerce, item.id, k, attempt)
+    Object.assign(commerce.items[0].results[k], {state:'uncertain', cloud:true, model})
+    return {id:item.id,k,attempt,expectedMaxTotalMicros:1_000_000}
+  })
+  const projectId = 'batch'
+  const payload = {projectId, orderId:'original', model, rows, expectedMaxTotalMicros:2_000_000}
+  const batch = '/api/commerce/batches'
+  const saved = await call('/api/web-projects', {id:projectId, workspace:{schemaVersion:1,commerce}})
+  await call('/api/web-projects/mutate',{id:projectId,revision:saved.revision,action:'set-visibility',visibility:'workspace'},403)
+  await call(batch, {...payload,expectedMaxTotalMicros:0},409)
+  await call(batch, {...payload,rows:[rows[0],rows[0]]},400)
+  await call(batch, {...payload,rows:[rows[0],{...rows[1],attempt:'absent'}]},409)
+  assert.equal((await call('/api/jobs?projectId=batch')).jobs.length,0)
+  const accepted = await call(batch,payload,202)
+  assert.equal(accepted.jobs.length,2)
+  await batchSubmitted.promise
+  for(const {jobId} of accepted.jobs){
+    let result
+    for (let i = 0; i < 100; i++) {
+      result = await call(`/api/jobs/${jobId}`)
+      if (['failed','succeeded'].includes(result.status)) break
+      await new Promise(r => setTimeout(r, 10))
+    }
+    assert.equal(result.status,'succeeded',result.error)
+    assert.ok(result.result.images[0].dataUrl)
+  }
+  assert.equal((await call(batch,payload,202)).deduped,true)
+  assert.equal(calls,4)
 })

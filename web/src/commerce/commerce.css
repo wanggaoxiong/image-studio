@@ -718,3 +718,22 @@
     display: none;
   }
 }
+.cm-host {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.cm-host div {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 230px;
+}
+.cm-host small {
+  line-height: 1.6;
+  color: var(--muted);
+}

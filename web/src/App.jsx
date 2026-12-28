@@ -2164,7 +2164,7 @@ function connectionFromService(meta) {
 
 const CommerceStudio = React.lazy(() => import('./commerce/CommerceStudio.jsx'))
 
-function App({ commerceOpen, closeCommerce, product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -4524,7 +4524,7 @@ function App({ commerceOpen, closeCommerce, product, headerTarget, brandLogo = n
         {commerceOpen && <React.Suspense fallback={<span role="status">正在载入电商视觉中心…</span>}>
           <CommerceStudio value={commerce} onChange={setCommerce} onBusy={setCommerceBusy} onClose={closeCommerce}
             onSave={next=>checkpoint({commerce:next})} projectName={projectName} readOnly={readOnly} batch={!!product?.batch}
-            context={{saas:product?.deployment==='SaaS',service:serviceMeta,model:priceModel,pricing:activePricing,rates:rateOverrides,projectId,refresh:onGenerationSettled}}/>
+            context={{access:commerceAccess,saas:product?.deployment==='SaaS',service:serviceMeta,model:priceModel,pricing:activePricing,rates:rateOverrides,projectId,refresh:onGenerationSettled}}/>
         </React.Suspense>}
         {headerTarget && createPortal(<>
           {(isRunning || hasStatusDetail) && <button aria-label={hasStatusDetail?'查看执行详情':'当前执行状态'} className={`compact-task-status ${isFailureStatus?'failed':''}`} disabled={!hasStatusDetail} onClick={()=>setStatusDetailOpen(true)} title={requestError || globalStatus}><span aria-hidden="true">{isFailureStatus?'!':'●'}</span>{isRunning?'正在处理':globalStatus}</button>}

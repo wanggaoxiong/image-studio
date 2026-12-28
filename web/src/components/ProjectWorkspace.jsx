@@ -1255,6 +1255,7 @@ export default function ProjectWorkspace() {
           />
         ) : (
           <App
+            commerceAccess={{shared:isWebTeamMode && project?.visibility==='workspace',manager:['owner','admin'].includes(effectiveMemberRole)}}
             commerceOpen={commerceOpen} closeCommerce={()=>setCommerceOpen(false)}
             product={product}
             headerTarget={headerTarget}

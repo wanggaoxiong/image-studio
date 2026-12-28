@@ -129,9 +129,11 @@ export async function runProduction(initial, list, context, { save, stage, stopp
       }
     }
     let result,
-      received = false
+      received = false,
+      prepared = false
     try {
       const input = await prepareSubject(p, k)
+      prepared = true
       let afterUrl, receipt
       if (ai) {
         message(recover ? '查找原任务' : '等待模型')
@@ -163,7 +165,8 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     } catch (error) {
       const uncertain =
         ai &&
-        (received ||
+        ((recover && !prepared) ||
+          received ||
           ['JOB_UNCONFIRMED', 'RECONCILIATION_REQUIRED'].includes(error.code) ||
           error.name === 'TimeoutError')
       result = {
@@ -181,4 +184,36 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     if (result.state === 'uncertain') break
   }
   return { done, failed, left: list.length - done - failed, charges: confirmedCharges(settled) }
+}
+
+// Checkpoint before admission. A missing response is not proof of a failed submission.
+export async function hostBatch(initial, list, context, save, submit) {
+  const { projectId, model, pricing } = context
+  if (!context.saas || pricing?.billingSource !== 'platform' || context.access?.shared)
+    throw Error('仅支持个人项目中的平台模型')
+  let c = initial
+  const rows = list.map(({ id, k, edge }) => {
+    const attempt = crypto.randomUUID()
+    const { expectedMaxTotalMicros } = requestQuote(pricing, requestParams(context, edge))
+    c = beginAttempt(c, id, k, attempt)
+    const current = c.items.find((p) => p.id === id).results[k]
+    c = updateResult(c, id, k, {
+      ...current,
+      state: 'uncertain',
+      cloud: true,
+      model: model.model,
+      error: '待同步云端任务，请勿重复生产',
+    })
+    return { id, k, attempt, expectedMaxTotalMicros }
+  })
+  await save(c)
+  const response = await submit('/api/commerce/batches', {
+    projectId,
+    orderId: c.orderId || 'original',
+    model: model.model,
+    rows,
+    expectedMaxTotalMicros: rows.reduce((sum, r) => sum + r.expectedMaxTotalMicros, 0),
+  })
+  if (!rows.every((r) => response.jobs?.some((j) => j.idempotencyKey === r.attempt && j.jobId)))
+    throw Error('未能确认全部任务，请同步原任务，不要重复提交')
 }
