@@ -33,7 +33,12 @@ export default function Audit({
   const priority =
     flagged.length > 0 && (position === -1 || flagged.length > 1) ? flagged[(position + 1) % flagged.length] : null
   async function scan() {
-    const names = queue.map((t) => t.sku + ' · ' + shots[t.k].name).join('\n')
+    const names = queue
+      .map(
+        (t) =>
+          `${t.sku} · ${shots[t.k].name} · ${order.items.find((p) => p.id === t.id).photos.length} 张原图 + 1 张成图`,
+      )
+      .join('\n')
     if (
       !queue.length ||
       disabled ||

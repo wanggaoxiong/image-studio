@@ -1,4 +1,5 @@
-import { applicable } from './commerce-plans.mjs'
+import { hasWearDirection } from './commerce-prompts.mjs'
+import { applicable, designs } from './commerce-plans.mjs'
 import {
   categories,
   goals,
@@ -10,6 +11,9 @@ import {
   updateResult,
   verdicts,
   stateFor,
+  orderedPhotos,
+  canLead,
+  primaryRefsFor,
 } from './commerce.mjs'
 
 export const inFlight = (p) => Object.values(p.results).some((r) => ['running', 'uncertain'].includes(r.state))
@@ -23,7 +27,11 @@ export function frameProblem(p, k) {
 }
 
 // A proposal is never a project patch. Copy only explicit choices, without altering the order defaults.
-export function applyBoard(c, id, { goal, intent, category, feature, confirmed, source, summary, evidence, frames }) {
+export function applyBoard(
+  c,
+  id,
+  { goal, intent, category, feature, confirmed, source, summary, evidence, video, frames },
+) {
   const p = c.items.find((row) => row.id === id)
   if (!p || c.archived || p.localOnly || inFlight(p)) throw Error('当前商品不能应用分镜')
   if (!Object.hasOwn(categories, category) || (category !== p.category && hasWork(p)))
@@ -39,6 +47,7 @@ export function applyBoard(c, id, { goal, intent, category, feature, confirmed, 
       source,
       summary,
       evidence,
+      ...(video ? { video } : {}),
       purposes: Object.fromEntries(frames.map((f) => [f.kind, f.purpose || ''])),
     },
   }
@@ -46,9 +55,20 @@ export function applyBoard(c, id, { goal, intent, category, feature, confirmed, 
     if (!feature?.trim() || feature.length > 48 || p.results.feature?.src) throw Error('请核对商品卖点')
     next.feature = feature.trim()
   }
-  next.shotKinds = frames.map(({ kind, brief }) => {
+  next.shotKinds = frames.map(({ kind, brief, refId, design }) => {
     const problem = frameProblem(next, kind)
     if (problem || !brief.trim() || brief.length > 200) throw Error(problem || '请补全拍摄要求')
+    if (hasWearDirection(kind, brief)) throw Error('静物与生活场景请使用无人分镜')
+    if (refId !== undefined && refId !== (p.primaryRefs?.[kind] || '')) {
+      if (refId !== '' && !p.photos.some((f) => f.id === refId && canLead(kind, f)))
+        throw Error('请核对分镜主参考与图位要求')
+      next.primaryRefs = primaryRefsFor(p.photos, { ...next.primaryRefs, [kind]: refId })
+    }
+    if (design !== undefined) {
+      if (!designs[kind] || (design !== '' && !Object.keys(designs[kind]).includes(design)))
+        throw Error('请核对图位的拍摄设计')
+      next[kind + 'Design'] = design || undefined
+    }
     next[kind + 'Brief'] = brief.trim()
     return kind
   })
@@ -69,6 +89,8 @@ export const adviceKey = (c, p, k) =>
     p.direction?.purposes?.[k],
     c.platforms,
     c.rules?.revision,
+    ...(designs[k] || k === 'wear' ? ['shot-purpose-v1'] : []),
+    ...(p.photos.length > 1 ? [orderedPhotos(p, k).map((f) => [f.id, f.view])] : []),
   ])
 export function currentAdvice(c, p, k) {
   const advice = p.results[k]?.advice
@@ -92,6 +114,7 @@ export function withAdvice(c, id, k, attempt, answer) {
     summary,
     evidence,
     brief,
+    ...(answer.criteria ? { criteria: answer.criteria } : {}),
     verdict: Object.hasOwn(verdicts, verdict) ? verdict : 'check',
     key: adviceKey(c, p, k),
     at: new Date().toISOString(),
@@ -114,7 +137,7 @@ export function reviewCandidates(c, rows) {
     )
   })
 }
-// One request per image pair; commit each answer before dispatching another. Never retry a paid call.
+// One request per candidate, including its reference set. Checkpoint before dispatching the next.
 export async function runAudit(order, rows, { ask, save, stopped, progress }) {
   let next = order,
     done = 0

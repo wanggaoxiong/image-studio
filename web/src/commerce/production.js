@@ -1,7 +1,16 @@
 import { referencePhotos, shotPrompt } from '../../shared/commerce-prompts.mjs'
 export { referencePhotos, shotPrompt }
 import { freezeRun } from '../../shared/commerce-orders.mjs'
-import { shots, beginAttempt, updateResult, recipe, isEdit, canRecompose, aiEdge } from '../../shared/commerce.mjs'
+import {
+  shots,
+  beginAttempt,
+  updateResult,
+  recipe,
+  isEdit,
+  canRecompose,
+  aiEdge,
+  matchingSource,
+} from '../../shared/commerce.mjs'
 import { getModelCapabilities, validateSize } from '../../shared/model-capabilities.mjs'
 import { requestQuote, estimateGeneration, prepareHistoryResults, confirmedCharges } from '../generationReceipt.mjs'
 import { executeCloudflareSafeImageJob, readJob } from '../api.js'
@@ -115,7 +124,8 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     const old = p.results[k]
     if (!recover && ai && p.localOnly) throw Error('经济模式不调用 AI，请先切换生产方式')
     if (task.issue && !recover) throw Error(`${p.sku} · ${task.issue}`)
-    if (recover && (!ai || old?.state !== 'uncertain' || old.recipe !== recipe(p, k, c.style)))
+    const original = recover && matchingSource(p, k, c.style)
+    if (recover && (!ai || old?.state !== 'uncertain' || !original))
       throw Error('请先恢复提交时的素材和风格，再找回原任务')
     const attempt = recover ? old.attempt : crypto.randomUUID()
     const message = (text) => stage(`${done + failed + 1}/${list.length} · ${p.sku} · ${shots[k].name} · ${text}`)
@@ -137,7 +147,7 @@ export async function runProduction(initial, list, context, { save, stage, stopp
       received = false,
       prepared = false
     try {
-      const input = await prepareSubject(p, k)
+      const input = await prepareSubject(p, k, original || undefined)
       prepared = true
       let afterUrl
       if (ai) {
@@ -158,6 +168,7 @@ export async function runProduction(initial, list, context, { save, stage, stopp
       result = {
         ...pending,
         ...master,
+        ...(recover ? { sourceId: original.id } : {}),
         state: 'review',
         receipt,
         error: '',

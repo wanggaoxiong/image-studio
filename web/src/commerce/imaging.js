@@ -75,8 +75,8 @@ export async function importPhoto(file, category) {
 }
 
 // Reject ambiguous cutouts before spending credits on a backdrop.
-export async function prepareSubject(p, k) {
-  const image = await readImage(photoFor(p, k).src)
+export async function prepareSubject(p, k, photo = photoFor(p, k)) {
+  const image = await readImage(photo.src)
   if (k === 'detail' || isEdit(p, k)) return image
   const { width, height, context } = image
   const frame = context.getImageData(0, 0, width, height)
@@ -332,15 +332,56 @@ export async function reviewProof(result, k, format = 'jpeg') {
   )
   return usesModel(k, result.processing) ? markAI(proof, k === 'wear', result.processing === 'edit') : proof
 }
-export async function packageApproved(c, report, delta = false) {
+// Only approved originals. No platform folders, preflight signatures or delivery record.
+export async function packageMasters(c, report, ids) {
+  const zip = new JSZip(),
+    files = []
+  let bytes = 0
+  for (const p of c.items.filter((p) => ids.includes(p.id))) {
+    for (const k of itemKinds(c, p)) {
+      if (!approved(c, p, k)) continue
+      const sku = p.sku.trim(),
+        r = p.results[k],
+        ai = usesModel(k, r.processing)
+      report(`${sku} · ${shots[k].name} · 内部母图`)
+      const { blob: raw, width, height } = await readImage(r.src)
+      const ext = await imageExtension(raw)
+      if (ai && !['jpg', 'png'].includes(ext)) throw Error(`${sku} · ${shots[k].name} 不支持写入 AI 来源标记`)
+      const blob = ai
+        ? await markAI(
+            raw.slice(0, raw.size, ext === 'jpg' ? 'image/jpeg' : 'image/png'),
+            k === 'wear',
+            r.processing === 'edit',
+          )
+        : raw
+      bytes += blob.size
+      if (bytes > 200 * 1024 ** 2) throw Error('母图包超过 200 MB，请分 SKU 导出')
+      const path = `internal-masters/${sku}/${sku}_${k}.${ext}`
+      zip.file(path, blob)
+      files.push({ path, sku, kind: k, width, height, ai, bytes: blob.size, attempt: r.attempt })
+    }
+  }
+  if (!files.length) throw Error('所选商品尚无定稿')
+  zip.file(
+    'manifest.json',
+    JSON.stringify({ purpose: 'internal', note: '仅供内部修图，未经渠道预检，不作为上架文件。', files }, null, 2),
+  )
+  return { blob: await zip.generateAsync({ type: 'blob' }), count: files.length }
+}
+export async function packageApproved(c, report, delta = false, ids = c.items.map((p) => p.id)) {
   const prior = baseline(c.deliveries),
     number = (c.deliveries?.length || 0) + 1
   if (!globalThis.crypto?.subtle) throw Error('文件校验需要 HTTPS 或本机环境')
+  const products = c.items.filter((p) => ids.includes(p.id))
+  const scope = products.length === c.items.length ? {} : { skus: [...new Set(products.map((p) => p.sku.trim()))] }
   const zip = new JSZip(),
     files = [],
-    omitted = []
+    omitted = [],
+    failures = [],
+    checks = new Map()
   let bytes = 0
-  for (const p of c.items)
+  // Validate against the original order (including duplicate SKU checks), not the subset.
+  for (const p of products)
     for (const k of itemKinds(c, p)) {
       const sku = p.sku.trim(),
         r = p.results[k]
@@ -352,10 +393,22 @@ export async function packageApproved(c, report, delta = false) {
         })
         continue
       }
+      if (!checks.has(p.id)) checks.set(p.id, {})
+      const passed = (checks.get(p.id)[k] = [])
       for (const spec of deliverySpecs(p, k, c.platforms, c.rules)) {
         const platform = channels[spec.platform]?.name || '透明素材'
         report(`${sku} · ${shots[k].name} · ${platform}`)
-        const { blob, extension } = await derive(r.src, k, spec, r.processing)
+        let encoded
+        try {
+          encoded = await derive(r.src, k, spec, r.processing)
+        } catch (e) {
+          const failure = { sku, kind: k, platform, reason: (e.message || '文件预检失败').slice(0, 200) }
+          failures.push(failure)
+          omitted.push(failure)
+          continue
+        }
+        const { blob, extension } = encoded
+        passed.push({ signature: JSON.stringify(spec) })
         const path = `${spec.platform}/${sku}/${sku}_${k}.${extension}`
         const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())), (b) =>
           b.toString(16).padStart(2, '0'),
@@ -390,8 +443,10 @@ export async function packageApproved(c, report, delta = false) {
         })
       }
     }
+  if (!files.length && failures.length) return { count: 0, failures }
   if (!files.length) throw Error(delta ? '没有需要补交的文件' : '尚无定稿')
   const snapshot = {
+    ...scope,
     number,
     delta,
     revision: c.rules?.revision || 1,
@@ -404,6 +459,7 @@ export async function packageApproved(c, report, delta = false) {
     'manifest.json',
     JSON.stringify(
       {
+        ...scope,
         ruleVersion,
         number,
         delta,
@@ -417,5 +473,12 @@ export async function packageApproved(c, report, delta = false) {
       2,
     ),
   )
-  return { snapshot, blob: await zip.generateAsync({ type: 'blob' }), count: files.length, partial: omitted.length > 0 }
+  return {
+    snapshot,
+    blob: await zip.generateAsync({ type: 'blob' }),
+    count: files.length,
+    partial: omitted.length > 0,
+    failures,
+    checks,
+  }
 }

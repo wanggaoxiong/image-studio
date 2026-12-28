@@ -331,6 +331,80 @@ try {
   await click('仅导出变化文件')
   await page.getByText(/没有需要补交的文件/).waitFor({ timeout: 60000 })
   await shot('deliveries')
+  // SKU delivery scope applies to masters, actual platform files, checks and omissions.
+  await page.evaluate(() => {
+    window.holdConfirmation = true
+  })
+  const exportDialog = page.getByRole('dialog', { name: '导出定稿', exact: true })
+  await click('导出定稿 ZIP')
+  await exportDialog.getByRole('button', { name: '清空' }).click()
+  assert.ok(await exportDialog.locator('.sd-primary').isDisabled())
+  await click('仅当前款')
+  const chosenSku = await exportDialog.locator('label[data-selected=true] b').innerText()
+  await shot('sku-export')
+  await click('内部母图')
+  const internalDownload = page.waitForEvent('download')
+  await click('下载内部母图 ZIP')
+  const internal = await JSZip.loadAsync(await readFile(await (await internalDownload).path()))
+  const internalReport = JSON.parse(await internal.file('manifest.json').async('string'))
+  assert.equal(internalReport.purpose, 'internal')
+  assert.equal(internalReport.files.length, 4)
+  assert.ok(
+    internalReport.files.every(
+      (f) => f.sku === chosenSku && f.path.startsWith('internal-masters/') && internal.file(f.path),
+    ),
+  )
+  assert.ok(
+    (await internal.file(internalReport.files.find((f) => f.ai).path).async('nodebuffer')).includes(
+      'compositeWithTrainedAlgorithmicMedia',
+    ),
+  )
+  await click('导出定稿 ZIP')
+  await click('整套已定稿')
+  assert.equal(await exportDialog.locator('input:checked').count(), 2)
+  await click('仅当前款')
+  // Put a real dark pixel patch into just the first Shopify file before encoding.
+  await page.evaluate(() => {
+    const orig = HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      if (this.width === 2048 && args[1] === 'image/png') {
+        HTMLCanvasElement.prototype.toBlob = orig
+        const ctx = this.getContext('2d')
+        ctx.fillStyle = 'black'
+        ctx.fillRect(0, 0, 6, 6)
+      }
+      return orig.apply(this, args)
+    }
+  })
+  await click('预检并导出')
+  const blocked = page.getByRole('dialog', { name: '部分文件未通过预检' })
+  await blocked.getByText('主图边框不是纯白').waitFor({ timeout: 30000 })
+  await blocked.getByText(`${chosenSku} · 白底主图 · Shopify`).waitFor()
+  await shot('preflight')
+  const passing = page.waitForEvent('download')
+  await click('仅导出通过项 (6)')
+  const scoped = await JSZip.loadAsync(await readFile(await (await passing).path()))
+  const selected = JSON.parse(await scoped.file('manifest.json').async('string'))
+  assert.equal(selected.number, 4)
+  assert.deepEqual(selected.skus, [chosenSku])
+  assert.equal(selected.files.length, 6)
+  assert.ok(selected.files.every((f) => f.sku === chosenSku && scoped.file(f.path)))
+  assert.equal(scoped.file(`shopify/${chosenSku}/${chosenSku}_main.png`), null)
+  assert.deepEqual(selected.omitted, [
+    { sku: chosenSku, kind: 'main', platform: 'Shopify', reason: '主图边框不是纯白' },
+  ])
+  await page.getByText(/8 张定稿 · 1 份待预检/).waitFor()
+  await page.evaluate(() => {
+    window.holdConfirmation = false
+  })
+  const retry = page.waitForEvent('download', { timeout: 60000 })
+  await click('仅导出变化文件')
+  const retried = await JSZip.loadAsync(await readFile(await (await retry).path()))
+  const retryReport = JSON.parse(await retried.file('manifest.json').async('string'))
+  assert.deepEqual(
+    retryReport.files.map((f) => f.path),
+    [`shopify/${chosenSku}/${chosenSku}_main.png`],
+  )
   await click('套图工作台')
   await page.setViewportSize({ width: 760, height: 860 })
   await shot('compact')
@@ -343,6 +417,7 @@ try {
   const addView = page.waitForEvent('filechooser')
   await click('＋ 补充视角')
   await (await addView).setFiles([file('BOT-01__side.png')])
+  await page.getByLabel('视角 1', { exact: true }).selectOption('sole')
   await page.getByLabel('视角 2', { exact: true }).selectOption('side')
   await page.getByRole('checkbox', { name: /穿搭/ }).check()
   await page.getByRole('combobox', { name: '模特', exact: true }).selectOption('female')
@@ -397,6 +472,10 @@ try {
   assert.equal(await page.getByLabel('静物摄影方式').inputValue(), 'composite')
   await page.locator('.cm-settings details').first().locator('summary').click()
   await page.getByLabel('静物摄影方式').selectOption('edit')
+  await page.getByLabel('静物摄影方案').selectOption('outdoor')
+  await page.getByLabel('生活场景方案').selectOption('track')
+  await page.locator('.cm-designs').scrollIntoViewIfNeeded()
+  await shot('shot-designs')
   await page.locator('summary').filter({ hasText: '静物摄影 · 提示词' }).click()
   await page.getByLabel('静物摄影补充要求').fill('浅灰岩板，侧面柔光')
   const preview = await page.locator('details[open] .cm-prompt-preview').textContent()
@@ -413,7 +492,24 @@ try {
   assert.equal(edited.prompt, preview)
   assert.match(edited.prompt, /浅灰岩板，侧面柔光/)
   assert.match(edited.prompt, /鞋头弧度/)
-  assert.match(edited.prompt, /图2：侧面/)
+  assert.match(edited.prompt, /图1：侧面/)
+  assert.match(edited.prompt, /户外细纹石面/)
+  assert.deepEqual(
+    edited.images.map((f) => f.name),
+    ['product-side.png', 'product-sole.png'],
+  )
+  await click('对照素材 1 · 鞋底')
+  await page.getByText(/鞋底 · 辅助对照/).waitFor()
+  await click('对照素材 2 · 侧面')
+  await page.locator('.cm-director summary').click()
+  await click('对照原图审查')
+  await page.getByText('需核对轮廓').waitFor()
+  const multi = director.pop()
+  assert.equal(multi.images.length, 3)
+  assert.match(multi.description, /图3（最后一张）/)
+  assert.match(multi.description, /严禁出现人物/)
+  await page.locator('.cm-references').scrollIntoViewIfNeeded()
+  await shot('multi-angle')
   assert.ok(edited.expectedMaxTotalMicros > requests[0].expectedMaxTotalMicros)
   await page.getByRole('button', { name: '选择商标或细节位置' }).waitFor()
   await page.getByRole('button', { name: '选择商标或细节位置' }).press('ArrowRight')
@@ -429,11 +525,37 @@ try {
   await page.getByRole('button', { name: '撤销定稿' }).waitFor()
   assert.equal(requests.length, count + 1)
   await click('套图工作台')
+  await page.locator('summary').filter({ hasText: '生活场景 · 提示词' }).click()
+  await page.getByLabel('生活场景补充要求').fill('模特穿运动裤在街角迈步')
+  await page
+    .locator('.cm-designs')
+    .getByText(/忽略整条补充要求/)
+    .waitFor()
+  assert.doesNotMatch(
+    await page
+      .locator('details')
+      .filter({ has: page.getByLabel('生活场景补充要求') })
+      .locator('.cm-prompt-preview')
+      .innerText(),
+    /模特穿运动裤/,
+  )
+  await page.getByLabel('生活场景补充要求').fill('')
+  await click('生产矩阵')
+  await click('本款精简上架 · 3 图')
+  await page.getByRole('button', { name: '跟随任务单图位' }).waitFor()
+  await click('套图工作台')
+  assert.equal(await page.locator('.cm-gallery button').count(), 3)
+  await click('跟随任务单图位')
+  await page.locator('.cm-gallery button').nth(5).waitFor()
+  assert.equal(requests.length, count + 1)
   await page.locator('summary').filter({ hasText: '任务单 · 首批套图' }).click()
   await page.getByLabel('任务单名称').fill('鞋靴验收')
   await click('按方案新建')
   await page.getByText('从一件商品开始').waitFor()
   await shot('plans')
+  await page.getByRole('button', { name: /鞋靴精简上架/ }).click()
+  assert.equal(await page.getByRole('checkbox', { name: /白底主图|静物摄影|穿搭/, checked: true }).count(), 3)
+  assert.ok(!(await page.getByRole('checkbox', { name: /生活场景/ }).isChecked()))
   await page.getByRole('button', { name: /鞋靴上新/ }).click()
   assert.equal(await page.getByLabel('新商品分类').inputValue(), 'shoes')
   const shoeChooser = page.waitForEvent('filechooser')
@@ -759,7 +881,7 @@ try {
   assert.equal(edits.length, 11)
   assert.deepEqual(errors, [])
   console.log(
-    'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change, poster upgrade native alpha export, per-SKU storyboard, audit reload and custom shot export OK',
+    'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change, poster upgrade native alpha export, per-SKU storyboard, shot designs, multi-view review, scoped masters, partial preflight, delta retry and custom shot export OK',
   )
 } catch (e) {
   if (page) {

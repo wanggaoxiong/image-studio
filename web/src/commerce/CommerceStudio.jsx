@@ -1,7 +1,10 @@
 import { ConfirmProvider, useConfirm } from '../components/StudioDialog.jsx'
 import VisionSettings from '../components/VisionSettings.jsx'
 import ProofActions from './ProofActions.jsx'
-import { plans, planPatch, applicable } from '../../shared/commerce-plans.mjs'
+import ShotReferences from './ShotReferences.jsx'
+import ShotDesigns from './ShotDesigns.jsx'
+import { effectivePurpose, hasWearDirection } from '../../shared/commerce-prompts.mjs'
+import { plans, planPatch, applicable, shotPurpose } from '../../shared/commerce-plans.mjs'
 import React, { useState, useRef, useEffect } from 'react'
 import WorkflowModal from '../components/workflow/WorkflowModal.jsx'
 import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
@@ -27,6 +30,7 @@ import {
   emptyCommerce,
   newItem,
   photoFor,
+  primaryRefsFor,
   reviewKey,
   ruleVersion,
   shots,
@@ -35,7 +39,7 @@ import {
   updateResult,
   views,
 } from '../../shared/commerce.mjs'
-import { importPhoto, packageApproved } from './imaging.js'
+import { importPhoto, packageApproved, packageMasters } from './imaging.js'
 import { ReviewQueue, ReturnEditor } from './ReviewTools.jsx'
 import Director from './Director.jsx'
 import Storyboard from './Storyboard.jsx'
@@ -45,6 +49,7 @@ import { reviewRows } from '../../shared/commerce-review.mjs'
 import { remaining, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
 import Orders from './Orders.jsx'
 import Deliveries from './Deliveries.jsx'
+import ExportDialog, { PreflightReport } from './ExportDialog.jsx'
 import Inspection from './Inspection.jsx'
 import PhotoSettings from './PhotoSettings.jsx'
 import { readJob } from '../api.js'
@@ -82,6 +87,7 @@ export default function CommerceStudio(props) {
 function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, batch, projectName, context }) {
   const [published, setPublished] = useState(null)
   const [vision, setVision] = useState(null)
+  const [exportOpen, setExportOpen] = useState(null)
   const [visionOpen, setVisionOpen] = useState(false)
   const decide = useConfirm()
   const configureVision = !vision?.restricted && context.service?.canEdit !== false ? () => setVisionOpen(true) : null
@@ -159,6 +165,10 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
   const [compare, setCompare] = useState('pair')
   const result = p?.results[k],
     approved = list.filter((t) => t.state === 'approved')
+  const [inspection, setInspection] = useState(null)
+  const primary = p && photoFor(p, k)
+  const refKey = JSON.stringify([p?.id, k, primary?.id, result?.attempt])
+  const reference = (inspection?.key === refKey && p.photos.find((f) => f.id === inspection.id)) || primary
   const needsCheck = !!p && isEdit(p, k)
   const reviewId = result?.src ? JSON.stringify([result.attempt, reviewKey(c, p, k)]) : null
   const checked = reviewId !== null && verification === reviewId
@@ -198,9 +208,37 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
     setError('')
   }
   const change = (patch) => update({ items: c.items.map((row) => (row === p ? { ...p, ...patch } : row)) })
+  function changePhotos(photos) {
+    change({ photos, primaryRefs: primaryRefsFor(photos, p.primaryRefs) })
+  }
+  function referencePicker(review = false) {
+    return (
+      <ShotReferences
+        item={p}
+        kind={k}
+        selected={reference}
+        disabled={!canRun || locked || result?.state === 'approved'}
+        inspect={
+          review
+            ? (f) => {
+                setInspection({ key: refKey, id: f.id })
+                setCompare('pair')
+              }
+            : undefined
+        }
+        onChange={(id) => {
+          change({ primaryRefs: primaryRefsFor(p.photos, { ...p.primaryRefs, [k]: id }) })
+          verify(null)
+          setInspection(null)
+          setCompare('pair')
+        }}
+      />
+    )
+  }
   const focus = (id, key) => {
     if (mode !== 'review') setBatchFilter('')
     verify(null)
+    setInspection(null)
     select(id)
     choose(key)
     setMode('review')
@@ -273,6 +311,10 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
           c.style,
           specs,
           p.photos.map((f) => [f.id, f.view]),
+          p.primaryRefs?.[k],
+          p[k + 'Design'],
+          p.look,
+          p.modelType,
         ])}
         item={p}
         kind={k}
@@ -471,57 +513,46 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
   }
   const outstanding = pendingSpecs(c, approved)
   const book = c.deliveries || []
-  function deliver(delta = false) {
+  function deliver(ids, masters) {
+    const delta = exportOpen === 'delta'
+    setExportOpen(null)
+    if (!reviewer || busy || c.archived || (delta && readOnly)) return
     guard(async () => {
+      const single = ids.length === 1 && c.items.find((row) => row.id === ids[0])
+      const scope = single ? `${single.sku.trim()}-` : ids.length < c.items.length ? `${ids.length}SKU-` : ''
+      if (masters && !delta) {
+        const zip = await packageMasters(c, tell, ids)
+        saveBlob(zip.blob, `Commerce-internal-${scope}${Date.now()}.zip`)
+        tell(`已导出 ${zip.count} 张内部母图，未预检、未登记渠道交付`)
+        return
+      }
       await verifyRules()
-      if (c.items.some((row) => !list.some((t) => t.id === row.id)))
-        throw Error('有商品未配置适用图位，请先调整套图方案')
-      const partial = approved.length !== list.length
-      if (
-        partial &&
-        !(await decide({
-          title: '导出部分定稿',
-          message: `本次仅导出 ${approved.length} 张定稿母图的派生文件，${list.length - approved.length} 张未定稿将列入缺项清单。继续？`,
-        }))
-      )
-        return
-      if (
-        outstanding.length &&
-        !(await decide({
-          title: '确认交付预检',
-          submit: '预检并导出',
-          message:
-            `请确认以下渠道用途与要求（${outstanding.length} 份待预检），编码失败将阻止交付：\n` +
-            [
-              ...new Set(
-                outstanding.map(
-                  ({ spec: s }) => `${channels[s.platform]?.name || '素材库'} · ${s.role} · ${s.edge}px · ${s.review}`,
-                ),
-              ),
-            ].join('\n'),
-        }))
-      )
-        return
       if (book.length >= 100 && !readOnly) throw Error('已达 100 次交付记录，请归档并新建项目')
-      const zip = await packageApproved(c, tell, delta)
+      const zip = await packageApproved(c, tell, delta, ids)
+      if (zip.failures.length) {
+        const proceed = await decide({
+          title: zip.count ? '部分文件未通过预检' : '未通过交付预检',
+          content: <PreflightReport failures={zip.failures} count={zip.count} />,
+          submit: zip.count ? `仅导出通过项 (${zip.count})` : '知道了',
+        })
+        if (!proceed || !zip.count) return tell('未导出，未更新交付记录')
+      }
       await verifyRules()
       if (canRun) {
         const items = c.items.map((p) => {
+          if (!zip.checks.has(p.id)) return p
           const results = { ...p.results }
-          for (const t of approved.filter((t) => t.id === p.id))
-            results[t.k] = {
-              ...results[t.k],
-              checks: deliverySpecs(p, t.k, c.platforms, c.rules).map((spec) => ({ signature: JSON.stringify(spec) })),
-            }
+          for (const [kind, checks] of Object.entries(zip.checks.get(p.id)))
+            results[kind] = { ...results[kind], checks }
           return { ...p, results }
         })
         await persist({ ...c, items, deliveries: [...book, zip.snapshot] })
       }
       saveBlob(
         zip.blob,
-        `Commerce-V${zip.snapshot.number}-${delta ? 'delta-' : ''}${partial ? 'partial-' : ''}${Date.now()}.zip`,
+        `Commerce-V${zip.snapshot.number}-${scope}${delta ? 'delta-' : ''}${zip.partial ? 'partial-' : ''}${Date.now()}.zip`,
       )
-      tell(`已生成 ${zip.count} 个交付文件及清单${partial ? '（部分交付）' : ''}`)
+      tell(`已生成 ${zip.count} 个交付文件及清单${zip.partial ? '（部分交付）' : ''}`)
     })
   }
   const reopen = (value) =>
@@ -537,6 +568,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       tell('已使用原底片重新合成 · 未新增扣费，请重新审核')
     })
   }
+  const shotDesigns = p && <ShotDesigns order={c} item={p} kinds={kinds} change={change} disabled={!canRun || locked} />
   const newUpload = (
     <div className="cm-actions">
       <button className="cm-primary" disabled={!canRun || (!batch && !!p)} onClick={() => pick('new')}>
@@ -552,6 +584,16 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
   return (
     <WorkflowModal label="电商视觉中心" busy={busy} onClose={() => (zoom ? setZoom(false) : onClose())}>
       <div className="cm-shell">
+        {exportOpen && (
+          <ExportDialog
+            order={c}
+            list={list}
+            currentId={p?.id}
+            delta={exportOpen === 'delta'}
+            close={() => setExportOpen(null)}
+            submit={deliver}
+          />
+        )}
         {visionOpen && (
           <VisionSettings
             onClose={() => setVisionOpen(false)}
@@ -669,7 +711,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                         tell('')
                       }}
                     >
-                      <img src={row.photos[0].src} alt="" />
+                      <img src={photoFor(row, 'main').src} alt="" />
                       <span>
                         <b>{row.sku || '未命名商品'}</b>
                         <small>
@@ -828,7 +870,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                   ))}
                 </div>
                 <p>
-                  上传随拍、海报或多角度商品照，第一张作为主图。默认全套 AI 直出，确认费用后生成。
+                  上传随拍、海报或多角度商品照，按图位匹配主参考。默认全套 AI 直出，确认费用后生成。
                   <br />
                   不同商品请选「每图一款」，用文件名生成 SKU。
                 </p>
@@ -873,6 +915,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     )}
                   </section>
                 )}
+                {shotDesigns}
                 <p>选择任一单元格查看原图、成图和审核要求。</p>
                 <div className="cm-table">
                   <table>
@@ -931,19 +974,16 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                 <div className="cm-strip">
                   {p.photos.map((photo, i) => (
                     <div key={photo.id}>
-                      <button
-                        disabled={!canRun || locked || i === 0}
-                        onClick={() => change({ photos: [photo, ...p.photos.filter((f) => f !== photo)] })}
-                      >
+                      <div className="cm-photo" title={photo.name}>
                         <img src={photo.src} alt={photo.name} />
-                        {i ? '设为主图' : '主图'}
-                      </button>
+                        素材 {i + 1}
+                      </div>
                       <select
                         aria-label={`视角 ${i + 1}`}
                         disabled={!canRun || locked}
                         value={photo.view}
                         onChange={(e) =>
-                          change({ photos: p.photos.map((v) => (v === photo ? { ...v, view: e.target.value } : v)) })
+                          changePhotos(p.photos.map((v) => (v === photo ? { ...v, view: e.target.value } : v)))
                         }
                       >
                         {names(views)}
@@ -953,7 +993,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                           aria-label={`删除视角 ${i + 1}`}
                           className="cm-x"
                           disabled={!canRun || locked}
-                          onClick={() => change({ photos: p.photos.filter((f) => f !== photo) })}
+                          onClick={() => changePhotos(p.photos.filter((f) => f !== photo))}
                         >
                           ×
                         </button>
@@ -978,6 +1018,10 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                       p.feature,
                       p.color,
                       p.photos.map((f) => [f.id, f.view]),
+                      p.primaryRefs,
+                      p.stillDesign,
+                      p.sceneDesign,
+                      p.look,
                       c.platforms,
                       c.style,
                       choices,
@@ -1034,6 +1078,8 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     ))}
                   </select>
                 </label>
+                {shotDesigns}
+                {referencePicker()}
                 {director(false)}
                 <div className="cm-gallery">
                   {current.map((t) => (
@@ -1051,7 +1097,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                           {isHosted(t) ? '待同步' : labels[t.state]}
                         </small>
                       </div>
-                      {p.direction?.purposes?.[t.k] && <small>{p.direction.purposes[t.k]}</small>}
+                      {effectivePurpose(p, t.k) && <small>{effectivePurpose(p, t.k)}</small>}
                       <small>
                         {t.issue ||
                           (isNew(t) && !t.paused && unsupported(t)) ||
@@ -1112,6 +1158,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     )}
                   </div>
                 )}
+                {referencePicker(true)}
                 <div
                   data-dark={k === 'alpha' && darkMat}
                   className="cm-pair"
@@ -1128,8 +1175,11 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                       </>
                     ) : (
                       <>
-                        <small>参考原图 · {views[photoFor(p, k).view]}</small>
-                        <img src={photoFor(p, k).src} alt="参考原图" />
+                        <small>
+                          参考原图 · {views[reference.view]}
+                          {p.photos.length > 1 && (reference === primary ? ' · 主参考' : ' · 辅助对照')}
+                        </small>
+                        <img src={reference.src} alt="参考原图" />
                       </>
                     )}
                   </div>
@@ -1160,7 +1210,12 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                   <p key={note}>· {note}</p>
                 ))}
                 {result?.src && task.ai && task.state !== 'stale' && (
-                  <Inspection key={`${p.id}-${k}-${result.attempt}`} item={p} result={result} />
+                  <Inspection
+                    key={`${p.id}-${k}-${result.attempt}-${reference.id}`}
+                    item={p}
+                    result={result}
+                    reference={reference}
+                  />
                 )}
                 {result?.receipt && task.state !== 'todo' && (
                   <small>
@@ -1183,7 +1238,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                 </p>
                 <p>实际文件会重新编码校验。部分交付需确认缺项。</p>
                 {book.length > 0 && (
-                  <button disabled={!canReview || !approved.length} onClick={() => deliver(true)}>
+                  <button disabled={!canReview || !approved.length} onClick={() => setExportOpen('delta')}>
                     仅导出变化文件
                   </button>
                 )}
@@ -1209,12 +1264,19 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     <div className="cm-run-note">
                       <b>{processLabel(p, k, result)}</b>
                       {task.state === 'stale' && <p>下次生产：{processLabel(p, k)}</p>}
+                      {shotPurpose(p, k) && <p>图位核对 · {shotPurpose(p, k)}</p>}
                       {task.paused && <p>经济模式 · 已暂停模型调用</p>}
                       <p>
                         {categories[p.category]} · {plans[p.category + '-v1'].check}
                       </p>
                     </div>
-                    {p.direction?.purposes?.[k] && <p>分镜目的 · {p.direction.purposes[k]}</p>}
+                    {hasWearDirection(k, p[k + 'Brief']) ? (
+                      <p className="cm-danger">
+                        原分镜含穿搭描述，重新生产时仅采用无人场景设计。已有版本不会自动改动。
+                      </p>
+                    ) : (
+                      effectivePurpose(p, k) && <p>分镜目的 · {effectivePurpose(p, k)}</p>
+                    )}
                     {director(true)}
                     {result?.rework?.length > 0 && (
                       <details open>
@@ -1575,7 +1637,10 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     批量生产{planned.length ? ` (${planned.length})` : ''}
                   </button>
                 )}
-                <button disabled={!reviewer || busy || c.archived || !approved.length} onClick={() => deliver()}>
+                <button
+                  disabled={!reviewer || busy || c.archived || !approved.length}
+                  onClick={() => setExportOpen('full')}
+                >
                   导出定稿 ZIP
                 </button>
               </>
@@ -1587,7 +1652,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
             <button autoFocus onClick={() => setZoom(false)}>
               关闭对照
             </button>
-            <img src={photoFor(p, k).src} alt="原图放大" />
+            <img src={(compare === 'history' && result.previous?.src) || reference.src} alt="原图放大" />
             <img src={result.src} alt="母图放大" />
           </div>
         )}

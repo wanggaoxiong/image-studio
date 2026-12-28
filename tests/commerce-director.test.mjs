@@ -65,7 +65,8 @@ test('Director does not fall back to the image endpoint or retry invalid request
     { mode: 'other' },
     { images: [image] },
     { images: [image, 'https://images.invalid/x'] },
-    { mode: 'plan', images: [image, image, image, image] },
+    { mode: 'plan', images: Array(9).fill(image) },
+    { mode: 'review', images: Array(10).fill(image) },
   ])
     await assert.rejects(adviseCommerce({ ...input, ...patch }, env), { status: 400 })
   assert.equal(calls, 0)
@@ -111,10 +112,45 @@ test('Storyboard validates output shape, allowed slots and safety before present
     [...storyboard.frames, ...storyboard.frames],
     ['oops'],
     [{ ...storyboard.frames[0], kind: 'constructor' }],
+    [{ ...storyboard.frames[0], reference: 3 }],
+    [{ ...storyboard.frames[0], kind: 'still', design: 'city' }],
     [{ ...storyboard.frames[0], brief: 'a'.repeat(201) }],
     [{ ...storyboard.frames[0], brief: '博彩充值官网' }],
   ]) {
     answer = { ...storyboard, frames }
     await assert.rejects(plan(), { status: 422 })
   }
+})
+
+test('Multi-view comparison: the last image is the candidate; a wrong angle overrides a clear summary', async (t) => {
+  let sent,
+    answer = {
+      summary: '需调整',
+      evidence: '成图仅有外底',
+      brief: '以侧面全貌重拍',
+      verdict: 'clear',
+      criteria: { view: 'fix', structure: 'clear', detail: 'check' },
+    }
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    sent = JSON.parse(options.body)
+    return reply(answer)
+  })
+  const images = [image, image.replace('AA==', 'AQ=='), image.replace('AA==', 'Ag==')]
+  const result = await adviseCommerce({ ...input, images }, env)
+  assert.equal(result.verdict, 'fix')
+  assert.deepEqual(result.criteria, answer.criteria)
+  assert.match(sent.messages[0].content, /图3才是待审成图/)
+  assert.match(sent.messages[0].content, /静物或生活场景出现模特/)
+  assert.deepEqual(
+    sent.messages[1].content.slice(1).map((v) => v.image_url.url),
+    images,
+  )
+  delete answer.criteria
+  assert.equal((await adviseCommerce({ ...input, images: Array(9).fill(image) }, env)).verdict, 'check')
+  answer = {
+    ...storyboard,
+    video: '另拍落地动作',
+    frames: [{ ...storyboard.frames[0], kind: 'still', reference: 8, design: 'outdoor' }],
+  }
+  assert.deepEqual(await adviseCommerce({ ...input, mode: 'storyboard', images: Array(8).fill(image) }, env), answer)
 })

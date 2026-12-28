@@ -151,3 +151,25 @@ test('Audits checkpoint before dispatch, stop on failure or cancellation, and om
   assert.equal(reviewRows(flagged, '', '', 'flagged').length, 2)
   assert.equal(reviewGroups(flagged)[0].flagged, 2)
 })
+
+test('Adopting a board binds only matching designs and actual reference IDs; optional video is not a job', () => {
+  const c = order(),
+    p = c.items[0]
+  p.photos.unshift({ ...p.photos[0], id: 'runner', view: 'sole' })
+  const frame = { kind: 'still', design: 'outdoor', refId: 'photo', brief: '低机位侧面单鞋' }
+  const next = applyBoard(c, p.id, {
+    ...board,
+    video: '跟拍落地动作',
+    frames: [frame, { kind: 'scene', design: 'city', brief: '路面反光，无模特' }],
+  })
+  const saved = JSON.parse(JSON.stringify(next))
+  validateCommerce(saved)
+  assert.equal(saved.items[0].stillDesign, 'outdoor')
+  assert.equal(saved.items[0].sceneDesign, 'city')
+  assert.equal(saved.items[0].primaryRefs.still, 'photo')
+  assert.equal(saved.items[0].direction.video, '跟拍落地动作')
+  assert.deepEqual(saved.items[0].shotKinds, ['still', 'scene'])
+  assert.deepEqual(saved.items[1], c.items[1])
+  for (const patch of [{ refId: 'runner' }, { refId: 'unknown' }, { design: 'city' }, { brief: '模特穿运动服迈步' }])
+    assert.throws(() => applyBoard(c, p.id, { ...board, frames: [{ ...frame, ...patch }] }))
+})

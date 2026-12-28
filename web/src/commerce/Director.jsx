@@ -1,8 +1,9 @@
 import { useConfirm } from '../components/StudioDialog.jsx'
 import React, { useState } from 'react'
-import { goals, shots, verdicts } from '../../shared/commerce.mjs'
+import { goals, shots, verdicts, reviewCriteria } from '../../shared/commerce.mjs'
 import { currentAdvice, withAdvice } from '../../shared/commerce-direction.mjs'
-import { references, analyze } from './vision.js'
+import { analyze } from './vision.js'
+import { hasWearDirection } from '../../shared/commerce-prompts.mjs'
 
 export default function Director({
   item: p,
@@ -22,7 +23,6 @@ export default function Director({
     [goal, setGoal] = useState(p.direction?.goal || goals[0]),
     [intent, setIntent] = useState(''),
     [answer, setAnswer] = useState(review ? currentAdvice(order, p, k) : null)
-  const refs = references(p, k, mode)
   const reset = () => {
     if (!review) setAnswer(null)
   }
@@ -33,7 +33,7 @@ export default function Director({
           title: review ? '对照原图审查' : '策划当前图位',
           subtitle: model,
           submit: '开始分析',
-          message: `向独立多模态模型发送${review ? '参考图和成图' : refs.length + ' 张商品图'}的缩略图、商品信息和拍摄要求？供应商可能单独计费，不会自动生图或定稿。`,
+          message: `向独立多模态模型发送本款 ${p.photos.length} 张参考图${review ? '和 1 张当前成图' : ''}的缩略图、商品信息和拍摄要求？供应商可能单独计费，不会自动生图或定稿。`,
         }))
       )
         return
@@ -59,6 +59,16 @@ export default function Director({
               )}
               {answer.summary}
             </b>
+            {review &&
+              answer.criteria &&
+              Object.entries(reviewCriteria).map(([key, label]) => (
+                <div className="cm-row" key={key}>
+                  <small>{label}</small>
+                  <b className="cm-verdict" data-verdict={answer.criteria[key]}>
+                    {verdicts[answer.criteria[key]]}
+                  </b>
+                </div>
+              ))}
             <p>{answer.evidence}</p>
             {answer.feature && <p>候选卖点（待核实）：{answer.feature}</p>}
           </div>
@@ -111,8 +121,11 @@ export default function Director({
                 <small>
                   只替换本图的补充要求，原图保留。{review ? '退回后需手动重新生产。' : '候选卖点需人工核实后另填。'}
                 </small>
+                {hasWearDirection(k, answer.brief) && (
+                  <small className="cm-danger">此图位要求无人，请先修改穿搭描述。</small>
+                )}
                 <button
-                  disabled={disabled || !answer.brief.trim()}
+                  disabled={disabled || !answer.brief.trim() || hasWearDirection(k, answer.brief)}
                   onClick={async () => {
                     if (
                       await decide({

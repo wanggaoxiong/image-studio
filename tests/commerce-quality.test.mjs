@@ -331,3 +331,102 @@ test('Poster upgrade queues only the two failed local cutouts and center crop, n
   p.results.detail.state = 'approved'
   assert.deepEqual(directUpgrade(p, c.kinds), [])
 })
+
+test('Shoe hero routes by business angle even when the action/sole photo was first; legacy decisions survive', () => {
+  const p = item(),
+    c = { ...emptyCommerce(), kinds: ['main', 'still', 'wear'], items: [p] },
+    side = p.photos[0]
+  const sole = { ...side, id: 'runner', view: 'sole' },
+    front = { ...side, id: 'front', view: 'front' }
+  p.photos = [sole, side]
+  for (const photos of [
+    [sole, side],
+    [side, sole],
+  ]) {
+    const sku = { ...p, photos }
+    for (const k of ['main', 'still', 'alpha', 'scene', 'wear']) {
+      assert.equal(photoFor(sku, k), side)
+      assert.equal(referencePhotos(sku, { model: { model: 'single-image' } }, k)[0], side)
+    }
+    const refs = referencePhotos(sku, { model: { model: 'gpt-image-2.6-flare' } }, 'main')
+    assert.deepEqual(refs, [side, sole])
+    assert.match(shotPrompt(sku, 'main', '', refs), /图1：侧面.*图2：鞋底/)
+    assert.match(shotPrompt(sku, 'main', '', refs), /禁止以鞋底/)
+    assert.equal(photoFor(sku, 'sole'), sole)
+  }
+  for (const k of c.kinds) {
+    const fields = JSON.parse(recipe(p, k, c.style))
+    fields[4] = sole.id
+    fields[5] = sole.view
+    const legacy = JSON.stringify(fields)
+    p.results[k] = {
+      attempt: 'old',
+      recipe: legacy,
+      state: 'approved',
+      verified: true,
+      reviewKey: JSON.stringify([p.sku, p.name, legacy]),
+      src: 'blob://test/old.jpg',
+      sourceId: sole.id,
+    }
+  }
+  validateCommerce(c)
+  assert.ok(tasks(c).every((t) => t.state === 'approved'))
+  assert.equal(JSON.parse(beginAttempt(c, p.id, 'main', 'retry').items[0].results.main.recipe)[4], side.id)
+  p.primaryRefs = { main: side.id }
+  assert.deepEqual(
+    tasks(c).map((t) => t.state),
+    ['stale', 'approved', 'approved'],
+  )
+  p.primaryRefs = { main: sole.id }
+  assert.throws(() => validateCommerce(c))
+  p.primaryRefs = {}
+  p.photos.push(front)
+  assert.ok(tasks(c).every((t) => t.state === 'stale'))
+  p.primaryRefs = { main: front.id }
+  assert.equal(photoFor(p, 'main'), front)
+  assert.equal(photoFor(p, 'still'), side)
+  assert.equal(photoFor({ ...p, category: 'apparel' }, 'still'), front)
+  for (const view of ['sole', 'detail', 'action']) {
+    const row = { ...p, primaryRefs: {}, photos: [{ ...sole, view }] }
+    assert.match(tasks({ ...c, items: [row] })[0].issue, /完整商品/)
+  }
+})
+
+test('Still, lifestyle and try-on have distinct scene contracts and independent designs', () => {
+  const p = item(),
+    c = { ...emptyCommerce(), kinds: ['still', 'scene', 'wear'], items: [p] }
+  const prompt = (k) => shotPrompt(p, k, c.style, p.photos)
+  assert.match(prompt('still'), /户外细纹石面/)
+  assert.match(prompt('still'), /单鞋独立展示/)
+  assert.match(prompt('scene'), /使用地点和尺度/)
+  assert.match(prompt('wear'), /必须由成年模特穿戴/)
+  const before = c.kinds.map((k) => recipe(p, k, c.style))
+  p.stillDesign = 'studio'
+  assert.match(prompt('still'), /无缝哑光影棚/)
+  assert.notEqual(recipe(p, 'still', c.style), before[0])
+  assert.equal(recipe(p, 'scene', c.style), before[1])
+  p.sceneDesign = 'track'
+  assert.notEqual(recipe(p, 'scene', c.style), before[1])
+  assert.equal(recipe(p, 'wear', c.style), before[2])
+  assert.match(prompt('scene'), /田径场跑道/)
+  p.stillBlend = 'composite'
+  p.stillDesign = 'graphic'
+  assert.match(shotPrompt(p, 'still', c.style, []), /建筑光影/)
+  validateCommerce(c)
+  p.stillDesign = 'track'
+  assert.throws(() => validateCommerce(c))
+})
+
+test('Existing wear directions do not leak into empty lifestyle sets and library numbers remap to shot order', () => {
+  const p = item()
+  p.photos.unshift({ ...p.photos[0], id: 'running', view: 'sole' })
+  p.sceneBrief = '街角全身照。模特穿运动裤，侧向迈步。'
+  p.stillBrief = '沿用图2可见的材质与配色。'
+  const original = structuredClone(p)
+  for (const model of ['single-image', 'gpt-image-2.6-flare']) {
+    const prompt = (k) => shotPrompt(p, k, '', referencePhotos(p, { model: { model } }, k))
+    assert.doesNotMatch(prompt('scene'), /全身照|侧向迈步/)
+    assert.match(prompt('still'), /沿用图1可见的材质/)
+  }
+  assert.deepEqual(p, original)
+})

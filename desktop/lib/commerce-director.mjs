@@ -1,6 +1,14 @@
+import { existsSync } from 'node:fs'
 import { safeUpstreamFetch } from './ssrf-guard.mjs'
 import { assertSafeCreativeContent } from './content-safety.mjs'
 
+const { designs } = await import(
+  existsSync(new URL('../shared/commerce-plans.mjs', import.meta.url))
+    ? '../shared/commerce-plans.mjs'
+    : '../../web/shared/commerce-plans.mjs'
+)
+const shooting =
+  '静物 still 是商品近景，鞋靴只拍单鞋，可以户外自然光，不局限室内；生活场景 scene 是有明确使用环境的中景。两者必须无人、无肢体，景别和环境要有区别。只有穿搭 wear 才由成年模特穿戴。'
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
 }
@@ -9,15 +17,22 @@ const base =
 const prompts = {
   storyboard:
     base +
+    shooting +
     `根据商品图设计一套连贯但不重复的电商分镜，识别品类（shoes 鞋靴、apparel 服装、goods 家居日用；不确定用 unknown，登记品类仅供参考）。先判断购买者关心什么、哪些视觉证据能回答，再按目标和渠道排出 3–7 张。详情页强调辨识和购买疑虑，广告突出第一眼记忆点，品牌强调统一的用光与质感。
-只使用可选图位的英文键，每种最多一次。主图纯白无道具，透明素材无投影，特写不猜绘隐藏结构，穿搭只适用鞋服；卖点图只安排版式，不在指令中加入文案。候选卖点只写看得见的设计。鞋类锁定鞋带、侧标、外底分色与接触阴影；服装关注版型、印花和垂坠；家居关注尺度、反光和配件。每张指令独立可执行，明确角度、光线、构图、焦点和环境，遵守统一风格。返回 JSON：
-{"category":"shoes","summary":"受众、购买动机和叙事策略，最多160字","evidence":"图号与可见事实，区分待核实项，最多240字","feature":"一句设计卖点，最多48字，无依据留空","frames":[{"kind":"main","purpose":"本图解决的顾客疑虑或沟通目的，最多60字","brief":"给生图模型的拍摄要求，最多180字"}]}。`,
+只使用可选图位的英文键，每种最多一次。主图纯白无道具，透明素材无投影，特写不猜绘隐藏结构，穿搭只适用鞋服；卖点图只安排版式，不在指令中加入文案。候选卖点只写看得见的设计。鞋类锁定鞋带、侧标、外底分色与接触阴影；服装关注版型、印花和垂坠；家居关注尺度、反光和配件。每张指令独立可执行，明确角度、光线、构图、焦点和环境，遵守统一风格。
+鞋靴上架优先安排白底全貌 main、静物 still、模特上脚 wear。精简上架方案只排这三张。仅在能补充使用情境时增加 scene，不重复上脚。若有视频建议，仅用顶层 video 字段描述可另拍的一个短镜头（最多120字），不加入图片图位。still 和 scene 的分镜各用 design 字段选择对应可选设计的英文键。优先遵守已指定的设计，未指定时结合鞋款、受众和场景推荐，不冲突、不重复。
+逐张判断视角、主体完整度与用途，不依赖上传顺序。为每个图位选择一张最合适的主参考，reference 是从 1 开始的原图编号。鞋类主图优先单鞋外侧全貌，不用上脚、鞋底或海报局部；衣物主图优先正面全貌。鞋底照仅用于底纹或鞋底图，穿搭动作仅用于穿戴参考。指令写部位和视角，不提图号，生成时图片会重新排序。
+{"category":"shoes","summary":"受众、购买动机和叙事策略，最多160字","evidence":"图号与可见事实，区分待核实项，最多240字","feature":"一句设计卖点，最多48字，无依据留空","frames":[{"kind":"main","reference":1,"purpose":"本图解决的顾客疑虑或沟通目的，最多60字","brief":"给生图模型的拍摄要求，最多180字"}]}。`,
   plan:
     base +
-    '识别参考商品品类、颜色和可见设计，理解本次商业目标和顾客犹豫点；结合品类给当前图位设计具体角度、焦段、光线、视觉焦点、场景与构图。尊重指定图位和白底等硬性要求。返回 {"summary":"品类与意图","evidence":"可见事实及图号，区分推测","feature":"一句可见设计卖点，最多48字，证据不足留空","brief":"能直接给生图模型的拍摄补充指令，不加未经确认的文案，最多180字"}。',
+    shooting +
+    '识别参考商品品类、颜色和可见设计，理解本次商业目标和顾客犹豫点；结合品类给当前图位设计具体角度、焦段、光线、视觉焦点、场景与构图。图1为本图主参考，其余按视角分工补证。尊重指定图位和白底等硬性要求。返回 {"summary":"品类与意图","evidence":"可见事实及图号，区分推测","feature":"一句可见设计卖点，最多48字，证据不足留空","brief":"能直接给生图模型的拍摄补充指令，不写图号，不加未经确认的文案，最多180字"}。',
   review:
     base +
-    '图1是商品参考，图2是本次成图。对比本体结构、标识、颜色、文字、材质、阴影及拍摄目标。忽略合理角度和背景变化，指出有依据的异常部位、差异和影响。不能从预览推断真实尺寸、文件透明度、合规认证。无法辨识请明确写需人工复核，不要代替人定稿。verdict 只能是 fix（明确异常）、check（需复核）、clear（未见明显异常）。返回 {"verdict":"check","summary":"建议及原因","evidence":"具体位置、两图分别看到什么、哪些无法确认","brief":"仅修复问题的图像编辑指令，保留商品其余部分，最多180字；无需调整留空"}。',
+    shooting +
+    `只审核最后一张成图。图1是当前图位的主参考，其余原图按视角补证，不是其他候选成图。逐张核实可见事实，标注视角可能有误。先判构图是否符合业务图位、分镜和渠道要求，再比对结构与细节，不能只看背景。
+view：静物或生活场景出现模特、手脚、穿着效果，穿搭图无人穿戴，或场景、景别明确不符，判 fix。需要侧面全貌却给出鞋底特写、抬脚角度或残缺主体，必须判 fix，即使背景纯白。structure：核对轮廓、比例、部件数量。detail：比对标识、文字、材质、色块、阴影；鞋类尤其核实鞋带、侧标、前后掌橡胶分区、白色镂空、沟槽形状与底纹走向。只对比相同可见部位，不把合理透视变化或本图本就不应展示的背面当缺陷。可见底纹或分区被改画必须判 fix。原图冲突或关键证据不足判 check，不猜测。不可从预览推断尺寸、透明通道或认证。
+每项只用 fix（明确异常）、check（需复核）、clear（未见明显异常）。有异常优先纠正视角和实物，不得只建议换背景。不代替人定稿。返回 {"verdict":"check","criteria":{"view":"check","structure":"check","detail":"check"},"summary":"建议及原因","evidence":"逐项写原图编号、部位、成图差异与无法核实之处，最多420字","brief":"具体纠正指令，不写图号，保留其余真实部位，最多180字；无需调整留空"}。`,
 }
 const frameKinds = ['main', 'alpha', 'detail', 'feature', 'still', 'scene', 'wear', 'side', 'angle', 'back', 'sole']
 export const visionConfigured = (env = process.env) =>
@@ -36,7 +51,7 @@ export async function adviseCommerce(input, env = process.env) {
   if (
     !['plan', 'review', 'storyboard'].includes(mode) ||
     !Array.isArray(images) ||
-    (mode === 'review' ? images.length !== 2 : images.length < 1 || images.length > 3)
+    (mode === 'review' ? images.length < 2 || images.length > 9 : images.length < 1 || images.length > 8)
   )
     fail('请检查图位和参考图数量')
   const context = text(description, 4800, true)
@@ -67,7 +82,12 @@ export async function adviseCommerce(input, env = process.env) {
         body: JSON.stringify({
           model,
           messages: [
-            { role: 'system', content: prompts[mode] },
+            {
+              role: 'system',
+              content:
+                prompts[mode] +
+                (mode === 'review' ? `本次共 ${images.length - 1} 张原图，图${images.length}才是待审成图。` : ''),
+            },
             { role: 'user', content },
           ],
           response_format: { type: 'json_object' },
@@ -110,14 +130,37 @@ export async function adviseCommerce(input, env = process.env) {
     )
       fail('分镜的品类或图位数量有误，请检查模型输出。', 422)
     result.category = category
+    if (response.video) result.video = text(response.video, 140)
     result.frames = frames.map((frame) => {
       if (!frameKinds.includes(frame?.kind)) fail('分镜包含未知图位。', 422)
-      return { kind: frame.kind, purpose: text(frame.purpose, 80, true), brief: text(frame.brief, 200, true) }
+      const design = frame.design
+      if (design !== undefined && (typeof design !== 'string' || !Object.hasOwn(designs[frame.kind] || {}, design)))
+        fail('分镜的场景设计与图位不匹配。', 422)
+      const ref = frame.reference
+      if (ref !== undefined && (!Number.isInteger(ref) || ref < 1 || ref > images.length))
+        fail('分镜引用了不存在的参考图。', 422)
+      return {
+        kind: frame.kind,
+        ...(design ? { design } : {}),
+        ...(ref ? { reference: ref } : {}),
+        purpose: text(frame.purpose, 80, true),
+        brief: text(frame.brief, 200, true),
+      }
     })
     assertSafeCreativeContent(result.frames.flatMap((frame) => [frame.purpose, frame.brief]))
   } else {
+    if (mode === 'review') {
+      const verdict = (v) => (['fix', 'clear'].includes(v) ? v : 'check')
+      result.verdict = verdict(response.verdict)
+      if (response.criteria) {
+        result.criteria = Object.fromEntries(
+          ['view', 'structure', 'detail'].map((k) => [k, verdict(response.criteria[k])]),
+        )
+        const votes = [result.verdict, ...Object.values(result.criteria)]
+        result.verdict = votes.includes('fix') ? 'fix' : votes.includes('check') ? 'check' : 'clear'
+      } else if (images.length > 2 && result.verdict === 'clear') result.verdict = 'check'
+    }
     result.brief = text(response.brief ?? '', 200, mode === 'plan' || response.verdict === 'fix')
-    if (mode === 'review') result.verdict = ['fix', 'clear'].includes(response.verdict) ? response.verdict : 'check'
   }
   assertSafeCreativeContent(Object.values(result))
   return result

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { orderId, orderName } from '../../shared/commerce-orders.mjs'
-import { shots, tasks, verdicts } from '../../shared/commerce.mjs'
+import { shots, tasks, verdicts, photoFor } from '../../shared/commerce.mjs'
 import { reviewGroups, reviewRows } from '../../shared/commerce-review.mjs'
 
 export function ReviewQueue({ order, switchJob, list, focus, selected, busy, labels, batch, selectBatch }) {
@@ -88,7 +88,16 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
               changeGroup(g.id, batch, 'all')
             }}
           >
-            <img alt="" loading="lazy" src={order.items.find((o) => o.id === g.id).photos[0].src} />
+            <img
+              alt=""
+              loading="lazy"
+              src={
+                photoFor(
+                  order.items.find((o) => o.id === g.id),
+                  'main',
+                ).src
+              }
+            />
             <b>{g.sku}</b>
             <small>
               <span>{g.review} 待审</span> ·{' '}
@@ -136,7 +145,7 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
               aria-pressed={selected === t}
               onClick={() => focus(t.id, t.k)}
             >
-              <img loading="lazy" alt="" src={item.results[t.k]?.src || item.photos[0].src} />
+              <img loading="lazy" alt="" src={item.results[t.k]?.src || photoFor(item, t.k).src} />
               <span>
                 <b>{shots[t.k].name}</b>
                 <small data-state={t.state}>{t.issue || labels[t.state]}</small>

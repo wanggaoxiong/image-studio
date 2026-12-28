@@ -20,19 +20,23 @@ export default function Deliveries({ book, canRun, busy, save }) {
           <article key={d.number} className="cm-card">
             <div className="cm-row">
               <h3>
-                V{d.number} · {d.delta ? '差异补交' : d.omitted.length ? '部分交付' : '完整交付'} · {d.files.length} 份
+                V{d.number} ·{' '}
+                {d.delta ? '差异补交' : d.omitted.length ? '部分交付' : d.skus ? '指定商品交付' : '完整交付'} ·{' '}
+                {d.files.length} 份
               </h3>
               <b>{deliveryLabels[d.status]}</b>
             </div>
+            {d.skus && <p>指定 SKU：{d.skus.join('、')}</p>}
             <p>
               渠道规则 r{d.revision} ·{' '}
               {d.events.map((e) => `${deliveryLabels[e.status]} ${new Date(e.at).toLocaleString()}`).join(' → ')}
             </p>
             <details>
-              <summary>查看文件与缺项（{d.omitted.length} 张未交）</summary>
+              <summary>查看文件与缺项（{d.omitted.length} 项未交）</summary>
               {d.omitted.map((f, i) => (
                 <p key={i}>
-                  {f.sku} / {shots[f.kind]?.name || f.kind} · {f.reason}
+                  {f.sku} / {shots[f.kind]?.name || f.kind}
+                  {f.platform && ` · ${f.platform}`} · {f.reason}
                 </p>
               ))}
               {d.files.map((f) => (

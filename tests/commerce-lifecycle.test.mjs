@@ -103,9 +103,11 @@ test('Industry plans pin a real detail requirement and exclude inapplicable shot
     p.results = {}
     validateCommerce(c)
     assert.ok(c.kinds.includes(plan.sample))
-    assert.equal(tasks(c).find((t) => t.k === 'detail').issue, '')
-    p.detailBlend = 'local'
-    assert.match(tasks(c).find((t) => t.k === 'detail').issue, /细节/)
+    if (plan.kinds.includes('detail')) {
+      assert.equal(tasks(c).find((t) => t.k === 'detail').issue, '')
+      p.detailBlend = 'local'
+      assert.match(tasks(c).find((t) => t.k === 'detail').issue, /细节/)
+    } else assert.deepEqual(plan.kinds, ['main', 'still', 'wear'])
     const rows = tasks({ ...c, kinds: ['wear', 'sole', 'main'] })
     assert.equal(rows.length, plan.category === 'goods' ? 1 : plan.category === 'apparel' ? 2 : 3)
   }
@@ -206,4 +208,46 @@ test('Shared workspace handoff persists exactly one decision and checks project 
     store.loadWebProject('maker', input.id, 'team').workspace.commerce.items[0].results.main.state,
     'approved',
   )
+})
+
+test('A scoped full delivery supersedes only its selected SKUs, not the entire delta baseline', () => {
+  const file = (sku, kind) => ({
+    sku,
+    path: `${sku}/${kind}`,
+    hash: 'f'.repeat(64),
+    attempt: 'run',
+    role: '副图',
+    check: 'confirm',
+    bytes: 4000,
+  })
+  const d = {
+    number: 1,
+    delta: false,
+    revision: 1,
+    status: 'exported',
+    events: [{ status: 'exported', at: 'date' }],
+    files: [file('A', 'main'), file('A', 'still'), file('B', 'main')],
+    omitted: [],
+  }
+  const next = {
+    ...d,
+    number: 2,
+    skus: ['A'],
+    files: [file('A', 'still')],
+    omitted: [{ sku: 'A', kind: 'main', platform: 'Shopify', reason: '主图边框不是纯白' }],
+  }
+  assert.ok(validateDeliveries([d, next]))
+  for (const patch of [
+    { skus: [] },
+    { skus: ['A', 'A'] },
+    { skus: ['B'] },
+    { files: [file('B', 'main')] },
+    { omitted: [{ ...next.omitted[0], sku: 'B' }] },
+  ])
+    assert.ok(!validateDeliveries([d, { ...next, ...patch }]))
+  const last = baseline([d, next])
+  assert.ok(last.has('B/main'))
+  assert.ok(!last.has('A/main'))
+  assert.equal(last.get('A/still'), next.files[0])
+  assert.ok(baseline([d, { ...next, delta: true }]).has('A/main'))
 })

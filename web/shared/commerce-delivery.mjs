@@ -10,7 +10,11 @@ export function advanceDelivery(snapshot, status, at = new Date().toISOString())
 export function baseline(snapshots = []) {
   const last = new Map()
   for (const delivery of snapshots) {
-    if (!delivery.delta) last.clear()
+    if (!delivery.delta) {
+      // A full package for one SKU does not supersede the rest of the order.
+      if (!delivery.skus) last.clear()
+      else for (const [path, file] of last) if (delivery.skus.includes(file.sku)) last.delete(path)
+    }
     for (const f of delivery.files) {
       if (delivery.status === 'returned') last.delete(f.path)
       else last.set(f.path, f)
@@ -28,6 +32,12 @@ export function validateDeliveries(list) {
     (d, i) =>
       d?.number === i + 1 &&
       typeof d.delta === 'boolean' &&
+      (d.skus === undefined ||
+        (Array.isArray(d.skus) &&
+          d.skus.length > 0 &&
+          d.skus.length <= 50 &&
+          new Set(d.skus).size === d.skus.length &&
+          d.skus.every((s) => text(s, 60)))) &&
       Number.isSafeInteger(d.revision) &&
       d.revision > 0 &&
       statuses.includes(d.status) &&
@@ -45,6 +55,7 @@ export function validateDeliveries(list) {
       d.files.every(
         (f) =>
           text(f?.path, 260) &&
+          (!d.skus || d.skus.includes(f.sku)) &&
           text(f.hash, 64) &&
           /^[a-f0-9]{64}$/.test(f.hash) &&
           text(f.attempt, 80) &&
@@ -54,7 +65,14 @@ export function validateDeliveries(list) {
           f.bytes > 0,
       ) &&
       Array.isArray(d.omitted) &&
-      d.omitted.length <= 700 &&
-      d.omitted.every((f) => text(f?.sku, 60) && text(f.kind, 40) && text(f.reason, 200)),
+      d.omitted.length <= 2000 &&
+      d.omitted.every(
+        (f) =>
+          text(f?.sku, 60) &&
+          (!d.skus || d.skus.includes(f.sku)) &&
+          (f.platform === undefined || text(f.platform, 60)) &&
+          text(f.kind, 40) &&
+          text(f.reason, 200),
+      ),
   )
 }

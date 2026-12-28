@@ -1,6 +1,6 @@
 import React from 'react'
 import { modelProblem, referencePhotos, shotPrompt } from './production.js'
-import { productionModes, selectedMode, isEdit, isScene, looks, models, shots } from '../../shared/commerce.mjs'
+import { productionModes, selectedMode, isEdit, isScene, models, shots } from '../../shared/commerce.mjs'
 const options = (map) =>
   Object.entries(map).map(([key, label]) => (
     <option key={key} value={key}>
@@ -90,12 +90,6 @@ export default function PhotoSettings({ item: p, kinds, change, disabled, style,
                 模特
                 <select value={p.modelType || 'any'} onChange={(e) => change({ modelType: e.target.value })}>
                   {options(models)}
-                </select>
-              </label>
-              <label>
-                穿搭方案
-                <select value={p.look || 'default'} onChange={(e) => change({ look: e.target.value })}>
-                  {options(looks)}
                 </select>
               </label>
             </>

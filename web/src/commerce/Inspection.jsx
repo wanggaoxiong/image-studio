@@ -10,8 +10,8 @@ function samples(canvas, size) {
   ctx.drawImage(canvas, 0, 0, size, size)
   return ctx.getImageData(0, 0, size, size).data
 }
-async function compare(p, result) {
-  const ref = await prepareSubject({ ...p, alphaBlend: 'local' }, 'alpha'),
+async function compare(p, result, reference) {
+  const ref = await prepareSubject({ ...p, alphaBlend: 'local' }, 'alpha', reference),
     out = await readImage(result.src)
   const box = ref.bounds,
     size = Math.max(box.width, box.height) / 0.9
@@ -49,7 +49,7 @@ async function compare(p, result) {
     )
   return { cut, aligned, fit }
 }
-export default function Inspection({ item, result }) {
+export default function Inspection({ item, result, reference }) {
   const [data, setData] = useState(),
     [at, point] = useState([256, 256]),
     [patch, setPatch] = useState(null)
@@ -58,7 +58,7 @@ export default function Inspection({ item, result }) {
     right = useRef()
   useEffect(() => {
     let live = true
-    compare(item, result)
+    compare(item, result, reference)
       .catch(() => null)
       .then((value) => {
         if (live) setData(value)
@@ -66,7 +66,7 @@ export default function Inspection({ item, result }) {
     return () => {
       live = false
     }
-  }, [result.src, item.photos, item.tolerance, item.protectLight, item.removeShadow, item.category])
+  }, [result.src, reference, item.photos, item.tolerance, item.protectLight, item.removeShadow, item.category])
   useEffect(() => {
     if (!data) return
     const [x, y] = at,

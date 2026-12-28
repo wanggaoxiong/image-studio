@@ -1,4 +1,4 @@
-import { plans, applicable, requirement } from './commerce-plans.mjs'
+import { plans, applicable, requirement, designs } from './commerce-plans.mjs'
 import { validateDeliveries } from './commerce-delivery.mjs'
 // These are Studio delivery presets, not a claim that a marketplace accepts an item.
 export const ruleVersion = 'commerce-1'
@@ -53,6 +53,7 @@ export function cleanRules(input) {
 export const categories = { goods: '家居日用', shoes: '鞋靴', apparel: '服装' }
 export const goals = ['商品详情 · 帮助判断实物', '广告点击 · 突出第一眼记忆点', '品牌形象 · 建立系列风格']
 export const verdicts = { fix: '建议返工', check: '需复核', clear: '未见明显异常' }
+export const reviewCriteria = { view: '图位与视角', structure: '主体结构', detail: '实物细节' }
 export const itemKinds = (c, p) => (p.shotKinds || c.kinds).filter((k) => applicable(p, k))
 export const views = {
   front: '正面',
@@ -61,6 +62,7 @@ export const views = {
   back: '背面',
   detail: '细节',
   sole: '鞋底',
+  action: '穿搭动作',
   other: '其他',
 }
 export const looks = {
@@ -78,7 +80,7 @@ export const shots = {
   alpha: { name: '透明底图', note: 'PNG · 品牌素材' },
   detail: { name: '细节特写', note: '细节实拍或中心裁切' },
   feature: { name: '卖点图', note: '仅排版已确认文案' },
-  still: { name: '静物摄影', note: 'AI 影棚 · 原商品合成', ai: 'generate' },
+  still: { name: '静物摄影', note: 'AI 静物背景 · 原商品合成', ai: 'generate' },
   scene: { name: '生活场景', note: 'AI 环境 · 原商品合成', ai: 'generate' },
   wear: { name: '穿搭 / 上脚', note: 'AI 示意 · 须核实款式', ai: 'edit' },
   side: { name: '侧面视图', view: 'side', note: '使用已标注的侧面图' },
@@ -212,6 +214,7 @@ export function validateCommerce(c, nested = false) {
           !validText(p.direction.intent, 300) ||
           !validText(p.direction.summary, 240) ||
           !validText(p.direction.evidence, 500) ||
+          (p.direction.video !== undefined && !validText(p.direction.video, 140)) ||
           !p.direction.purposes ||
           typeof p.direction.purposes !== 'object' ||
           Array.isArray(p.direction.purposes) ||
@@ -229,6 +232,9 @@ export function validateCommerce(c, nested = false) {
       (p.removeShadow !== undefined && typeof p.removeShadow !== 'boolean') ||
       (p.ground !== undefined && (!Number.isInteger(p.ground) || p.ground < 60 || p.ground > 94)) ||
       (p.look !== undefined && !Object.keys(looks).includes(p.look)) ||
+      Object.entries(designs).some(
+        ([k, choices]) => p[k + 'Design'] !== undefined && !Object.keys(choices).includes(p[k + 'Design']),
+      ) ||
       (p.modelType !== undefined && !Object.keys(models).includes(p.modelType)) ||
       !Number.isInteger(p.tolerance) ||
       p.tolerance < 0 ||
@@ -255,6 +261,16 @@ export function validateCommerce(c, nested = false) {
         fail()
       photoIds.add(photo.id)
     }
+    if (
+      p.primaryRefs !== undefined &&
+      (!p.primaryRefs ||
+        typeof p.primaryRefs !== 'object' ||
+        Array.isArray(p.primaryRefs) ||
+        Object.entries(p.primaryRefs).some(
+          ([k, id]) => !Object.hasOwn(shots, k) || !p.photos.some((f) => f.id === id && canLead(k, f)),
+        ))
+    )
+      fail()
     for (const [k, current] of Object.entries(p.results)) {
       if (!Object.hasOwn(shots, k) || !current) fail()
       const versions = current.previous == null ? [current] : [current, current.previous]
@@ -293,6 +309,12 @@ export function validateCommerce(c, nested = false) {
             !validText(a.summary, 240) ||
             !validText(a.evidence, 500) ||
             !validText(a.brief, 200) ||
+            (a.criteria !== undefined &&
+              (!a.criteria ||
+                Object.keys(a.criteria).length !== 3 ||
+                Object.keys(reviewCriteria).some(
+                  (key) => typeof a.criteria[key] !== 'string' || !Object.hasOwn(verdicts, a.criteria[key]),
+                ))) ||
             !validText(a.key, 16384) ||
             !validText(a.at, 40))
         )
@@ -318,18 +340,38 @@ export function skuProblem(items, p) {
     return 'SKU 重复，请修改后继续'
   return ''
 }
+// A detail, sole or action shot is evidence, not a catalogue silhouette.
+export function canLead(k, photo) {
+  if (shots[k].view) return photo.view === shots[k].view
+  if (k === 'detail') return true
+  if (k === 'wear' && photo.view === 'action') return true
+  return !['sole', 'detail', 'action'].includes(photo.view)
+}
+export function primaryRefsFor(photos, refs = {}) {
+  return Object.fromEntries(Object.entries(refs).filter(([k, id]) => photos.some((f) => f.id === id && canLead(k, f))))
+}
+export function orderedPhotos(p, k) {
+  const full = p.category === 'shoes' ? ['side', 'angle', 'front'] : ['front', 'angle', 'side']
+  const target = shots[k].view || (k === 'detail' ? 'detail' : null)
+  const priority = [target, ...full, 'other', 'back', 'action', 'detail', 'sole']
+  const rank = (f) => (f.id === p.primaryRefs?.[k] && canLead(k, f) ? -1 : priority.indexOf(f.view))
+  // Stable ties only: never rearrange the uploaded photos or other slots.
+  return [...p.photos].sort((a, b) => rank(a) - rank(b))
+}
 export function photoFor(p, k) {
-  const view = shots[k].view || (k === 'detail' ? 'detail' : null)
-  return (view && p.photos.find((photo) => photo.view === view)) || p.photos[0]
+  return orderedPhotos(p, k)[0]
 }
 export function recipe(p, k, style) {
+  return recipeWithPhoto(p, k, style, photoFor(p, k))
+}
+function recipeWithPhoto(p, k, style, photo) {
   const fields = [
     ruleVersion,
     k,
     p.category,
     p.color,
-    photoFor(p, k).id,
-    photoFor(p, k).view,
+    photo.id,
+    photo.view,
     k === 'wear' ? p.photos.map((f) => [f.id, f.view]) : k === 'detail' ? null : p.tolerance,
     k === 'feature' ? p.feature : null,
     aiMode(p, k) ? [isScene(k) || k === 'wear' || k === 'feature' ? style : '', p.name] : null,
@@ -347,7 +389,20 @@ export function recipe(p, k, style) {
     fields.push([p.look || 'default', p.modelType || 'any'])
   if (isEdit(p, k) && p[`${k}Brief`]?.trim()) fields.push(['brief', p[`${k}Brief`].trim()])
   if (aiMode(p, k) && aiEdge(p) !== 1024) fields.push(['edge', aiEdge(p)])
+  if (p.primaryRefs?.[k]) fields.push(['pinned', photo.id])
+  if (isScene(k) && p[k + 'Design']) fields.push(['design', p[k + 'Design']])
   return JSON.stringify(fields)
+}
+// Keep previously billed multi-image edits and decisions valid only if every
+// original recipe field still matches. New attempts always use the new routing.
+export function matchingSource(p, k, style) {
+  const saved = p.results[k]?.recipe
+  const primary = photoFor(p, k)
+  if (saved === recipeWithPhoto(p, k, style, primary)) return primary
+  if (!isEdit(p, k) || p.primaryRefs?.[k] || p.photos.length < 2) return null
+  const view = shots[k].view || (k === 'detail' ? 'detail' : null)
+  const legacy = p.photos.find((f) => f.view === view) || p.photos[0]
+  return legacy !== primary && saved === recipeWithPhoto(p, k, style, legacy) ? legacy : null
 }
 // Reusing a previously billed background is allowed only for local placement changes.
 export function canRecompose(p, k, style) {
@@ -383,6 +438,7 @@ export function shotIssue(p, k) {
   if (k === 'sole' && p.category !== 'shoes') return '仅适用于鞋靴'
   if (k === 'feature' && !p.feature.trim()) return '请填写商品卖点'
   if (k === 'wear' && p.category === 'goods') return '穿搭仅适用于鞋靴与服装'
+  if (!p.photos.some((f) => canLead(k, f))) return '缺少完整商品视角，请补充全貌照或核对视角标注'
   return ''
 }
 export function stateFor(c, p, k) {
@@ -390,7 +446,7 @@ export function stateFor(c, p, k) {
   if (!r) return 'todo'
   if (['uncertain', 'running'].includes(r.state)) return r.state
   if (r.state === 'rejected') return 'rejected'
-  if (r.recipe !== recipe(p, k, c.style)) return r.state === 'failed' ? 'todo' : 'stale'
+  if (!matchingSource(p, k, c.style)) return r.state === 'failed' ? 'todo' : 'stale'
   if (r.state === 'approved' && (requirement(c, p, k) || shotIssue(p, k) || (isEdit(p, k) && r.verified !== true)))
     return 'review'
   if (r.state === 'approved' && (!reviewMatches(c, p, k, r.reviewKey) || skuProblem(c.items, p))) return 'review'
@@ -416,7 +472,7 @@ export function tasks(c, items = c.items) {
 export function groupViews(photos, existing, category) {
   const groups = new Map()
   for (const photo of photos) {
-    const match = /^(.+)__(front|angle|side|back|detail|sole|other)\.[^.]+$/i.exec(photo.name)
+    const match = /^(.+)__(front|angle|side|back|detail|sole|action|other)\.[^.]+$/i.exec(photo.name)
     if (!match) throw Error('分组导入请按 SKU__front.jpg、SKU__side.jpg 等命名')
     const [, sku, view] = match
     if (!groups.has(sku)) groups.set(sku, [])
@@ -463,7 +519,12 @@ export function deliverySpecs(p, k, platforms, rules = defaultRules()) {
   })
 }
 export function reviewKey(c, p, k) {
-  return JSON.stringify([p.sku, p.name, recipe(p, k, c.style)])
+  const current = p.results[k]
+  return JSON.stringify([
+    p.sku,
+    p.name,
+    current && matchingSource(p, k, c.style) ? current.recipe : recipe(p, k, c.style),
+  ])
 }
 function reviewMatches(c, p, k, key) {
   const expected = reviewKey(c, p, k)
