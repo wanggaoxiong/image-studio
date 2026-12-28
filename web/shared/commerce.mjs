@@ -58,6 +58,16 @@ export const views = {
   sole: '鞋底',
   other: '其他',
 }
+export const looks = {
+  default: '自然展示',
+  sport: '户外运动 · 慢跑定格',
+  street: '街头通勤 · 自然迈步',
+  studio: '纯色影棚 · 静态侧身',
+}
+export const models = { any: '不限', female: '成年女性', male: '成年男性' }
+export const isScene = (k) => k === 'scene' || k === 'still'
+export const isEdit = (p, k) => k === 'wear' || (isScene(k) && p[`${k}Blend`] === 'edit')
+export const aiEdge = (p) => p.aiEdge ?? 1024
 export const shots = {
   main: { name: '白底主图', note: '保留商品 · 居中排版' },
   alpha: { name: '透明底图', note: 'PNG · 品牌素材' },
@@ -66,6 +76,10 @@ export const shots = {
   still: { name: '静物摄影', note: 'AI 影棚 · 原商品合成', ai: 'generate' },
   scene: { name: '生活场景', note: 'AI 环境 · 原商品合成', ai: 'generate' },
   wear: { name: '穿搭 / 上脚', note: 'AI 示意 · 须核实款式', ai: 'edit' },
+  side: { name: '侧面实拍', view: 'side', note: '使用已标注的侧面图' },
+  angle: { name: '斜侧实拍', view: 'angle', note: '使用已标注的斜侧图' },
+  back: { name: '背面实拍', view: 'back', note: '使用已标注的背面图' },
+  sole: { name: '鞋底实拍', view: 'sole', note: '只使用鞋底实拍' },
 }
 export function emptyCommerce() {
   return {
@@ -86,6 +100,8 @@ export function newItem(sku, photos, category = 'goods') {
     color: '',
     feature: '',
     tolerance: 28,
+    // Only new SKUs opt into reference-based scene generation. Missing fields mean legacy composite.
+    sceneBlend: 'edit',
     results: {},
   }
 }
@@ -122,6 +138,14 @@ export function validateCommerce(c) {
       !validText(p.feature, 48) ||
       typeof p.category !== 'string' ||
       !Object.hasOwn(categories, p.category) ||
+      ![undefined, 'composite', 'edit'].includes(p.sceneBlend) ||
+      ![undefined, 'composite', 'edit'].includes(p.stillBlend) ||
+      ['scene', 'still', 'wear'].some((k) => p[`${k}Brief`] !== undefined && !validText(p[`${k}Brief`], 200)) ||
+      ![undefined, 1024, 2048].includes(p.aiEdge) ||
+      (p.removeShadow !== undefined && typeof p.removeShadow !== 'boolean') ||
+      (p.ground !== undefined && (!Number.isInteger(p.ground) || p.ground < 60 || p.ground > 94)) ||
+      (p.look !== undefined && !Object.keys(looks).includes(p.look)) ||
+      (p.modelType !== undefined && !Object.keys(models).includes(p.modelType)) ||
       !Number.isInteger(p.tolerance) ||
       p.tolerance < 0 ||
       p.tolerance > 100 ||
@@ -162,6 +186,10 @@ export function validateCommerce(c) {
         if (completed ? !image(r.src) : r.src != null) fail()
         if (r.state === 'uncertain' && !shots[k].ai) fail()
         if (r.notes != null && (!Array.isArray(r.notes) || r.notes.some((n) => !validText(n, 200)))) fail()
+        if (r.processing != null && !['composite', 'edit', 'wear', 'local'].includes(r.processing)) fail()
+        if (r.modelEdge != null && (!Number.isInteger(r.modelEdge) || r.modelEdge <= 0 || r.modelEdge > 32768)) fail()
+        if (r.verified != null && typeof r.verified !== 'boolean') fail()
+        if (r.reused != null && typeof r.reused !== 'boolean') fail()
         if (r.model != null && !validText(r.model, 512)) fail()
         if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
         if (r.reviewKey != null && !validText(r.reviewKey, 16384)) fail()
@@ -183,10 +211,11 @@ export function skuProblem(items, p) {
   return ''
 }
 export function photoFor(p, k) {
-  return (k === 'detail' && p.photos.find((photo) => photo.view === 'detail')) || p.photos[0]
+  const view = shots[k].view || (k === 'detail' ? 'detail' : null)
+  return (view && p.photos.find((photo) => photo.view === view)) || p.photos[0]
 }
 export function recipe(p, k, style) {
-  return JSON.stringify([
+  const fields = [
     ruleVersion,
     k,
     p.category,
@@ -196,13 +225,62 @@ export function recipe(p, k, style) {
     k === 'wear' ? p.photos.map((f) => [f.id, f.view]) : k === 'detail' ? null : p.tolerance,
     k === 'feature' ? p.feature : null,
     shots[k].ai ? [style, p.name] : null,
-  ])
+  ]
+  // Keep beta.1 recipes byte-identical for default settings, including jobs in flight.
+  if (isScene(k) && isEdit(p, k)) {
+    fields[6] = p.photos.map((f) => [f.id, f.view])
+    fields.push('edit')
+  } else if (k !== 'wear' && k !== 'detail') {
+    if (p.category === 'shoes' && p.removeShadow === false) fields.push('keep-shadow')
+    if (isScene(k) && p.ground != null) fields.push(['ground', p.ground])
+  }
+  if (k === 'wear' && ((p.look || 'default') !== 'default' || (p.modelType || 'any') !== 'any'))
+    fields.push([p.look || 'default', p.modelType || 'any'])
+  if (isEdit(p, k) && p[`${k}Brief`]?.trim()) fields.push(['brief', p[`${k}Brief`].trim()])
+  if (shots[k].ai && aiEdge(p) !== 1024) fields.push(['edge', aiEdge(p)])
+  return JSON.stringify(fields)
+}
+// Reusing a previously billed background is allowed only for local placement changes.
+export function canRecompose(p, k, style) {
+  const r = p.results[k]
+  if (!isScene(k) || isEdit(p, k) || !r?.src || !validId(r.receipt?.jobId) || r.processing === 'edit') return false
+  try {
+    const fields = JSON.parse(r.recipe)
+    return (
+      Array.isArray(fields) &&
+      typeof fields[6] === 'number' &&
+      fields.slice(9).every((v) => v !== 'edit') &&
+      recipe(
+        {
+          ...p,
+          tolerance: fields[6],
+          removeShadow: !fields.includes('keep-shadow'),
+          ground: fields.find((v) => Array.isArray(v) && v[0] === 'ground')?.[1],
+        },
+        k,
+        style,
+      ) === r.recipe
+    )
+  } catch {
+    return false
+  }
+}
+export function shotNote(p, k) {
+  return isScene(k) && isEdit(p, k) ? 'AI 直出 · 核对商品细节' : shots[k].note
+}
+export function shotIssue(p, k) {
+  if (shots[k].view && !p.photos.some((photo) => photo.view === shots[k].view)) return `缺少${views[shots[k].view]}实拍`
+  if (k === 'sole' && p.category !== 'shoes') return '仅适用于鞋靴'
+  if (k === 'feature' && !p.feature.trim()) return '请填写商品卖点'
+  if (k === 'wear' && p.category === 'goods') return '穿搭仅适用于鞋靴与服装'
+  return ''
 }
 export function stateFor(c, p, k) {
   const r = p.results[k]
   if (!r) return 'todo'
   if (['uncertain', 'running'].includes(r.state)) return r.state
   if (r.recipe !== recipe(p, k, c.style)) return 'stale'
+  if (r.state === 'approved' && (shotIssue(p, k) || (isEdit(p, k) && r.verified !== true))) return 'review'
   if (r.state === 'approved' && (r.reviewKey !== reviewKey(c, p, k) || skuProblem(c.items, p))) return 'review'
   return r.state
 }
@@ -213,14 +291,10 @@ export function tasks(c, items = c.items) {
       k,
       sku: p.sku,
       state: stateFor(c, p, k),
-      ai: shots[k].ai,
-      issue:
-        skuProblem(c.items, p) ||
-        (k === 'feature' && !p.feature.trim()
-          ? '请填写商品卖点'
-          : k === 'wear' && p.category === 'goods'
-            ? '穿搭仅适用于鞋靴与服装'
-            : ''),
+      ai: isEdit(p, k) ? 'edit' : shots[k].ai,
+      edge: aiEdge(p),
+      reuse: canRecompose(p, k, c.style),
+      issue: skuProblem(c.items, p) || shotIssue(p, k),
     })),
   )
 }
@@ -297,4 +371,18 @@ export function recoverCommerce(c) {
         r.state = shots[k].ai ? 'uncertain' : 'failed'
         r.error = shots[k].ai ? '上次任务中断，请找回原任务，不要重复扣费' : '本地处理中断，可重新生产'
       }
+}
+
+// Only use explicit filename cues for categories. Never guess an unlabelled front view.
+export function photoLabels(name) {
+  const stem = name.toLowerCase().replace(/\.[^.]+$/, '')
+  const category = /鞋|sneaker|shoe|boot/.test(stem)
+    ? 'shoes'
+    : /服装|连衣裙|外套|衬衫|裤|shirt|jacket|dress/.test(stem)
+      ? 'apparel'
+      : undefined
+  const view = Object.entries(views).find(
+    ([key, label]) => stem.includes(label) || stem.split(/[_ .-]/).includes(key),
+  )?.[0]
+  return { category, view }
 }

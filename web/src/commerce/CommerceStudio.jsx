@@ -4,6 +4,9 @@ import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
 import { saveBlob } from '../imageDelivery.js'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
 import {
+  isEdit,
+  shotNote,
+  photoLabels,
   defaultRules,
   cleanRules,
   groupViews,
@@ -21,8 +24,10 @@ import {
   updateResult,
   views,
 } from '../../shared/commerce.mjs'
-import { derive, importPhoto, packageApproved } from './imaging.js'
-import { planCost, runProduction } from './production.js'
+import { derive, importPhoto, packageApproved, reviewProof } from './imaging.js'
+import Inspection from './Inspection.jsx'
+import PhotoSettings from './PhotoSettings.jsx'
+import { modelProblem, planCost, runProduction, recompose } from './production.js'
 import './commerce.css'
 
 const labels = {
@@ -44,7 +49,7 @@ const names = (map) =>
 const changeChoice = (all, key) => (all.includes(key) ? all.filter((k) => k !== key) : [...all, key])
 const pending = (p) => Object.values(p.results).some((r) => ['running', 'uncertain'].includes(r.state))
 const isNew = (t) => ['todo', 'stale'].includes(t.state)
-const ready = (t) => isNew(t) && !t.issue
+const ready = (t) => isNew(t) && !t.issue && !t.reuse
 const imgAccept = 'image/png,image/jpeg,image/webp'
 
 export default function CommerceStudio({
@@ -91,7 +96,8 @@ export default function CommerceStudio({
   const [producing, setProducing] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [zoom, setZoom] = useState(false)
-  const [category, setCategory] = useState('goods')
+  const [category, setCategory] = useState('auto')
+  const [verification, verify] = useState(null)
   const lock = useRef(false),
     stop = useRef(false),
     upload = useRef(null),
@@ -103,6 +109,10 @@ export default function CommerceStudio({
     task = current.find((t) => t.k === k)
   const result = p?.results[k],
     approved = list.filter((t) => t.state === 'approved')
+  const needsCheck = !!p && isEdit(p, k)
+  const reviewId = result?.src ? JSON.stringify([result.attempt, reviewKey(c, p, k)]) : null
+  const checked = reviewId !== null && verification === reviewId
+  const reusable = list.filter((t) => t.reuse && t.state === 'stale')
   const blocked = list.filter((t) => isNew(t) && t.issue)
   const planned = list.filter(ready),
     estimate = planCost(planned, context)
@@ -167,7 +177,10 @@ export default function CommerceStudio({
       let bytes = 0
       for (const f of files) {
         tell(`导入素材 ${photos.length + 1}/${files.length}`)
-        const photo = await importPhoto(f, split ? 0 : photos.length + (append ? p.photos.length : 0))
+        const photo = await importPhoto(
+          f,
+          append ? p.category : category === 'auto' ? photoLabels(f.name).category : category,
+        )
         bytes += photo.src.length
         if (bytes > 32 * 1024 ** 2) throw Error('本次导入超过 32 MB，请分批添加')
         photos.push(photo)
@@ -178,7 +191,7 @@ export default function CommerceStudio({
       }
       const used = new Set(c.items.map((row) => row.sku.trim().toLowerCase()))
       const rows = grouped
-        ? groupViews(photos, c.items, category)
+        ? groupViews(photos, c.items, category === 'auto' ? 'goods' : category)
         : (split ? photos.map((f) => [f]) : [photos]).map((group) => {
             const base =
               group[0].name
@@ -189,8 +202,10 @@ export default function CommerceStudio({
               i = 1
             while (used.has(code.toLowerCase())) code = `${base}-${++i}`
             used.add(code.toLowerCase())
-            return newItem(code, group, category)
+            return newItem(code, group, category === 'auto' ? 'goods' : category)
           })
+      if (category === 'auto')
+        for (const row of rows) row.category = photoLabels(row.photos[0].name).category || 'goods'
       if (!batch && rows.length > 1) throw Error('当前版本每项目可处理一个商品')
       if (c.items.length + rows.length > 50) throw Error('单项目最多 50 个 SKU')
       update({ items: [...c.items, ...rows] })
@@ -224,12 +239,14 @@ export default function CommerceStudio({
         }
         if (!context.service || (context.service.offline && !context.service.localModelId))
           throw Error('请先在创作台配置可用模型')
-        const warn = ai.some((t) => t.k === 'wear')
-          ? '穿搭将向模型发送商品参考图，仅供视觉示意，请确认图片授权。'
+        const unsupported = modelProblem(ai, context)
+        if (unsupported) throw Error(unsupported)
+        const warn = ai.some((t) => t.ai === 'edit')
+          ? 'AI 直出及穿搭将把商品参考图发送给模型，可能改变商标与外观。请确认素材授权。'
           : '静物与场景仅向模型发送背景提示词。'
         if (
           !window.confirm(
-            `生产 ${queue.length} 张母图，其中 ${ai.length} 次模型调用。${cost}。\n${warn}\n${context.service.model || '当前模型'} · 已完成的调用可能计费，是否继续？`,
+            `生产 ${queue.length} 张母图，其中 ${ai.length} 次模型调用（${[...new Set(ai.map((t) => t.edge + ' px'))].join(' / ')}）。${cost}。\n${warn}\n${context.service.model || '当前模型'} · 已完成的调用可能计费，是否继续？`,
           )
         )
           return
@@ -254,17 +271,19 @@ export default function CommerceStudio({
     guard(async () => {
       if (!canRun || task.issue || !result?.src || task.state !== 'review')
         throw Error(task.issue || '请重新生产后审核')
+      if (needsCheck && !checked) throw Error('请先核对款式、颜色与商标')
       await verifyRules()
       const checks = []
       for (const spec of specs) {
         tell(`检查 ${channels[spec.platform]?.name || '透明素材'} 交付文件…`)
-        const { blob } = await derive(result.src, k, spec)
+        const { blob } = await derive(result.src, k, spec, result.processing)
         checks.push({ platform: spec.platform, bytes: blob.size })
       }
       await persist(
         updateResult(c, p.id, k, {
           ...result,
           state: 'approved',
+          verified: needsCheck && checked,
           approvedAt: new Date().toISOString(),
           reviewKey: reviewKey(c, p, k),
           checks,
@@ -290,7 +309,19 @@ export default function CommerceStudio({
       tell(`已生成 ${zip.count} 个交付文件及清单${partial ? '（部分交付）' : ''}`)
     })
   }
-  const reopen = (value) => guard(() => persist(updateResult(c, p.id, k, value)))
+  const reopen = (value) =>
+    guard(async () => {
+      verify(null)
+      await persist(updateResult(c, p.id, k, value))
+    })
+  function reusePlate() {
+    guard(async () => {
+      if (!canRun || locked || !task.reuse || task.issue) throw Error('请先确认商品档案和原任务')
+      tell('正在读取原底片，不提交新任务…')
+      await persist(await recompose(c, p, k, context.projectId))
+      tell('已使用原底片重新合成 · 未新增扣费，请重新审核')
+    })
+  }
   const newUpload = (
     <div className="cm-actions">
       <button className="cm-primary" disabled={!canRun || (!batch && !!p)} onClick={() => pick('new')}>
@@ -354,6 +385,7 @@ export default function CommerceStudio({
             <label>
               新商品分类
               <select value={category} disabled={!canRun} onChange={(e) => setCategory(e.target.value)}>
+                <option value="auto">按文件名识别 · 默认家居</option>
                 {names(categories)}
               </select>
             </label>
@@ -458,6 +490,16 @@ export default function CommerceStudio({
                   />
                 </label>
                 <small>仅适合纯色背景。复杂背景请在创作台精修后导入透明 PNG。</small>
+                {p.category === 'shoes' && (
+                  <label className="cm-option">
+                    <input
+                      type="checkbox"
+                      checked={p.removeShadow !== false}
+                      onChange={(e) => change({ removeShadow: e.target.checked })}
+                    />
+                    分离鞋底原投影
+                  </label>
+                )}
               </fieldset>
             )}
           </aside>
@@ -567,7 +609,7 @@ export default function CommerceStudio({
                   ))}
                 </div>
                 <p>
-                  只使用现有视角，不补画未拍摄的结构。
+                  视角按文件名或鞋型比例预选，请核对。未识别的标为「其他」。
                   {p.category === 'shoes' && !p.photos.some((f) => f.view === 'sole') ? '尚无鞋底实拍。' : ''}
                 </p>
                 <div className="cm-row">
@@ -588,7 +630,7 @@ export default function CommerceStudio({
                         <b>{shots[t.k].name}</b>
                         <small data-state={t.state}>{labels[t.state]}</small>
                       </div>
-                      <small>{t.issue || p.results[t.k]?.error || shots[t.k].note}</small>
+                      <small>{t.issue || p.results[t.k]?.error || shotNote(p, t.k)}</small>
                     </button>
                   ))}
                 </div>
@@ -618,17 +660,36 @@ export default function CommerceStudio({
                   </div>
                 </div>
                 {result?.src && (
-                  <button disabled={busy} onClick={() => setZoom(true)}>
-                    放大对照
-                  </button>
+                  <div className="cm-actions">
+                    <button disabled={busy} onClick={() => setZoom(true)}>
+                      放大对照
+                    </button>
+                    {task.state !== 'stale' && (
+                      <button
+                        disabled={busy || readOnly}
+                        onClick={() =>
+                          guard(async () => {
+                            saveBlob(await reviewProof(result, k), `Proof-${k}-${Date.now()}.jpg`)
+                            tell('已导出 1024 px 带标记样张，不改变定稿状态')
+                          })
+                        }
+                      >
+                        导出审核样张
+                      </button>
+                    )}
+                  </div>
                 )}
-                <p>{task.issue || result?.error || shots[k].note}</p>
+                <p>{task.issue || result?.error || shotNote(p, k)}</p>
                 {result?.notes?.map((note) => (
                   <p key={note}>· {note}</p>
                 ))}
+                {result?.src && shots[k].ai && task.state !== 'stale' && (
+                  <Inspection key={`${p.id}-${k}-${result.attempt}`} item={p} result={result} />
+                )}
                 {result?.receipt && (
                   <small>
-                    {result.model} ·{' '}
+                    {result.model} · {result.modelEdge ? `实际返回 ${result.modelEdge} px · ` : ''}
+                    {result.reused ? '复用底片 · 原任务 ' : ''}
                     {result.receipt.chargedMicros == null
                       ? '未计平台点数'
                       : `平台实扣 ${formatCreditsFromMicros(result.receipt.chargedMicros, '点')}`}
@@ -649,7 +710,23 @@ export default function CommerceStudio({
                 <p>
                   请对照实物核实颜色、结构、Logo、数量、文案和素材授权。定稿时验证实际编码与尺寸；平台最终审核以卖家后台为准。
                 </p>
+                {task.state === 'review' && needsCheck && (
+                  <label className="cm-option">
+                    <input
+                      type="checkbox"
+                      disabled={!canRun}
+                      checked={checked}
+                      onChange={(e) => verify(e.target.checked ? reviewId : null)}
+                    />
+                    我已核对 AI 成图的款式、颜色、商标与文字
+                  </label>
+                )}
                 <div className="cm-actions">
+                  {task.reuse && (
+                    <button disabled={!canRun || locked || !!task.issue} onClick={reusePlate}>
+                      复用原底片 · 不扣算力
+                    </button>
+                  )}
                   {task.state === 'uncertain' ? (
                     <>
                       <button disabled={!canRun} onClick={() => produce([task], true)}>
@@ -667,7 +744,7 @@ export default function CommerceStudio({
                     </>
                   ) : (
                     <button disabled={!canRun || !!task.issue} onClick={() => produce([task])}>
-                      {result?.src ? '重新生产' : '生产此图'}
+                      {task.reuse ? '重新生成背景 · 调用模型' : result?.src ? '重新生产' : '生产此图'}
                     </button>
                   )}
                   {task.state === 'review' && (
@@ -675,7 +752,7 @@ export default function CommerceStudio({
                       <button disabled={!canRun} onClick={() => reopen({ ...result, state: 'rejected' })}>
                         退回返工
                       </button>
-                      <button className="cm-primary" disabled={!canRun} onClick={approve}>
+                      <button className="cm-primary" disabled={!canRun || (needsCheck && !checked)} onClick={approve}>
                         确认实物一致并定稿
                       </button>
                     </>
@@ -683,7 +760,7 @@ export default function CommerceStudio({
                   {task.state === 'approved' && (
                     <button
                       disabled={!canRun}
-                      onClick={() => reopen({ ...result, state: 'review', reviewKey: undefined })}
+                      onClick={() => reopen({ ...result, state: 'review', reviewKey: undefined, verified: false })}
                     >
                       撤销定稿
                     </button>
@@ -713,13 +790,20 @@ export default function CommerceStudio({
               ))}
               <small>内部方图预设，非平台硬性标准。更换平台需重审，不重复生图。</small>
               <h3>套图方案</h3>
-              {Object.entries(shots).map(([key, s]) => (
-                <label key={key} className="cm-option">
-                  <input type="checkbox" checked={c.kinds.includes(key)} onChange={() => toggle('kinds', key)} />
-                  {s.name}
-                  <small>{s.ai ? 'AI' : '本地'}</small>
-                </label>
-              ))}
+              {Object.entries(shots)
+                .filter(
+                  ([key, s]) =>
+                    !s.view ||
+                    c.kinds.includes(key) ||
+                    c.items.some((row) => row.photos.some((f) => f.view === s.view)),
+                )
+                .map(([key, s]) => (
+                  <label key={key} className="cm-option">
+                    <input type="checkbox" checked={c.kinds.includes(key)} onChange={() => toggle('kinds', key)} />
+                    {s.name}
+                    <small>{s.ai ? 'AI' : '本地'}</small>
+                  </label>
+                ))}
               <label>
                 统一场景风格
                 <textarea
@@ -730,6 +814,16 @@ export default function CommerceStudio({
                 />
               </label>
             </fieldset>
+            {p && c.kinds.some((kind) => shots[kind].ai) && (
+              <PhotoSettings
+                item={p}
+                kinds={c.kinds}
+                style={c.style}
+                context={context}
+                change={change}
+                disabled={!canRun || locked}
+              />
+            )}
             {!context.saas && c.platforms.includes('shopify') && (
               <label>
                 Shopify 实拍图格式
@@ -775,7 +869,8 @@ export default function CommerceStudio({
               {approved.length} / {list.length} 定稿
             </strong>{' '}
             · {planned.length} 待生产 · {list.reduce((n, t) => n + (t.k === 'alpha' ? 1 : c.platforms.length), 0)}{' '}
-            个目标文件{planned.length > 0 && ` · 待生产项：${estimate || '等待报价'}`}
+            个目标文件{reusable.length > 0 && ` · ${reusable.length} 张可免费重合成`}
+            {planned.length > 0 && ` · 待生产项：${estimate || '等待报价'}`}
             <div className={error ? 'cm-danger' : ''} role={error ? 'alert' : 'status'}>
               {error ||
                 notice ||

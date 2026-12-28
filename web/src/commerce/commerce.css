@@ -501,3 +501,51 @@
 .cm-shell details p {
   margin: 7px 0;
 }
+.cm-shell .cm-settings {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  gap: 10px;
+}
+.cm-prompt-preview {
+  display: block;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.cm-inspection {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.cm-inspection h3 small,
+.cm-settings h3 small {
+  font-weight: 400;
+  margin-left: 5px;
+}
+.cm-patches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.cm-patches :is(button, div) {
+  font-size: 12px;
+  text-align: center;
+  color: var(--muted);
+  padding: 0;
+  border: none;
+}
+.cm-patches canvas {
+  display: block;
+  border-radius: 8px;
+  background: var(--panel-2);
+  margin: 0 auto 4px;
+  width: min(100%, 180px);
+  height: auto;
+}
+.cm-patches button canvas {
+  cursor: crosshair;
+}

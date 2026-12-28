@@ -143,7 +143,13 @@ try {
   await click('批量生产 (2)')
   await page.getByText(/完成 2 张 · 异常 0/).waitFor({ timeout: 30000 })
   await page.getByText(/成功项实扣 15\.75 点/).waitFor()
-  assert.equal(await page.locator('.cm-bottom').getByText(/不扣算力/).count(), 0)
+  assert.equal(
+    await page
+      .locator('.cm-bottom')
+      .getByText(/不扣算力/)
+      .count(),
+    0,
+  )
   assert.equal(requests.length, 2)
   assert.ok(
     requests.every(
@@ -153,6 +159,30 @@ try {
   assert.notEqual(requests[0].idempotencyKey, requests[1].idempotencyKey)
   await page.locator('.cm-gallery button').filter({ hasText: '静物摄影' }).click()
   await page.getByText(/平台实扣 7\.875 点/).waitFor()
+  await click('确认实物一致并定稿')
+  await page.getByText('2 / 8 定稿').waitFor()
+  // Recompose using the original job. Even a different project's cached success must be refused.
+  const original = requests[0]
+  let matchingPlate = false
+  await page.route('**/api/jobs/fixture-1', (route) =>
+    route.fulfill({
+      json: {
+        status: 'succeeded',
+        mode: 'generate',
+        jobId: 'fixture-1',
+        idempotencyKey: original.idempotencyKey,
+        projectId: matchingPlate ? original.projectId : 'wrong-project',
+        result: { images: [{ dataUrl: fixture.bg }] },
+      },
+    }),
+  )
+  await page.getByLabel('商品落地位置').selectOption('85')
+  await click('复用原底片 · 不扣算力')
+  await page.getByText(/找不到匹配的背景底片/).waitFor()
+  matchingPlate = true
+  await click('复用原底片 · 不扣算力')
+  await page.getByText(/已使用原底片重新合成/).waitFor()
+  assert.equal(requests.length, 2)
   await click('确认实物一致并定稿')
   await page.getByText('2 / 8 定稿').waitFor()
   await page.getByLabel('审核图位').selectOption('alpha')
@@ -213,9 +243,13 @@ try {
   await (await addView).setFiles([file('BOT-01__side.png')])
   await page.getByLabel('视角 2', { exact: true }).selectOption('side')
   await page.getByRole('checkbox', { name: /穿搭/ }).check()
+  await page.getByRole('combobox', { name: '模特', exact: true }).selectOption('female')
+  await page.getByLabel('穿搭方案').selectOption('sport')
   await page.locator('.cm-gallery button').filter({ hasText: '穿搭' }).click()
   await click('生产此图')
   await page.getByRole('button', { name: '确认实物一致并定稿' }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '确认实物一致并定稿' }).isEnabled(), false)
+  assert.match(requests[2].prompt, /成年女性.*慢跑/)
   assert.equal(requests[2].kind, 'edit')
   assert.equal(requests[2].images.length, 2)
   await click('退回返工')
@@ -243,6 +277,49 @@ try {
   await click('找回原任务')
   await page.getByRole('button', { name: '确认实物一致并定稿' }).waitFor()
   assert.equal(requests.length, count)
+  // Switch a scene only, not the wear shot. No generation until explicit confirmation.
+  await page.unroute('**/api/jobs')
+  await page.route('**/api/jobs', async (route) => {
+    const body = route.request().postDataJSON()
+    requests.push(body)
+    await route.fulfill({
+      json: { status: 'succeeded', result: { jobId: 'edit-scene', images: [{ dataUrl: fixture.src }] } },
+    })
+  })
+  await page.getByRole('checkbox', { name: /生活场景/ }).check()
+  assert.equal(await page.getByLabel('生活场景方式').inputValue(), 'edit')
+  assert.equal(await page.getByLabel('静物摄影方式').inputValue(), 'composite')
+  await page.getByLabel('静物摄影方式').selectOption('edit')
+  await page.locator('summary').filter({ hasText: '静物摄影 · 提示词' }).click()
+  await page.getByLabel('静物摄影补充要求').fill('浅灰岩板，侧面柔光')
+  const preview = await page.locator('details[open] .cm-prompt-preview').textContent()
+  assert.equal(requests.length, count)
+  await page.getByLabel('模型请求尺寸').selectOption('2048')
+  await page.getByLabel('审核图位').selectOption('still')
+  await click('重新生产')
+  await page.getByText(/实际模型返回 1280 px/).waitFor()
+  const edited = requests.at(-1)
+  assert.equal(edited.kind, 'edit')
+  assert.equal(edited.images.length, 2)
+  assert.equal(edited.size, '2048x2048')
+  assert.equal(edited.prompt, preview)
+  assert.match(edited.prompt, /浅灰岩板，侧面柔光/)
+  assert.match(edited.prompt, /鞋头弧度/)
+  assert.match(edited.prompt, /图2：侧面/)
+  assert.ok(edited.expectedMaxTotalMicros > requests[0].expectedMaxTotalMicros)
+  await page.getByRole('button', { name: '选择商标或细节位置' }).waitFor()
+  await page.getByRole('button', { name: '选择商标或细节位置' }).press('ArrowRight')
+  await page.getByText(/选区明显变化像素/).waitFor()
+  await shot('inspection')
+  const proofDownload = page.waitForEvent('download')
+  await click('导出审核样张')
+  const proof = await readFile(await (await proofDownload).path())
+  assert.ok(proof.includes('trainedAlgorithmicMedia'))
+  assert.equal(await page.getByRole('button', { name: '确认实物一致并定稿' }).isEnabled(), false)
+  await page.getByRole('checkbox', { name: /我已核对 AI/ }).check()
+  await click('确认实物一致并定稿')
+  await page.getByRole('button', { name: '撤销定稿' }).waitFor()
+  assert.equal(requests.length, count + 1)
   assert.deepEqual(errors, [])
   console.log('Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 20 full files, rule change OK')
 } catch (e) {
