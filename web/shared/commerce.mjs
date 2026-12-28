@@ -1,3 +1,4 @@
+import { validateDeliveries } from './commerce-delivery.mjs'
 // These are Studio delivery presets, not a claim that a marketplace accepts an item.
 export const ruleVersion = 'commerce-1'
 export const channels = {
@@ -113,17 +114,45 @@ const options = (list, map) =>
   list.length > 0 &&
   list.length === new Set(list).size &&
   list.every((k) => typeof k === 'string' && Object.hasOwn(map, k))
-export function validateCommerce(c) {
+export function validateCommerce(c, nested = false) {
   const fail = () => {
     throw Error('电商项目格式无效，请核对商品、图片及交付方案。')
   }
   if (
     c?.version !== 1 ||
+    (c.deliveries !== undefined && !validateDeliveries(c.deliveries)) ||
     !options(c.platforms, channels) ||
     !options(c.kinds, shots) ||
     !validText(c.style, 240) ||
     !Array.isArray(c.items) ||
     c.items.length > 50
+  )
+    fail()
+  if (
+    (c.orderId !== undefined && !validId(c.orderId)) ||
+    (c.orderName !== undefined && !validText(c.orderName, 48)) ||
+    (c.archived !== undefined && typeof c.archived !== 'boolean')
+  )
+    fail()
+  if (c.orders !== undefined) {
+    if (nested || !Array.isArray(c.orders) || c.orders.length > 9) fail()
+    const orderIds = new Set([c.orderId || 'original'])
+    for (const o of c.orders) {
+      validateCommerce(o, true)
+      const id = o.orderId || 'original'
+      if (orderIds.has(id)) fail()
+      orderIds.add(id)
+    }
+  }
+  if (
+    c.run !== undefined &&
+    (!validId(c.run?.id) ||
+      !validText(c.run.startedAt, 40) ||
+      !Array.isArray(c.run.rows) ||
+      c.run.rows.length > 600 ||
+      c.run.rows.some(
+        (r) => !validId(r?.id) || !Object.hasOwn(shots, r.k) || !validText(r.recipe, 4096) || !validText(r.before, 80),
+      ))
   )
     fail()
   if (c.rules !== undefined) cleanRules(c.rules)
@@ -291,7 +320,7 @@ export function stateFor(c, p, k) {
   if (r.state === 'rejected') return 'rejected'
   if (r.recipe !== recipe(p, k, c.style)) return 'stale'
   if (r.state === 'approved' && (shotIssue(p, k) || (isEdit(p, k) && r.verified !== true))) return 'review'
-  if (r.state === 'approved' && (r.reviewKey !== reviewKey(c, p, k) || skuProblem(c.items, p))) return 'review'
+  if (r.state === 'approved' && (!reviewMatches(c, p, k, r.reviewKey) || skuProblem(c.items, p))) return 'review'
   return r.state
 }
 export function tasks(c, items = c.items) {
@@ -359,7 +388,34 @@ export function deliverySpecs(p, k, platforms, rules = defaultRules()) {
   })
 }
 export function reviewKey(c, p, k) {
-  return JSON.stringify([p.sku, p.name, recipe(p, k, c.style), deliverySpecs(p, k, c.platforms, c.rules)])
+  return JSON.stringify([p.sku, p.name, recipe(p, k, c.style)])
+}
+function reviewMatches(c, p, k, key) {
+  const expected = reviewKey(c, p, k)
+  if (key === expected) return true
+  // Older projects embedded channel checks in their approval key.
+  try {
+    const parts = JSON.parse(key)
+    return (
+      Array.isArray(parts) &&
+      parts.length === 4 &&
+      Array.isArray(parts[3]) &&
+      JSON.stringify(parts.slice(0, 3)) === expected
+    )
+  } catch {
+    return false
+  }
+}
+export function pendingSpecs(c, list) {
+  const rows = []
+  for (const t of list) {
+    const p = c.items.find((row) => row.id === t.id),
+      checks = p.results[t.k]?.checks
+    for (const spec of deliverySpecs(p, t.k, c.platforms, c.rules))
+      if (!Array.isArray(checks) || !checks.some((v) => v?.signature === JSON.stringify(spec)))
+        rows.push({ ...t, spec })
+  }
+  return rows
 }
 export function approved(c, p, k) {
   return stateFor(c, p, k) === 'approved'
@@ -381,6 +437,7 @@ export function beginAttempt(c, id, k, attempt) {
   })
 }
 export function recoverCommerce(c) {
+  for (const order of c.orders || []) recoverCommerce(order)
   for (const p of c.items)
     for (const [k, r] of Object.entries(p.results))
       if (r.state === 'running') {

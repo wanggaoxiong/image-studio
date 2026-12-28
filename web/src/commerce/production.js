@@ -1,3 +1,4 @@
+import { freezeRun } from '../../shared/commerce-orders.mjs'
 import {
   shots,
   categories,
@@ -151,6 +152,10 @@ export async function runProduction(initial, list, context, { save, stage, stopp
   let c = initial,
     done = 0,
     failed = 0
+  if (!recover && list.length > 1) {
+    c = { ...initial, run: freezeRun(initial, list) }
+    await save(c)
+  }
   for (const task of list) {
     if (stopped()) break
     const { id, k, ai } = task,

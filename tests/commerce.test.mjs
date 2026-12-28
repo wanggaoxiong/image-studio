@@ -49,13 +49,13 @@ test('Commerce / local connected mask retains isolated white details and ignores
   bad[0] = 0
   assert.throws(() => removeBackdrop(bad, 10, 10, 25))
 })
-test('Commerce / rule change invalidates review but not the source, scene style never invalidates a plain main shot', () => {
+test('Commerce / rule change invalidates channel checks but not product approval, scene style never invalidates a plain main shot', () => {
   const { c, p } = scenario()
   c.style = 'new scene'
   assert.ok(approved(c, p, 'main'))
   c.rules.targets.amazon.edge = 1600
-  assert.equal(tasks(c)[0].state, 'review')
-  assert.ok(!approved(c, p, 'main'))
+  assert.equal(tasks(c)[0].state, 'approved')
+  assert.ok(approved(c, p, 'main'))
   assert.equal(p.results.main.src, src)
   p.tolerance++
   assert.equal(tasks(c)[0].state, 'stale')

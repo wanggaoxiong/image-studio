@@ -999,7 +999,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const visibility = input.visibility === 'workspace' ? 'workspace' : (existing?.visibility || 'private')
     const nextRev = (existing?.revision || 0) + 1
     const now = new Date().toISOString()
-    const commerceItems = workspace.commerce?.items || []
+    const commerceItems = [workspace.commerce,...(workspace.commerce?.orders||[])].flatMap(c=>c?.items||[])
     const assetCount = (workspace.batchFiles?.length || 0) + commerceItems.reduce((n,p)=>n+p.photos.length,0)
     const resultCount = (workspace.history?.length || 0) + commerceItems.reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0)
 

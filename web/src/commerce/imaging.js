@@ -1,3 +1,4 @@
+import { baseline, matchesDelivery } from '../../shared/commerce-delivery.mjs'
 import JSZip from 'jszip'
 import { readImage, alphaBounds, renderDelivery, imageExtension } from '../imageDelivery.js'
 import {
@@ -262,7 +263,10 @@ export async function reviewProof(result, k) {
   )
   return shots[k].ai ? markAI(jpg, k === 'wear', result.processing === 'edit') : jpg
 }
-export async function packageApproved(c, report) {
+export async function packageApproved(c, report, delta = false) {
+  const prior = baseline(c.deliveries),
+    number = (c.deliveries?.length || 0) + 1
+  if (!globalThis.crypto?.subtle) throw Error('文件校验需要 HTTPS 或本机环境')
   const zip = new JSZip(),
     files = [],
     omitted = []
@@ -272,7 +276,11 @@ export async function packageApproved(c, report) {
       const sku = p.sku.trim(),
         r = p.results[k]
       if (!approved(c, p, k)) {
-        omitted.push({ sku, kind: k, reason: '未定稿或已变更' })
+        omitted.push({
+          sku,
+          kind: k,
+          reason: r?.state === 'rejected' ? '待返工' : r?.state === 'uncertain' ? '原任务待确认' : '未定稿或已变更',
+        })
         continue
       }
       for (const spec of deliverySpecs(p, k, c.platforms, c.rules)) {
@@ -280,11 +288,20 @@ export async function packageApproved(c, report) {
         report(`${sku} · ${shots[k].name} · ${platform}`)
         const { blob, extension } = await derive(r.src, k, spec, r.processing)
         const path = `${spec.platform}/${sku}/${sku}_${k}.${extension}`
+        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())), (b) =>
+          b.toString(16).padStart(2, '0'),
+        ).join('')
+        if (
+          delta &&
+          matchesDelivery(prior.get(path), { hash, role: spec.role, check: spec.review, attempt: r.attempt })
+        )
+          continue
         bytes += blob.size
         if (bytes > 200 * 1024 ** 2) throw Error('交付包超过 200 MB，请分平台或分项目导出')
         zip.file(path, blob)
         files.push({
           path,
+          hash,
           sku,
           platform,
           category: p.category,
@@ -304,12 +321,23 @@ export async function packageApproved(c, report) {
         })
       }
     }
-  if (!files.length) throw Error('尚无定稿')
+  if (!files.length) throw Error(delta ? '没有需要补交的文件' : '尚无定稿')
+  const snapshot = {
+    number,
+    delta,
+    revision: c.rules?.revision || 1,
+    status: 'exported',
+    events: [{ status: 'exported', at: new Date().toISOString() }],
+    files,
+    omitted,
+  }
   zip.file(
     'manifest.json',
     JSON.stringify(
       {
         ruleVersion,
+        number,
+        delta,
         revision: c.rules?.revision || 1,
         createdAt: new Date().toISOString(),
         files,
@@ -320,5 +348,5 @@ export async function packageApproved(c, report) {
       2,
     ),
   )
-  return { blob: await zip.generateAsync({ type: 'blob' }), count: files.length, partial: omitted.length > 0 }
+  return { snapshot, blob: await zip.generateAsync({ type: 'blob' }), count: files.length, partial: omitted.length > 0 }
 }
