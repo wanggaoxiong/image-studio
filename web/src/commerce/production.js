@@ -61,6 +61,7 @@ export async function recompose(c, p, k, projectId) {
     model: original.model,
     attempt: original.attempt,
     receipt: original.receipt,
+    batchId: original.batchId,
     reused: true,
     createdAt: new Date().toISOString(),
     recipe: recipe(p, k, c.style),
@@ -119,7 +120,7 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     const attempt = recover ? old.attempt : crypto.randomUUID()
     const message = (text) => stage(`${done + failed + 1}/${list.length} · ${p.sku} · ${shots[k].name} · ${text}`)
     message('准备素材')
-    if (!recover) c = beginAttempt(c, id, k, attempt)
+    if (!recover) c = beginAttempt(c, id, k, attempt, list.length > 1 ? c.run.id : attempt)
     const pending = c.items.find((row) => row.id === id).results[k]
     if (ai && !recover) {
       c = updateResult(c, id, k, { ...pending, model: context.model.model })
@@ -205,10 +206,11 @@ export async function hostBatch(initial, list, context, save, submit) {
   if (!context.saas || pricing?.billingSource !== 'platform' || context.access?.shared)
     throw Error('仅支持个人项目中的平台模型')
   let c = initial
+  const batchId = crypto.randomUUID()
   const rows = list.map(({ id, k, edge }) => {
     const attempt = crypto.randomUUID()
     const { expectedMaxTotalMicros } = requestQuote(pricing, requestParams(context, edge))
-    c = beginAttempt(c, id, k, attempt)
+    c = beginAttempt(c, id, k, attempt, batchId)
     const current = c.items.find((p) => p.id === id).results[k]
     c = updateResult(c, id, k, {
       ...current,

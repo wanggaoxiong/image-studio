@@ -269,6 +269,7 @@ export function validateCommerce(c, nested = false) {
             ))
         )
           fail()
+        if (r.batchId !== undefined && !validId(r.batchId)) fail()
         if (r.cloud !== undefined && typeof r.cloud !== 'boolean') fail()
         if (r.model != null && !validText(r.model, 512)) fail()
         if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
@@ -376,6 +377,7 @@ export function tasks(c, items = c.items) {
         id: p.id,
         k,
         sku: p.sku,
+        batchId: p.results[k]?.batchId,
         state: stateFor(c, p, k),
         ai: aiMode(p, k),
         paused: !!(p.localOnly && aiMode(p, k)),
@@ -471,13 +473,14 @@ export function approved(c, p, k) {
 export function updateResult(c, id, k, value) {
   return { ...c, items: c.items.map((p) => (p.id !== id ? p : { ...p, results: { ...p.results, [k]: value } })) }
 }
-export function beginAttempt(c, id, k, attempt) {
+export function beginAttempt(c, id, k, attempt, batchId) {
   const p = c.items.find((item) => item.id === id),
     old = p.results[k]
   if (['running', 'uncertain'].includes(old?.state)) throw Error('请先核对原任务，不能重复提交')
   const previous = old?.src ? { ...old, previous: undefined } : old?.previous
   return updateResult(c, id, k, {
     attempt,
+    ...(batchId ? { batchId } : {}),
     ...(old?.rework ? { rework: old.rework } : {}),
     state: 'running',
     recipe: recipe(p, k, c.style),

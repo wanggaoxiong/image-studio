@@ -17,6 +17,8 @@ const child = fork(join(root, 'desktop/server.mjs'), [], {
     HOST: '127.0.0.1',
     PORT: '0',
     STUDIO_MODE: 'saas',
+    STATIC_DIR: process.env.STUDIO_TEST_DIST,
+    OPS_STATIC_DIR: process.env.STUDIO_TEST_OPS_DIST,
     DATA_DIR: dir,
     CONFIG_PATH: join(dir, 'config.json'),
     IMAGE_STUDIO_MASTER_KEY: randomBytes(32).toString('hex'),
@@ -128,6 +130,9 @@ try {
   }
   await click('生成样张')
   await page.getByRole('button', { name: '确认实物一致并定稿' }).waitFor()
+  assert.equal(await page.locator('.cm-groups button').count(), 2)
+  assert.equal(await page.locator('.cm-queue button').count(), 3)
+  assert.equal(await page.getByRole('button', { name: '下一张待审 →' }).count(), 0)
   await shot('review')
   await click('确认实物一致并定稿')
   await page.getByText('1 / 6 定稿').waitFor()
@@ -528,6 +533,52 @@ try {
   const alphaManifest = JSON.parse(await alphaZip.file('manifest.json').async('string'))
   assert.equal(alphaManifest.files[0].processing, 'edit')
   assert.equal(alphaManifest.files[0].ai, true)
+  // The production batch and SKU constrain navigation, even if other jobs have pending work.
+  const scope = page.getByLabel('生产批次', { exact: true })
+  await scope.selectOption({ index: 1 })
+  assert.equal(await page.locator('.cm-queue button').count(), 2)
+  await scope.selectOption('')
+  const work = page.getByLabel('审核作业', { exact: true })
+  const posterId = await work.inputValue()
+  await work.selectOption('original')
+  await page.locator('.cm-groups button').filter({ hasText: 'BOT-02' }).click()
+  await page.locator('.cm-main h2').filter({ hasText: 'BOT-02' }).waitFor()
+  await page.getByLabel('审核作业', { exact: true }).selectOption(posterId)
+  await page.locator('.cm-main h2').filter({ hasText: 'POSTER' }).waitFor()
+  await page.getByLabel('审核图位').selectOption('detail')
+  const director = []
+  await page.route('**/api/commerce/director', async (route) => {
+    const request = route.request().postDataJSON()
+    director.push(request)
+    await route.fulfill({
+      json: { summary: '需核对轮廓', evidence: '侧标附近有偏差', brief: '保留侧标，复原鞋带', feature: '' },
+    })
+  })
+  await page.locator('.cm-director summary').click()
+  await click('对照原图审查')
+  await page.getByText('需核对轮廓').waitFor()
+  assert.equal(director[0].mode, 'review')
+  assert.equal(director[0].images.length, 2)
+  assert.notEqual(director[0].images[0], director[0].images[1])
+  assert.ok(director[0].images.every((src) => src.startsWith('data:image/jpeg;base64,')))
+  assert.equal(await page.getByRole('button', { name: '确认实物一致并定稿' }).isEnabled(), false)
+  await shot('director-review')
+  await page.getByLabel('返工建议').fill('保持侧标和鞋带纹理')
+  await click('退回并写入修改要求')
+  await page.locator('.cm-pair [data-state=rejected]').waitFor()
+  assert.equal(edits.length, 7)
+  await click('重新生产')
+  await page.locator('.cm-pair [data-state=review]').waitFor()
+  assert.match(edits.at(-1).prompt, /保持侧标和鞋带纹理/)
+  await click('套图工作台')
+  await page.locator('.cm-director summary').click()
+  await page.getByLabel('创作目标').selectOption({ index: 1 })
+  await click('识别商品并策划此图')
+  await click('采纳本图拍摄要求')
+  await page.getByText(/已采用本图拍摄要求/).waitFor()
+  assert.equal(director[1].mode, 'plan')
+  assert.match(director[1].description, /广告点击/)
+  assert.equal(edits.length, 8)
   assert.deepEqual(errors, [])
   console.log(
     'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change, poster upgrade and native alpha export OK',

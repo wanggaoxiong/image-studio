@@ -1,0 +1,81 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { adviseCommerce } from '../desktop/lib/commerce-director.mjs'
+import { reviewGroups, reviewRows } from '../web/shared/commerce-review.mjs'
+import { nextReview, beginAttempt, emptyCommerce, newItem, validateCommerce, tasks } from '../web/shared/commerce.mjs'
+const image = 'data:image/jpeg;base64,/9j/AA=='
+const input = { mode: 'review', description: '核对轮廓', images: [image, image] }
+const env = {
+  STUDIO_VISION_KEY: 'test-only',
+  STUDIO_VISION_MODEL: 'director',
+  STUDIO_VISION_ENDPOINT: 'https://vision.invalid/v1/chat/completions',
+}
+const reply = (data) => Response.json({ choices: [{ message: { content: JSON.stringify(data) } }] })
+test('Director accepts only bounded advice, distinct reference/candidate messages, no approval or feature mutation', async (t) => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url: String(url), options })
+    return reply({
+      summary: '建议核对',
+      evidence: '鞋底区域模糊',
+      brief: '保持外底颜色',
+      feature: '中底双色',
+      approved: true,
+      model: 'other',
+    })
+  })
+  const answer = await adviseCommerce({ ...input, endpoint: 'https://untrusted.invalid' }, env)
+  assert.deepEqual(answer, { summary: '建议核对', evidence: '鞋底区域模糊', brief: '保持外底颜色', feature: '' })
+  const request = requests[0]
+  assert.equal(request.url, env.STUDIO_VISION_ENDPOINT)
+  assert.equal(request.options.redirect, 'error')
+  const sent = JSON.parse(request.options.body)
+  assert.equal(sent.model, 'director')
+  assert.deepEqual(
+    sent.messages[1].content.map((p) => p.type),
+    ['text', 'image_url', 'image_url'],
+  )
+  assert.ok(!request.options.body.includes(env.STUDIO_VISION_KEY))
+  const plan = await adviseCommerce({ ...input, mode: 'plan', images: [image] }, env)
+  assert.equal(plan.feature, '中底双色')
+  assert.equal(requests.length, 2)
+})
+test('Director does not fall back to the image endpoint or retry invalid requests and upstream failures', async (t) => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++
+    if (calls === 1) return reply({ summary: 'ok', evidence: 'ok', brief: 'a'.repeat(201) })
+    throw Error('test-only')
+  })
+  await assert.rejects(adviseCommerce(input, {}), { status: 503 })
+  for (const patch of [
+    { mode: 'other' },
+    { images: [image] },
+    { images: [image, 'https://images.invalid/x'] },
+    { mode: 'plan', images: [image, image, image, image] },
+  ])
+    await assert.rejects(adviseCommerce({ ...input, ...patch }, env), { status: 400 })
+  assert.equal(calls, 0)
+  await assert.rejects(adviseCommerce(input, env), { status: 422 })
+  await assert.rejects(adviseCommerce(input, env), (e) => e.status === 502 && !e.message.includes('test-only'))
+  assert.equal(calls, 2)
+})
+test('Review navigation stays within SKU and batch, preserving unassigned historical slots', () => {
+  const list = [
+    { id: 'one', sku: 'A', k: 'main', state: 'review', batchId: 'x' },
+    { id: 'one', sku: 'A', k: 'scene', state: 'review', batchId: 'y' },
+    { id: 'two', sku: 'B', k: 'wear', state: 'review', batchId: 'x' },
+    { id: 'two', sku: 'B', k: 'main', state: 'failed' },
+  ]
+  assert.equal(reviewGroups(list, 'x').length, 2)
+  assert.equal(reviewGroups(list)[1].issue, 1)
+  assert.equal(nextReview(reviewRows(list, 'one', 'x'), list[0]), undefined)
+  assert.equal(nextReview(reviewRows(list, 'one'), list[0]), list[1])
+  assert.deepEqual(reviewRows(list, 'two', 'legacy', 'issue'), [list[3]])
+  const p = newItem('A', [{ id: 'a', name: 'a.png', src: 'blob://w/a.png', view: 'front' }])
+  const c = beginAttempt({ ...emptyCommerce(), items: [p] }, p.id, 'main', 'request1', 'x')
+  validateCommerce(c)
+  assert.equal(tasks(c)[0].batchId, 'x')
+  c.items[0].results.main.batchId = {}
+  assert.throws(() => validateCommerce(c))
+})

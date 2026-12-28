@@ -33,7 +33,9 @@ import {
 } from '../../shared/commerce.mjs'
 import { importPhoto, packageApproved, reviewProof } from './imaging.js'
 import { ReviewQueue, ReturnEditor } from './ReviewTools.jsx'
-import { remaining, orderId } from '../../shared/commerce-orders.mjs'
+import Director from './Director.jsx'
+import { reviewRows } from '../../shared/commerce-review.mjs'
+import { remaining, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
 import Orders from './Orders.jsx'
 import Deliveries from './Deliveries.jsx'
 import Inspection from './Inspection.jsx'
@@ -120,7 +122,12 @@ export default function CommerceStudio({
   const list = tasks(c),
     current = list.filter((t) => t.id === p?.id),
     task = current.find((t) => t.k === k) || { state: 'todo', issue: '当前商品无适用图位，请调整方案' }
-  const following = nextReview(list, task)
+  const [batchFilter, setBatchFilter] = useState('')
+  const scope = mode === 'review' && batchFilter === (task.batchId || 'legacy') ? batchFilter : ''
+  const scopedRows = reviewRows(list, '', scope)
+  const skuRows = reviewRows(scopedRows, p?.id)
+  const following = nextReview(skuRows, task)
+  const nextSku = scopedRows.find((t) => t.id !== p?.id && t.state === 'review' && !t.issue)
   const [darkMat, setDarkMat] = useState(false)
   const [compare, setCompare] = useState('pair')
   const result = p?.results[k],
@@ -165,6 +172,7 @@ export default function CommerceStudio({
   }
   const change = (patch) => update({ items: c.items.map((row) => (row === p ? { ...p, ...patch } : row)) })
   const focus = (id, key) => {
+    if (mode !== 'review') setBatchFilter('')
     verify(null)
     select(id)
     choose(key)
@@ -197,6 +205,64 @@ export default function CommerceStudio({
       setProducing(false)
       setStopping(false)
     }
+  }
+  function changeOrder(next, review = false) {
+    guard(async () => {
+      if (readOnly) onChange(next)
+      else await persist(next)
+      setBatchFilter('')
+      setCategory(plans[next.scheme]?.category || 'auto')
+      const rows = tasks(next)
+      const first = rows.find((t) => t.state === 'review' && !t.issue) || rows[0]
+      if (review && first) focus(first.id, first.k)
+      else {
+        select(next.items[0]?.id)
+        choose(plans[next.scheme]?.sample || next.kinds[0])
+        setMode('gallery')
+      }
+    })
+  }
+  function director(review) {
+    if (!p || !task.id || readOnly || c.archived || p.localOnly || context.service?.offline) return null
+    const active = review ? task.state === 'review' && result?.src : isEdit(p, k)
+    if (!active) return null
+    const field = k + 'Brief'
+    return (
+      <Director
+        key={JSON.stringify([
+          p.id,
+          k,
+          result?.attempt,
+          review,
+          p.category,
+          p.name,
+          p.color,
+          p.feature,
+          p[field],
+          c.style,
+          specs,
+          p.photos.map((f) => [f.id, f.view]),
+        ])}
+        item={p}
+        kind={k}
+        style={c.style}
+        specs={specs}
+        mode={review ? 'review' : 'plan'}
+        disabled={!canRun || locked || (review && !reviewer)}
+        guard={guard}
+        canApply={isEdit(p, k) && result?.state !== 'approved' && (!review || reviewer)}
+        apply={(brief) =>
+          guard(async () => {
+            if (!canRun || locked || !isEdit(p, k) || result?.state === 'approved' || (review && !canReview)) return
+            let next = { ...c, items: c.items.map((row) => (row === p ? { ...p, [field]: brief } : row)) }
+            if (review) next = updateResult(next, p.id, k, returnVersion(result, '多模态复核 · ' + brief))
+            await persist(next)
+            verify(null)
+            tell(review ? '已退回并保存修改要求，重新生产时才会调用模型。' : '已采用本图拍摄要求，未提交生成。')
+          })
+        }
+      />
+    )
   }
   function pick(action) {
     importMode.current = action
@@ -300,6 +366,7 @@ export default function CommerceStudio({
         tell(`云端已接单 ${queue.length} 张，可关闭网页。返回生产矩阵同步结果。`)
         return
       }
+      setBatchFilter('')
       stop.current = false
       setProducing(true)
       const summary = await runProduction(c, queue, context, {
@@ -439,7 +506,10 @@ export default function CommerceStudio({
                 key={id}
                 disabled={(!p && id !== 'delivery') || busy}
                 aria-pressed={mode === id}
-                onClick={() => setMode(id)}
+                onClick={() => {
+                  if (id === 'review' && mode !== 'review') setBatchFilter('')
+                  setMode(id)
+                }}
               >
                 {label}
               </button>
@@ -464,7 +534,17 @@ export default function CommerceStudio({
         <div className="cm-body" data-mode={mode} key={orderId(c)}>
           <aside className="cm-left">
             {mode === 'review' && p ? (
-              <ReviewQueue items={c.items} list={list} selected={task} focus={focus} busy={busy} labels={labels} />
+              <ReviewQueue
+                order={c}
+                switchJob={(id) => changeOrder(switchOrder(c, id), true)}
+                list={list}
+                selected={task}
+                focus={focus}
+                busy={busy}
+                labels={labels}
+                batch={scope}
+                selectBatch={setBatchFilter}
+              />
             ) : (
               <>
                 <Orders
@@ -472,16 +552,7 @@ export default function CommerceStudio({
                   readOnly={readOnly}
                   busy={busy}
                   locked={c.items.some(pending)}
-                  changeOrder={(next) =>
-                    guard(async () => {
-                      if (readOnly) onChange(next)
-                      else await persist(next)
-                      select(next.items[0]?.id)
-                      choose(plans[next.scheme]?.sample || next.kinds[0])
-                      setCategory(plans[next.scheme]?.category || 'auto')
-                      setMode('gallery')
-                    })
-                  }
+                  changeOrder={changeOrder}
                 />
                 <div className="cm-row">
                   <h3>商品清单</h3>
@@ -735,7 +806,7 @@ export default function CommerceStudio({
                           {c.kinds.map((key) => {
                             const t = list.find((t) => t.id === row.id && t.k === key)
                             return !t ? (
-                              <td key={key}>不适用</td>
+                              <td key={key}>{key === 'wear' ? '家居类无穿搭' : '仅鞋靴适用'}</td>
                             ) : (
                               <td key={t.k}>
                                 <button
@@ -744,7 +815,7 @@ export default function CommerceStudio({
                                   data-state={isHosted(t) ? 'review' : t.state}
                                 >
                                   {row.results[t.k]?.src && <img src={row.results[t.k].src} alt="" />}
-                                  {isHosted(t) ? '待同步' : labels[t.state]}
+                                  {isHosted(t) ? '待同步' : t.issue || labels[t.state]}
                                 </button>
                               </td>
                             )
@@ -848,6 +919,7 @@ export default function CommerceStudio({
                     ))}
                   </select>
                 </label>
+                {director(false)}
                 <div className="cm-gallery">
                   {current.map((t) => (
                     <button key={t.k} disabled={busy} onClick={() => focus(p.id, t.k)}>
@@ -881,8 +953,8 @@ export default function CommerceStudio({
               <>
                 <div className="cm-row">
                   <h2>{p.sku}</h2>
-                  <select aria-label="审核图位" disabled={busy} value={k} onChange={(e) => choose(e.target.value)}>
-                    {kinds.map((key) => (
+                  <select aria-label="审核图位" disabled={busy} value={k} onChange={(e) => focus(p.id, e.target.value)}>
+                    {skuRows.map(({ k: key }) => (
                       <option key={key} value={key}>
                         {shots[key].name}
                       </option>
@@ -1006,7 +1078,7 @@ export default function CommerceStudio({
                   <div className="cm-decisions">
                     <div className="cm-row">
                       <h3>审核决定</h3>
-                      <small>{list.filter((t) => t.state === 'review').length} 张待审</small>
+                      <small>本款 {skuRows.filter((t) => t.state === 'review').length} 张待审</small>
                     </div>
                     <strong>
                       {shots[k].name} · {labels[task.state]}
@@ -1019,6 +1091,7 @@ export default function CommerceStudio({
                         {categories[p.category]} · {plans[p.category + '-v1'].check}
                       </p>
                     </div>
+                    {director(true)}
                     {result?.rework?.length > 0 && (
                       <details open>
                         <summary>返工记录 · {result.rework.length}</summary>
@@ -1132,6 +1205,11 @@ export default function CommerceStudio({
                     {following && (
                       <button disabled={busy} onClick={() => focus(following.id, following.k)}>
                         下一张待审 →
+                      </button>
+                    )}
+                    {!following && nextSku && (
+                      <button disabled={busy} onClick={() => focus(nextSku.id, nextSku.k)}>
+                        切换待审商品 · {nextSku.sku} →
                       </button>
                     )}
                     <details>

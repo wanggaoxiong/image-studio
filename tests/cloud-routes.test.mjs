@@ -65,6 +65,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   const contact = 'studio@example.test'
   const challenge = await call('/api/auth/otp/request', { contact })
   await call('/api/auth/otp/verify', { contact, code: challenge.devSandboxCode })
+  await call('/api/commerce/director', { mode: 'review' }, 503) // First sandbox account is the platform admin; vision is not configured.
   const request = { projectId: 'test', idempotencyKey: 'first', prompt: 'sample', n: 2, size: '1024x1024' }
   const submitted = await call('/api/jobs', request, 202)
   let job
@@ -130,4 +131,9 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   }
   assert.equal((await call(batch,payload,202)).deduped,true)
   assert.equal(calls,5)
+  const other = 'other@example.test'
+  const signup = await call('/api/auth/otp/request', { contact: other })
+  const member = await call('/api/auth/otp/verify', { contact: other, code: signup.devSandboxCode })
+  assert.equal(member.user.isPlatformSuperadmin, false)
+  await call('/api/commerce/director', { mode: 'review' }, 403)
 })

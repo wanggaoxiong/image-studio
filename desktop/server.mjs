@@ -1,3 +1,4 @@
+import { adviseCommerce } from './lib/commerce-director.mjs'
 import { dispatchCommerceBatch } from './lib/commerce-batch.mjs'
 import { commerceOverview } from './lib/commerce-approval.mjs'
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
@@ -1402,7 +1403,7 @@ async function handleRequest(request, response) {
     }
 
     if (!lifecycle.accepting && request.method === 'POST' &&
-        (requestPathname === '/api/jobs' || requestPathname === '/api/commerce/batches' || requestPathname.startsWith('/api/images/'))) {
+        (requestPathname === '/api/jobs' || requestPathname === '/api/commerce/batches' || requestPathname === '/api/commerce/director' || requestPathname.startsWith('/api/images/'))) {
       sendJson(response, 503, { error: '服务暂停接单，已提交任务可继续查询或停止。' }); return
     }
 
@@ -2221,6 +2222,20 @@ async function handleRequest(request, response) {
     if (isSaasMode && requestPathname === '/api/commerce/rules' && request.method === 'GET') {
       requireFeature(Boolean(webAuth?.user))
       sendJson(response,200,commerceRules()); return
+    }
+
+    // Opt-in preview: independent provider billing, never charge the image wallet or reuse an image key.
+    if (requestPathname === '/api/commerce/director' && request.method === 'POST') {
+      requireFeature(!offline && (isAuthMode ? webAuth?.user?.isPlatformSuperadmin : host === '127.0.0.1'), '视觉策划预览仅开放给本机在线模式或平台管理员。')
+      if (isAuthMode) {
+        authRbac.assertPermission(webAuth, 'project:write')
+        authRbac.assertPermission(webAuth, 'image:generate')
+      }
+      const raw = await readBody(request, 6 * 1024 * 1024)
+      let input
+      try { input = JSON.parse(raw) } catch { throw Object.assign(Error('视觉任务格式无效'), {status:400}) }
+      sendJson(response, 200, await adviseCommerce(input))
+      return
     }
 
     if (isSaasMode && requestPathname === '/api/commerce/batches' && request.method === 'POST') {

@@ -760,3 +760,81 @@
 .cm-settings details[open] > label {
   margin-top: 10px;
 }
+.cm-groups {
+  display: grid;
+  gap: 5px;
+  max-height: 22vh;
+  overflow: auto;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cm-groups button {
+  text-align: left;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 8px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.cm-groups button[aria-pressed='true'] small {
+  color: inherit;
+}
+.cm-shell .cm-queue {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cm-shell .cm-queue button img {
+  width: 42px;
+  height: 42px;
+  flex: none;
+}
+.cm-shell .cm-queue small {
+  white-space: normal;
+}
+.cm-director {
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cm-director summary {
+  font-weight: 600;
+  color: var(--accent-deep);
+}
+.cm-director .cm-stack {
+  margin-top: 12px;
+  gap: 10px;
+}
+.cm-director textarea {
+  min-height: 74px;
+}
+.cm-director .cm-evidence {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+  display: grid;
+  gap: 5px;
+}
+.cm-shell .cm-director button {
+  white-space: normal;
+}
+
+.cm-groups button img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  grid-row: 1 / span 2;
+  border-radius: 5px;
+  background: white;
+}
+.cm-groups button b {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-table button {
+  white-space: normal;
+  min-width: 90px;
+  max-width: 170px;
+}
