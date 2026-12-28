@@ -1,4 +1,4 @@
-import { shotPrompt } from '../web/shared/commerce-prompts.mjs'
+import { shotPrompt, referencePhotos } from '../web/shared/commerce-prompts.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -15,6 +15,8 @@ import {
   newItem,
   processLabel,
   productionModes,
+  directUpgrade,
+  shots,
   selectedMode,
   recoverCommerce,
   beginAttempt,
@@ -62,6 +64,7 @@ test('Commerce recipes / upgrades preserve legacy billed scenes; only edit and w
     k = 'scene',
     style = 'sun',
     legacy = JSON.stringify(['commerce-1', 'scene', 'shoes', '', 'reference', 'side', 28, null, ['sun', '']])
+  delete p.mainBlend
   delete p.sceneBlend // beta.1
   assert.equal(recipe(p, k, style), legacy)
   p.results.scene = {
@@ -228,7 +231,7 @@ test('Studio modes preserve original provenance, direct main has its own review 
   assert.equal(processLabel(p, 'still', old), 'AI 背景＋原图合成')
   assert.equal(processLabel(p, 'still'), 'AI 直出')
   assert.equal(tasks(c)[0].ai, 'edit')
-  assert.equal(tasks(c)[4].ai, undefined)
+  assert.equal(tasks(c)[4].ai, 'edit')
   const key = recipe(p, 'main', 'sun')
   p.tolerance = 51
   assert.equal(recipe(p, 'main', 'cloud'), key)
@@ -265,4 +268,66 @@ test('Studio modes preserve original provenance, direct main has its own review 
   assert.equal(deliverySpecs(p, 'main', ['shopify'], rules)[0].format, 'png')
   for (const patch of [{ mainBlend: 'invalid' }, { localOnly: 1 }, { protectLight: 'no' }])
     assert.throws(() => validateCommerce({ ...c, items: [{ ...p, ...patch }] }))
+})
+
+test('AI suite: all slots use reference editing, honor the actual angle and reject missing product facts', () => {
+  const p = item(),
+    c = { ...emptyCommerce(), items: [p], kinds: Object.keys(shots) }
+  assert.equal(selectedMode(p), 'professional')
+  assert.ok(tasks(c).every((t) => t.ai === 'edit'))
+  assert.match(tasks(c).find((t) => t.k === 'feature').issue, /卖点/)
+  assert.match(tasks(c).find((t) => t.k === 'sole').issue, /实拍/)
+  p.feature = '轻量设计'
+  p.photos.push({ ...p.photos[0], id: 'close', view: 'detail' }, { ...p.photos[0], id: 'bottom', view: 'sole' })
+  for (const k of ['detail', 'sole']) {
+    const single = referencePhotos(p, { model: { model: 'single-image' } }, k)
+    assert.equal(single.length, 1)
+    assert.equal(single[0].view, k)
+    const multi = referencePhotos(p, { model: { model: 'gpt-image-2.6-flare' } }, k)
+    assert.equal(multi[0].view, k)
+    assert.equal(new Set(multi).size, 3)
+    assert.equal(p.photos[0].view, 'side')
+  }
+  assert.match(shotPrompt(p, 'feature', 'studio', p.photos), /轻量设计/)
+  assert.match(shotPrompt(p, 'detail', 'studio', p.photos), /微距/)
+  const alpha = shotPrompt(p, 'alpha', 'red floor', p.photos)
+  assert.match(alpha, /Alpha/)
+  assert.doesNotMatch(alpha, /red floor/)
+  for (const k of c.kinds) {
+    assert.match(shotPrompt(p, k, 'studio', p.photos), /海报标题/)
+    if (k !== 'wear') assert.throws(() => validateCommerce({ ...c, items: [{ ...p, [k + 'Blend']: 'invalid' }] }))
+    assert.throws(() => validateCommerce({ ...c, items: [{ ...p, [k + 'Brief']: 'x'.repeat(201) }] }))
+  }
+})
+
+test('Poster upgrade queues only the two failed local cutouts and center crop, not completed AI shots', () => {
+  const p = item(),
+    c = { ...emptyCommerce(), items: [p], kinds: ['main', 'alpha', 'detail', 'still', 'scene', 'wear'] }
+  for (const k of ['main', 'alpha', 'detail']) delete p[k + 'Blend']
+  for (const k of c.kinds)
+    p.results[k] = {
+      attempt: k,
+      recipe: recipe(p, k, c.style),
+      ...(['main', 'alpha'].includes(k)
+        ? { state: 'failed' }
+        : {
+            state: 'review',
+            src: 'blob://w/photo.jpg',
+            processing: k === 'detail' ? 'local' : k === 'wear' ? 'wear' : 'edit',
+          }),
+    }
+  const before = structuredClone(p.results)
+  const keys = directUpgrade(p, c.kinds)
+  assert.deepEqual(keys, ['main', 'alpha', 'detail'])
+  for (const k of keys) p[k + 'Blend'] = 'edit'
+  validateCommerce(c)
+  assert.deepEqual(p.results, before)
+  assert.deepEqual(
+    tasks(c).map((t) => t.state),
+    ['todo', 'todo', 'stale', 'review', 'review', 'review'],
+  )
+  assert.ok(tasks(c).every((t) => t.ai === 'edit'))
+  p.detailBlend = 'local'
+  p.results.detail.state = 'approved'
+  assert.deepEqual(directUpgrade(p, c.kinds), [])
 })

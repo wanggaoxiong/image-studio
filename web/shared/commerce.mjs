@@ -68,20 +68,20 @@ export const looks = {
 }
 export const models = { any: '不限', female: '成年女性', male: '成年男性' }
 export const isScene = (k) => k === 'scene' || k === 'still'
-export const isEdit = (p, k) => k === 'wear' || ((isScene(k) || k === 'main') && p[`${k}Blend`] === 'edit')
+export const isEdit = (p, k) => k === 'wear' || p[`${k}Blend`] === 'edit'
 export const aiEdge = (p) => p.aiEdge ?? 1024
 export const shots = {
   main: { name: '白底主图', note: '保留商品 · 居中排版' },
   alpha: { name: '透明底图', note: 'PNG · 品牌素材' },
-  detail: { name: '实拍细节', note: '细节实拍或中心裁切' },
+  detail: { name: '细节特写', note: '细节实拍或中心裁切' },
   feature: { name: '卖点图', note: '仅排版已确认文案' },
   still: { name: '静物摄影', note: 'AI 影棚 · 原商品合成', ai: 'generate' },
   scene: { name: '生活场景', note: 'AI 环境 · 原商品合成', ai: 'generate' },
   wear: { name: '穿搭 / 上脚', note: 'AI 示意 · 须核实款式', ai: 'edit' },
-  side: { name: '侧面实拍', view: 'side', note: '使用已标注的侧面图' },
-  angle: { name: '斜侧实拍', view: 'angle', note: '使用已标注的斜侧图' },
-  back: { name: '背面实拍', view: 'back', note: '使用已标注的背面图' },
-  sole: { name: '鞋底实拍', view: 'sole', note: '只使用鞋底实拍' },
+  side: { name: '侧面视图', view: 'side', note: '使用已标注的侧面图' },
+  angle: { name: '斜侧视图', view: 'angle', note: '使用已标注的斜侧图' },
+  back: { name: '背面视图', view: 'back', note: '使用已标注的背面图' },
+  sole: { name: '鞋底视图', view: 'sole', note: '只使用鞋底实拍' },
 }
 export const aiMode = (p, k) => (isEdit(p, k) ? 'edit' : shots[k].ai)
 export const usesModel = (k, processing) => !!shots[k].ai || processing === 'edit'
@@ -97,16 +97,27 @@ export function processLabel(p, k, r) {
   if (isEdit(p, k)) return 'AI 直出'
   return shots[k].ai ? 'AI 背景＋原图合成' : '本地处理'
 }
+export const configurableShots = Object.keys(shots).filter((k) => k !== 'wear')
+const blendSettings = (edit) =>
+  Object.fromEntries(configurableShots.map((k) => [k + 'Blend', edit ? 'edit' : isScene(k) ? 'composite' : 'local']))
 export const productionModes = {
-  professional: { mainBlend: 'edit', stillBlend: 'edit', sceneBlend: 'edit', localOnly: false },
-  fidelity: { mainBlend: 'local', stillBlend: 'composite', sceneBlend: 'composite', localOnly: false },
-  economy: { mainBlend: 'local', stillBlend: 'composite', sceneBlend: 'composite', localOnly: true },
+  professional: { ...blendSettings(true), localOnly: false },
+  fidelity: { ...blendSettings(false), localOnly: false },
+  economy: { ...blendSettings(false), localOnly: true },
 }
-export function selectedMode(p) {
+export function selectedMode(p, kinds = configurableShots) {
   if (p.localOnly) return 'economy'
-  if (isEdit(p, 'main') && isEdit(p, 'scene') && isEdit(p, 'still')) return 'professional'
-  if (!isEdit(p, 'main') && !isEdit(p, 'scene') && !isEdit(p, 'still')) return 'fidelity'
+  const active = kinds.filter((k) => k !== 'wear')
+  if (active.every((k) => isEdit(p, k))) return 'professional'
+  if (active.every((k) => !isEdit(p, k))) return 'fidelity'
   return 'custom'
+}
+// An explicit, per-SKU upgrade. Leave approved images, queued work and existing AI jobs alone.
+export function directUpgrade(p, kinds) {
+  if (p.localOnly || Object.values(p.results).some((r) => ['running', 'uncertain'].includes(r.state))) return []
+  return kinds.filter(
+    (k) => applicable(p, k) && !isEdit(p, k) && !['approved', 'rejected'].includes(p.results[k]?.state),
+  )
 }
 export function emptyCommerce() {
   return {
@@ -127,9 +138,8 @@ export function newItem(sku, photos, category = 'goods') {
     color: '',
     feature: '',
     tolerance: 28,
-    // Only new SKUs opt into reference-based scene generation. Missing fields mean legacy composite.
-    stillBlend: 'edit',
-    sceneBlend: 'edit',
+    // Missing blend fields on saved SKUs retain their original local/composite recipes.
+    ...productionModes.professional,
     results: {},
   }
 }
@@ -195,12 +205,12 @@ export function validateCommerce(c, nested = false) {
       !validText(p.feature, 48) ||
       typeof p.category !== 'string' ||
       !Object.hasOwn(categories, p.category) ||
-      ![undefined, 'local', 'edit'].includes(p.mainBlend) ||
+      configurableShots.some(
+        (k) => ![undefined, isScene(k) ? 'composite' : 'local', 'edit'].includes(p[`${k}Blend`]),
+      ) ||
       (p.localOnly !== undefined && typeof p.localOnly !== 'boolean') ||
       (p.protectLight !== undefined && typeof p.protectLight !== 'boolean') ||
-      ![undefined, 'composite', 'edit'].includes(p.sceneBlend) ||
-      ![undefined, 'composite', 'edit'].includes(p.stillBlend) ||
-      ['scene', 'still', 'wear', 'main'].some((k) => p[`${k}Brief`] !== undefined && !validText(p[`${k}Brief`], 200)) ||
+      Object.keys(shots).some((k) => p[`${k}Brief`] !== undefined && !validText(p[`${k}Brief`], 200)) ||
       ![undefined, 1024, 2048].includes(p.aiEdge) ||
       (p.removeShadow !== undefined && typeof p.removeShadow !== 'boolean') ||
       (p.ground !== undefined && (!Number.isInteger(p.ground) || p.ground < 60 || p.ground > 94)) ||
@@ -294,10 +304,10 @@ export function recipe(p, k, style) {
     photoFor(p, k).view,
     k === 'wear' ? p.photos.map((f) => [f.id, f.view]) : k === 'detail' ? null : p.tolerance,
     k === 'feature' ? p.feature : null,
-    aiMode(p, k) ? [k === 'main' ? '' : style, p.name] : null,
+    aiMode(p, k) ? [isScene(k) || k === 'wear' || k === 'feature' ? style : '', p.name] : null,
   ]
   // Keep beta.1 recipes byte-identical for default settings, including jobs in flight.
-  if ((isScene(k) || k === 'main') && isEdit(p, k)) {
+  if (k !== 'wear' && isEdit(p, k)) {
     fields[6] = p.photos.map((f) => [f.id, f.view])
     fields.push('edit')
   } else if (k !== 'wear' && k !== 'detail') {
@@ -352,7 +362,7 @@ export function stateFor(c, p, k) {
   if (!r) return 'todo'
   if (['uncertain', 'running'].includes(r.state)) return r.state
   if (r.state === 'rejected') return 'rejected'
-  if (r.recipe !== recipe(p, k, c.style)) return 'stale'
+  if (r.recipe !== recipe(p, k, c.style)) return r.state === 'failed' ? 'todo' : 'stale'
   if (r.state === 'approved' && (requirement(c, p, k) || shotIssue(p, k) || (isEdit(p, k) && r.verified !== true)))
     return 'review'
   if (r.state === 'approved' && (!reviewMatches(c, p, k, r.reviewKey) || skuProblem(c.items, p))) return 'review'

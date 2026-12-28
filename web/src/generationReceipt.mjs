@@ -41,10 +41,10 @@ export function describeDelivery(receipt) {
   return `已交付 ${deliveredCount}/${requestedCount} 张${amount}${saved}`
 }
 
-export function confirmedCharges(outcomes) {
+export function confirmedCharges(outcomes, label = '成功项实扣') {
   const charges = Object.values(outcomes).map(item => item.receipt?.chargedMicros).filter(Number.isSafeInteger)
   if (!charges.length) return ''
-  return ` · 成功项实扣 ${formatCreditsFromMicros(charges.reduce((sum, charge) => sum + charge, 0), '点')}`
+  return ` · ${label} ${formatCreditsFromMicros(charges.reduce((sum, charge) => sum + charge, 0), '点')}`
 }
 
 // A download/decoder/local compositing error must not discard successfully prepared

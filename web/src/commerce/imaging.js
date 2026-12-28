@@ -149,18 +149,18 @@ export async function makeMaster(p, k, subject, generated) {
   if (subject.cleaned) notes.push('已分离原投影，请核对底部边缘；可在商品档案关闭')
   if (subject.method === 'edge') notes.push('已抠除边缘相连的近似纯色背景，核对边缘与孔洞')
   if (Math.max(subject.width, subject.height) < 1200) notes.push('原图分辨率偏低，请检查放大清晰度')
-  if (k === 'alpha' || (k === 'main' && !isEdit(p, k)) || shots[k].view) {
+  if (!isEdit(p, k) && (k === 'alpha' || k === 'main' || shots[k].view)) {
     if (k !== 'alpha') {
       ctx.fillStyle = 'white'
       ctx.fillRect(0, 0, edge, edge)
     }
     drawProduct(ctx, subject, 0.9, 0.5)
-  } else if (k === 'detail') {
+  } else if (k === 'detail' && !isEdit(p, k)) {
     const { width, height, canvas } = subject
     const side = Math.min(width, height) * (photoFor(p, k).view === 'detail' ? 1 : 0.58)
     ctx.drawImage(canvas, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
     if (photoFor(p, k).view !== 'detail') notes.push('未指定细节实拍，已取主图中心区域')
-  } else if (k === 'feature') {
+  } else if (k === 'feature' && !isEdit(p, k)) {
     ctx.fillStyle = '#f0f0ed'
     ctx.fillRect(0, 0, edge, edge)
     drawProduct(ctx, subject, 0.64, 0.405)
@@ -174,10 +174,19 @@ export async function makeMaster(p, k, subject, generated) {
     notes.push('核对文字、数据来源及宣传用语')
   } else {
     const scene = await readImage(generated)
-    if (alphaBounds(scene.context, scene.width, scene.height).empty) throw Error('模型返回了全透明图片')
+    if (k === 'alpha') {
+      if (!validMatte(scene))
+        throw Object.assign(
+          Error('模型已返回图片，但缺少有效透明背景。请核对原任务费用，切换支持透明 PNG 的模型后再试。'),
+          { code: 'INVALID_ALPHA' },
+        )
+      notes.push('已检查真实透明通道，请用深底检查商品边缘和孔隙')
+    } else if (alphaBounds(scene.context, scene.width, scene.height).empty) throw Error('模型返回了全透明图片')
     if (scene.width !== scene.height) throw Error('模型未返回方图，请核对原任务，避免裁切商品')
     modelEdge = scene.width
     if (modelEdge < aiEdge(p)) notes.push(`实际模型返回 ${modelEdge} px，低于请求尺寸，放大不代表原生高分辨率`)
+    if (k === 'feature') notes.push('请逐字核对已确认的卖点：' + p.feature.trim())
+    if (k === 'detail') notes.push('AI 细节特写，不是实拍证据，请核对纹理、缝线与标志')
     if (k === 'wear') {
       notes.push('AI 穿搭示意，核对款式、结构、授权及披露，不代表实际合身度')
     }
@@ -203,11 +212,45 @@ export async function makeMaster(p, k, subject, generated) {
   }
 }
 
-// Add a JPEG XMP packet *after* Canvas re-encoding. Never market an AI composite as a photograph.
+// A nominal alpha channel or a stray translucent pixel is not an isolated product.
+function validMatte({ context, width, height }) {
+  const { data } = context.getImageData(0, 0, width, height)
+  let clear = 0,
+    solid = 0,
+    clearEdge = 0
+  for (let i = 0; i < width * height; i++) {
+    const a = data[4 * i + 3]
+    if (a >= 128) solid++
+    if (a > 8) continue
+    clear++
+    if (i < width || i >= width * (height - 1) || i % width === 0 || i % width === width - 1) clearEdge++
+  }
+  return (
+    clear >= width * height * 0.01 && solid >= width * height * 0.001 && clearEdge >= (2 * (width + height) - 4) * 0.8
+  )
+}
+
+// Canvas encodes a new file: write XMP to the appropriate container after rendering.
+function tagPng(blob, xml) {
+  // Uncompressed XMP iTXt immediately after the fixed-size IHDR chunk.
+  const block = new TextEncoder().encode(`iTXtXML:com.adobe.xmp\0\0\0\0\0${xml}`)
+  const chunk = new Uint8Array(block.length + 8)
+  const header = new DataView(chunk.buffer)
+  header.setUint32(0, block.length - 4)
+  chunk.set(block, 4)
+  let crc = 0xffffffff
+  for (const byte of block) {
+    crc ^= byte
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+  }
+  header.setUint32(block.length + 4, ~crc)
+  return new Blob([blob.slice(0, 33), chunk, blob.slice(33)], { type: 'image/png' })
+}
 async function markAI(blob, wear, edit) {
   const type = wear || edit ? 'trainedAlgorithmicMedia' : 'compositeWithTrainedAlgorithmicMedia'
-  const xmp = `http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" Iptc4xmpExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/${type}"${wear ? ' xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li>contains-synthetic-performer</rdf:li></rdf:Bag></dc:subject></rdf:Description>' : '/>'}</rdf:RDF></x:xmpmeta>`
-  const bytes = new TextEncoder().encode(xmp),
+  const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" Iptc4xmpExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/${type}"${wear ? ' xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li>contains-synthetic-performer</rdf:li></rdf:Bag></dc:subject></rdf:Description>' : '/>'}</rdf:RDF></x:xmpmeta>`
+  if (blob.type === 'image/png') return tagPng(blob, xml)
+  const bytes = new TextEncoder().encode(`http://ns.adobe.com/xap/1.0/\0${xml}`),
     len = bytes.length + 2
   return new Blob([blob.slice(0, 2), new Uint8Array([255, 225, len >> 8, len & 255]), bytes, blob.slice(2)], {
     type: 'image/jpeg',
@@ -237,7 +280,11 @@ export async function derive(src, k, spec, processing) {
     const { width, height, context } = await readImage(blob)
     if (width !== edge || height !== edge) throw Error('交付尺寸异常')
     const bounds = alphaBounds(context, width, height)
-    if (bounds.empty || (k === 'alpha' && !bounds.transparent)) throw Error('透明通道或图片内容异常')
+    if (
+      bounds.empty ||
+      (k === 'alpha' && (!bounds.transparent || (processing === 'edit' && !validMatte({ context, width, height }))))
+    )
+      throw Error('透明通道或图片内容异常')
     if (k === 'main') {
       const d = context.getImageData(0, 0, width, height).data
       let left = edge,
@@ -259,7 +306,7 @@ export async function derive(src, k, spec, processing) {
         }
       }
       if (ink < edge * edge * 0.001 || Math.max(right - left + 1, bottom - top + 1) < edge * 0.85)
-        throw Error('主体占比估计不足 85% 或与底色过近，请检查原图与抠图容差')
+        throw Error('主体占比估计不足 85% 或与底色过近，请检查商品与背景')
     }
     return { blob, extension }
   }

@@ -31,6 +31,10 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
     assert.equal(new URL(url).port, '9')
     calls++
     if (calls === 4) batchSubmitted.resolve()
+    if (calls === 5) {
+      assert.equal(opts.body.get('background'), 'transparent')
+      assert.match(opts.body.get('prompt'), /真实 Alpha/)
+    }
     if (calls !== 2) return Response.json({ data: [{ b64_json: samplePngBase64 }] })
     started.resolve()
     return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true }))
@@ -95,7 +99,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   const { model } = await call('/api/config')
   const item = newItem('SH-1', [{id:'shoe',name:'shoe.png',view:'side',src:`data:image/png;base64,${samplePngBase64}`}], 'shoes')
   item.stillBlend = 'composite'
-  let commerce = {...emptyCommerce(), items:[item], kinds:['still','scene']}
+  let commerce = {...emptyCommerce(), items:[item], kinds:['still','scene','alpha']}
   const rows = commerce.kinds.map(k => {
     const attempt = crypto.randomUUID()
     commerce = beginAttempt(commerce, item.id, k, attempt)
@@ -103,7 +107,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
     return {id:item.id,k,attempt,expectedMaxTotalMicros:1_000_000}
   })
   const projectId = 'batch'
-  const payload = {projectId, orderId:'original', model, rows, expectedMaxTotalMicros:2_000_000}
+  const payload = {projectId, orderId:'original', model, rows, expectedMaxTotalMicros:3_000_000}
   const batch = '/api/commerce/batches'
   const saved = await call('/api/web-projects', {id:projectId, workspace:{schemaVersion:1,commerce}})
   await call('/api/web-projects/mutate',{id:projectId,revision:saved.revision,action:'set-visibility',visibility:'workspace'},403)
@@ -112,7 +116,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   await call(batch, {...payload,rows:[rows[0],{...rows[1],attempt:'absent'}]},409)
   assert.equal((await call('/api/jobs?projectId=batch')).jobs.length,0)
   const accepted = await call(batch,payload,202)
-  assert.equal(accepted.jobs.length,2)
+  assert.equal(accepted.jobs.length,3)
   await batchSubmitted.promise
   for(const {jobId} of accepted.jobs){
     let result
@@ -125,5 +129,5 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
     assert.ok(result.result.images[0].dataUrl)
   }
   assert.equal((await call(batch,payload,202)).deduped,true)
-  assert.equal(calls,4)
+  assert.equal(calls,5)
 })

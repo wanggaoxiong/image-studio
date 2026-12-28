@@ -35,7 +35,7 @@ function resolveRow(c, row, config, projectId) {
   const caps = getModelCapabilities(model, config.customModels)
   const edit = task.ai === 'edit'
   if (edit && !caps.features?.edit) reject('当前模型不支持参考图编辑')
-  const photos = edit ? referencePhotos(p, { model: config, service: config }) : []
+  const photos = edit ? referencePhotos(p, { model: config, service: config }, k) : []
   const payload = {
     projectId,
     commerceBatch: true,
@@ -43,7 +43,7 @@ function resolveRow(c, row, config, projectId) {
     n: 1,
     quality: caps.qualities.includes('high') ? 'high' : caps.defaultQuality,
     size: `${task.edge}x${task.edge}`,
-    background: 'opaque',
+    background: k === 'alpha' ? 'transparent' : 'opaque',
     prompt: shotPrompt(p, k, c.style, photos),
     expectedMaxTotalMicros,
     ...(edit ? { workflow: 'redesign' } : {}),

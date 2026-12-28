@@ -17,6 +17,7 @@ import { baseline, advanceDelivery, matchesDelivery, validateDeliveries } from '
 import { switchOrder, freezeRun, remaining } from '../web/shared/commerce-orders.mjs'
 function fixture() {
   const p = newItem('SH-14', [{ id: 'src', view: 'side', name: 'shoe.jpg', src: 'blob://w/shoe.jpg' }], 'shoes')
+  delete p.mainBlend // Legacy local white master
   const c = { ...emptyCommerce(), items: [p], kinds: ['main', 'scene', 'wear'], platforms: ['amazon'] }
   for (const k of c.kinds)
     p.results[k] = { state: 'review', attempt: k, recipe: recipe(p, k, c.style), src: 'blob://w/shoe.png' }
@@ -102,6 +103,8 @@ test('Industry plans pin a real detail requirement and exclude inapplicable shot
     p.results = {}
     validateCommerce(c)
     assert.ok(c.kinds.includes(plan.sample))
+    assert.equal(tasks(c).find((t) => t.k === 'detail').issue, '')
+    p.detailBlend = 'local'
     assert.match(tasks(c).find((t) => t.k === 'detail').issue, /细节/)
     const rows = tasks({ ...c, kinds: ['wear', 'sole', 'main'] })
     assert.equal(rows.length, plan.category === 'goods' ? 1 : plan.category === 'apparel' ? 2 : 3)

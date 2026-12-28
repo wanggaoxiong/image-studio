@@ -11,7 +11,7 @@ function samples(canvas, size) {
   return ctx.getImageData(0, 0, size, size).data
 }
 async function compare(p, result) {
-  const ref = await prepareSubject(p, 'alpha'),
+  const ref = await prepareSubject({ ...p, alphaBlend: 'local' }, 'alpha'),
     out = await readImage(result.src)
   const box = ref.bounds,
     size = Math.max(box.width, box.height) / 0.9
@@ -66,7 +66,7 @@ export default function Inspection({ item, result }) {
     return () => {
       live = false
     }
-  }, [result.src, item.photos, item.tolerance, item.removeShadow, item.category])
+  }, [result.src, item.photos, item.tolerance, item.protectLight, item.removeShadow, item.category])
   useEffect(() => {
     if (!data) return
     const [x, y] = at,

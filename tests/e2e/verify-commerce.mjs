@@ -97,7 +97,16 @@ try {
     g.fillRect(0, 0, 1280, 1280)
     g.fillStyle = '#dccfbf'
     g.fillRect(0, 800, 1280, 480)
-    return { src, second, bg: canvas.toDataURL() }
+    const bg = canvas.toDataURL()
+    g.fillStyle = '#001935'
+    g.fillRect(0, 0, 1280, 510)
+    g.fillStyle = '#fff'
+    g.fillText('SALE / ADVERTISING', 230, 110)
+    const poster = canvas.toDataURL()
+    g.clearRect(0, 0, 1280, 1280)
+    g.fillStyle = '#102630'
+    g.fillRect(200, 80, 880, 1120)
+    return { src, second, bg, poster, alpha: canvas.toDataURL() }
   })
   const file = (name, data = fixture.src) => ({
     name,
@@ -109,6 +118,14 @@ try {
   await page.getByRole('button', { name: '每图一款' }).first().click()
   await (await chooser).setFiles([file('BOT-01.png'), file('BOT-02.png', fixture.second)])
   await page.getByText('2 SKU', { exact: true }).waitFor()
+  // Explicitly opt into local processing for the original no-AI delivery scenario.
+  for (const i of [1, 0]) {
+    await page.locator('.cm-list button').nth(i).click()
+    assert.equal(await page.getByLabel('生产方式', { exact: true }).inputValue(), 'professional')
+    const settings = page.locator('.cm-settings details').first()
+    if (!(await settings.evaluate((el) => el.open))) await settings.locator('summary').click()
+    for (const name of ['白底主图', '透明底图', '细节特写']) await page.getByLabel(name + '方式').selectOption('local')
+  }
   await click('生成样张')
   await page.getByRole('button', { name: '确认实物一致并定稿' }).waitFor()
   await shot('review')
@@ -141,6 +158,7 @@ try {
     })
   })
   await page.getByRole('checkbox', { name: /静物摄影/ }).check()
+  await page.locator('.cm-settings details').first().locator('summary').click()
   // New products default to direct studio shots; explicitly select the free-to-recompose path.
   for (const i of [1, 0]) {
     await page.locator('.cm-list button').nth(i).click()
@@ -149,7 +167,7 @@ try {
   }
   await click('批量生产 (2)')
   await page.getByText(/完成 2 张 · 异常 0/).waitFor({ timeout: 30000 })
-  await page.getByText(/成功项实扣 15\.75 点/).waitFor()
+  await page.getByText(/已返回结果实扣 15\.75 点/).waitFor()
   assert.equal(
     await page
       .locator('.cm-bottom')
@@ -322,6 +340,7 @@ try {
   await page.getByRole('checkbox', { name: /生活场景/ }).check()
   assert.equal(await page.getByLabel('生活场景方式').inputValue(), 'edit')
   assert.equal(await page.getByLabel('静物摄影方式').inputValue(), 'composite')
+  await page.locator('.cm-settings details').first().locator('summary').click()
   await page.getByLabel('静物摄影方式').selectOption('edit')
   await page.locator('summary').filter({ hasText: '静物摄影 · 提示词' }).click()
   await page.getByLabel('静物摄影补充要求').fill('浅灰岩板，侧面柔光')
@@ -372,6 +391,9 @@ try {
   assert.equal(await page.getByRole('button', { name: '生成样张' }).isEnabled(), false)
   await page.getByLabel('生产方式', { exact: true }).selectOption('professional')
   await page.getByLabel('指定样张').selectOption('detail')
+  assert.equal(await page.getByRole('button', { name: '生成样张' }).isEnabled(), true)
+  await page.locator('.cm-settings details').first().locator('summary').click()
+  await page.getByLabel('细节特写方式').selectOption('local')
   assert.equal(await page.getByRole('button', { name: '生成样张' }).isEnabled(), false)
   const detailView = page.waitForEvent('filechooser')
   await click('＋ 补充视角')
@@ -438,9 +460,77 @@ try {
   await page.getByText('2 SKU', { exact: true }).waitFor()
   await click('交付记录')
   await page.getByText(/V3 · 完整交付/).waitFor()
+  // Reproduce a legacy project: complex poster, two failed cutouts, a center crop and three completed edits.
+  await click('套图工作台')
+  const order = page.locator('.cm-order')
+  if (!(await order.evaluate((el) => el.open))) await order.locator('summary').click()
+  await page.getByLabel('任务单名称').fill('复杂背景')
+  await click('按方案新建')
+  await page.getByText('从一件商品开始').waitFor()
+  await page.getByLabel('新商品分类').selectOption('shoes')
+  const posterChooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '每图一款' }).first().click()
+  await (await posterChooser).setFiles(file('POSTER.png', fixture.poster))
+  await page.locator('.cm-gallery button').nth(5).waitFor()
+  assert.equal(await page.locator('.cm-gallery button').filter({ hasText: 'AI 直出' }).count(), 6)
+  await page.locator('.cm-settings details').first().locator('summary').click()
+  for (const name of ['白底主图', '透明底图', '细节特写']) await page.getByLabel(name + '方式').selectOption('local')
+  const edits = []
+  let opaque = true
+  await page.unroute('**/api/jobs')
+  await page.route('**/api/jobs', async (route) => {
+    const body = route.request().postDataJSON()
+    edits.push(body)
+    const alpha = body.background === 'transparent'
+    const dataUrl = alpha && !opaque ? fixture.alpha : fixture.src
+    await route.fulfill({
+      json: {
+        status: 'succeeded',
+        result: {
+          jobId: 'poster-' + edits.length,
+          images: [{ dataUrl }],
+          cost: { billingSource: 'platform', chargedMicros: 10000 },
+        },
+      },
+    })
+  })
+  await click('批量生产 (6)')
+  await page.getByText(/完成 4 张 · 异常 2/).waitFor({ timeout: 45000 })
+  assert.equal(edits.length, 3)
+  await shot('poster-before')
+  await click('改用 AI 直出 (3)')
+  assert.equal(edits.length, 3)
+  assert.equal(await page.getByLabel('生产方式', { exact: true }).inputValue(), 'professional')
+  await shot('poster-ready')
+  await click('批量生产 (3)')
+  await page.getByText(/完成 2 张 · 异常 1/).waitFor({ timeout: 45000 })
+  assert.equal(edits.length, 6)
+  assert.ok(edits.every((body) => body.kind === 'edit' && body.images.length === 1 && body.prompt.includes('海报标题')))
+  assert.ok(edits.every((body) => body.images[0].dataUrl === edits[0].images[0].dataUrl))
+  assert.match(edits[3].prompt, /纯白底主图/)
+  assert.equal(edits[4].background, 'transparent')
+  assert.match(edits[5].prompt, /微距/)
+  await page.locator('.cm-gallery button').filter({ hasText: '缺少有效透明背景' }).click()
+  await page.getByText(/平台实扣 1 点/).waitFor()
+  opaque = false
+  await click('生产此图')
+  await page.getByText(/已检查真实透明通道/).waitFor()
+  assert.equal(edits.length, 7)
+  await page.getByRole('checkbox', { name: /我已核对 AI/ }).check()
+  await click('确认实物一致并定稿')
+  await page.getByText('1 / 6 定稿').waitFor()
+  const alphaDownload = page.waitForEvent('download')
+  await click('导出定稿 ZIP')
+  const alphaZip = await JSZip.loadAsync(await readFile(await (await alphaDownload).path()))
+  const alphaPng = await alphaZip.file('assets/POSTER/POSTER_alpha.png').async('nodebuffer')
+  assert.equal(alphaPng.readUInt32BE(16), 2048)
+  assert.ok(alphaPng.includes('trainedAlgorithmicMedia'))
+  const alphaManifest = JSON.parse(await alphaZip.file('manifest.json').async('string'))
+  assert.equal(alphaManifest.files[0].processing, 'edit')
+  assert.equal(alphaManifest.files[0].ai, true)
   assert.deepEqual(errors, [])
   console.log(
-    'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change OK',
+    'Commerce: 2 SKUs, review, cloud reload, mocked AI recovery, 7 partial / 13 delta / 20 full files, hosted reload, rule change, poster upgrade and native alpha export OK',
   )
 } catch (e) {
   if (page) {

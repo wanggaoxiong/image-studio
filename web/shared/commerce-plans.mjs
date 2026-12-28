@@ -35,6 +35,7 @@ export function planPatch(id) {
 }
 export function requirement(c, p, k) {
   if (!c.scheme) return ''
-  if (k === 'detail' && !p.photos.some((f) => f.view === 'detail')) return '方案要求补充「细节」实拍，不使用中心裁切'
+  if (k === 'detail' && p.detailBlend !== 'edit' && !p.photos.some((f) => f.view === 'detail'))
+    return '方案要求补充「细节」实拍，不使用中心裁切'
   return ''
 }

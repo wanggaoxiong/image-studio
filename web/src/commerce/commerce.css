@@ -740,3 +740,23 @@
   line-height: 1.6;
   color: var(--muted);
 }
+
+.cm-upgrade {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line);
+}
+.cm-upgrade > div {
+  flex: 1 1 240px;
+}
+.cm-upgrade b {
+  color: var(--text);
+}
+.cm-upgrade button {
+  color: var(--accent);
+}
+.cm-settings details[open] > label {
+  margin-top: 10px;
+}

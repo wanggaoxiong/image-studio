@@ -26,6 +26,7 @@ const src =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAOU/wOQAAAABJRU5ErkJggg=='
 function scenario() {
   const p = newItem('TEST-01', [{ id: 'front', view: 'front', name: 'shoe.png', src }], 'shoes')
+  delete p.mainBlend // Legacy local white master
   const c = { ...emptyCommerce(), items: [p], rules: defaultRules() }
   p.results.main = {
     state: 'approved',

@@ -30,6 +30,8 @@ export function modelProblem(list, { service, model }) {
   const caps = getModelCapabilities(id, service?.customModels)
   if (list.some((t) => t.ai === 'edit') && (service?.localModelId || !caps.features?.edit))
     return 'AI 直出或穿搭需要支持参考图编辑的模型，请切换模型或改用原图合成'
+  if (list.some((t) => t.k === 'alpha' && t.ai) && !caps.transparent)
+    return '当前模型不支持透明背景，请切换模型，或改用本地透明底图'
   if (
     list.some((t) => t.ai && t.edge === 2048) &&
     (service?.localModelId || validateSize(id, '2048x2048', service?.customModels))
@@ -69,7 +71,7 @@ export async function recompose(c, p, k, projectId) {
 async function send(p, k, style, context, attempt, batch, onStage) {
   const { service, pricing, projectId, model } = context
   const params = requestParams(context, aiEdge(p))
-  const refs = isEdit(p, k) ? referencePhotos(p, context) : []
+  const refs = isEdit(p, k) ? referencePhotos(p, context, k) : []
   const body = {
     ...requestQuote(pricing, params),
     projectId,
@@ -79,7 +81,7 @@ async function send(p, k, style, context, attempt, batch, onStage) {
     quality: params.quality,
     n: 1,
     prompt: shotPrompt(p, k, style, refs),
-    background: 'opaque',
+    background: k === 'alpha' ? 'transparent' : 'opaque',
   }
   if (isEdit(p, k)) {
     const caps = getModelCapabilities(model.capabilityModel || model.model, service?.customModels)
@@ -110,7 +112,7 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     const { id, k, ai } = task,
       p = c.items.find((row) => row.id === id)
     const old = p.results[k]
-    if(!recover && ai && p.localOnly) throw Error('经济模式不调用 AI，请先切换生产方式')
+    if (!recover && ai && p.localOnly) throw Error('经济模式不调用 AI，请先切换生产方式')
     if (task.issue && !recover) throw Error(`${p.sku} · ${task.issue}`)
     if (recover && (!ai || old?.state !== 'uncertain' || old.recipe !== recipe(p, k, c.style)))
       throw Error('请先恢复提交时的素材和风格，再找回原任务')
@@ -130,12 +132,13 @@ export async function runProduction(initial, list, context, { save, stage, stopp
       }
     }
     let result,
+      receipt,
       received = false,
       prepared = false
     try {
       const input = await prepareSubject(p, k)
       prepared = true
-      let afterUrl, receipt
+      let afterUrl
       if (ai) {
         message(recover ? '查找原任务' : '等待模型')
         const payload = recover
@@ -160,11 +163,12 @@ export async function runProduction(initial, list, context, { save, stage, stopp
         model: ai ? pending.model || context.model.model : undefined,
         createdAt: new Date().toISOString(),
       }
-      // Looking up a previous job is not another charge for this batch.
-      if (receipt && !recover) settled.push({ receipt })
       done++
     } catch (error) {
+      // A decoded but opaque PNG is a known bad delivery, not a missing job.
+      const invalidAlpha = error.code === 'INVALID_ALPHA' && !!receipt
       const uncertain =
+        !invalidAlpha &&
         ai &&
         ((recover && !prepared) ||
           received ||
@@ -174,17 +178,25 @@ export async function runProduction(initial, list, context, { save, stage, stopp
         ...pending,
         model: pending.model || context.model.model,
         state: uncertain ? 'uncertain' : 'failed',
+        ...(invalidAlpha ? { receipt: { ...receipt, savedCount: 0, partial: true } } : {}),
         error: String(error.message).slice(0, 500),
       }
       failed++
     } finally {
+      // A delivered but unusable transparency result can still be billed. Recovery is never a new charge.
+      if (receipt && !recover) settled.push({ receipt })
       if (ai) context.refresh?.()
     }
     c = updateResult(c, id, k, result)
     await save(c)
     if (result.state === 'uncertain') break
   }
-  return { done, failed, left: list.length - done - failed, charges: confirmedCharges(settled) }
+  return {
+    done,
+    failed,
+    left: list.length - done - failed,
+    charges: confirmedCharges(settled, '已返回结果实扣'),
+  }
 }
 
 // Checkpoint before admission. A missing response is not proof of a failed submission.

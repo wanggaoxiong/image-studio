@@ -11,6 +11,7 @@ import {
   isEdit,
   shotNote,
   productionModes,
+  directUpgrade,
   processLabel,
   photoLabels,
   defaultRules,
@@ -128,17 +129,27 @@ export default function CommerceStudio({
   const reviewId = result?.src ? JSON.stringify([result.attempt, reviewKey(c, p, k)]) : null
   const checked = reviewId !== null && verification === reviewId
   const reusable = list.filter((t) => t.reuse && t.state === 'stale')
-  const blocked = list.filter((t) => isNew(t) && t.issue)
+  const upgrade = p ? directUpgrade(p, kinds) : []
+  // Many SKUs share one model and size. Resolve each capability combination once per render.
+  const capabilityErrors = new Map()
+  const unsupported = (t) => {
+    if (!t.ai) return ''
+    const key = `${t.k}:${t.ai}:${t.edge}`
+    if (!capabilityErrors.has(key)) capabilityErrors.set(key, modelProblem([t], context))
+    return capabilityErrors.get(key)
+  }
+  const blocked = list.filter((t) => isNew(t) && !t.paused && (t.issue || unsupported(t)))
   const shared = context.access?.shared
   const reviewer = !shared || context.access.manager
   const protectedShot = (t) => !reviewer && c.items.find((row) => row.id === t.id)?.results[t.k]?.state === 'approved'
   const waiting = new Set(c.items.filter(pending).map((row) => row.id))
   const available = (t) => !waiting.has(t.id) && !protectedShot(t)
-  const planned = list.filter((t) => ready(t) && available(t)),
+  const planned = list.filter((t) => ready(t) && available(t) && !unsupported(t)),
+    thisSku = planned.filter((t) => t.id === p?.id),
     estimate = planCost(planned, context)
   const specs = p ? deliverySpecs(p, k, c.platforms, c.rules) : []
   const canRun = !(readOnly || busy || c.archived)
-  const resume = remaining(c).filter(available)
+  const resume = remaining(c).filter((t) => available(t) && !unsupported(t))
   const cloudEnabled = context.saas && batch && !shared && context.pricing?.billingSource === 'platform'
   const hosted = list.filter(
     (t) => t.state === 'uncertain' && c.items.find((row) => row.id === t.id).results[t.k].cloud,
@@ -238,7 +249,6 @@ export default function CommerceStudio({
         for (const row of rows) row.category = photoLabels(row.photos[0].name).category || 'goods'
       if (!batch && rows.length > 1) throw Error('当前版本每项目可处理一个商品')
       if (c.items.length + rows.length > 50) throw Error('单项目最多 50 个 SKU')
-      if (c.scheme) for (const row of rows) Object.assign(row, productionModes.professional)
       update({ items: [...c.items, ...rows] })
       select(rows[0].id)
       setMode('gallery')
@@ -578,34 +588,37 @@ export default function CommerceStudio({
                         onChange={(e) => change({ feature: e.target.value })}
                       />
                     </label>
-                    <label>
-                      抠图容差 · {p.tolerance}
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        value={p.tolerance}
-                        onChange={(e) => change({ tolerance: Number(e.target.value) })}
-                      />
-                    </label>
-                    <label className="cm-option">
-                      <input
-                        type="checkbox"
-                        checked={p.protectLight !== false}
-                        onChange={(e) => change({ protectLight: e.target.checked })}
-                      />
-                      保护浅色主体
-                    </label>
-                    <small>纯白背景自动将容差限制在 8 以内，避免误删鞋带等浅色细节。关闭后使用手动容差。</small>
-                    <label className="cm-option">
-                      <input
-                        type="checkbox"
-                        checked={p.removeShadow !== false}
-                        onChange={(e) => change({ removeShadow: e.target.checked })}
-                      />
-                      分离底部原投影
-                    </label>
-                    <small>仅影响本地抠图与合成，透明 PNG 沿用原通道。旧成图请重新生产或复用底片。</small>
+                    <details>
+                      <summary>本地抠图选项 · 不影响 AI 直出</summary>
+                      <label>
+                        抠图容差 · {p.tolerance}
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          value={p.tolerance}
+                          onChange={(e) => change({ tolerance: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label className="cm-option">
+                        <input
+                          type="checkbox"
+                          checked={p.protectLight !== false}
+                          onChange={(e) => change({ protectLight: e.target.checked })}
+                        />
+                        保护浅色主体
+                      </label>
+                      <small>纯白背景自动将容差限制在 8 以内，避免误删鞋带等浅色细节。关闭后使用手动容差。</small>
+                      <label className="cm-option">
+                        <input
+                          type="checkbox"
+                          checked={p.removeShadow !== false}
+                          onChange={(e) => change({ removeShadow: e.target.checked })}
+                        />
+                        分离底部原投影
+                      </label>
+                      <small>仅影响本地抠图与合成，透明 PNG 沿用原通道。旧成图请重新生产或复用底片。</small>
+                    </details>
                   </fieldset>
                 )}
               </>
@@ -659,7 +672,7 @@ export default function CommerceStudio({
                   ))}
                 </div>
                 <p>
-                  拖入同款的多角度实拍，第一张作为主图。
+                  上传随拍、海报或多角度商品照，第一张作为主图。默认全套 AI 直出，确认费用后生成。
                   <br />
                   不同商品请选「每图一款」，用文件名生成 SKU。
                 </p>
@@ -803,6 +816,28 @@ export default function CommerceStudio({
                   <h3>商品套图</h3>
                   <small>点击卡片查看与返工</small>
                 </div>
+                {!!upgrade.length && !locked && (
+                  <div className="cm-run-note cm-upgrade">
+                    <div>
+                      <b>海报或复杂背景？</b>
+                      <br />
+                      <small>
+                        {upgrade.map((k) => shots[k].name).join('、')}{' '}
+                        可改用原图直接生成。仅更改本款设置，确认费用后才会调用模型。
+                      </small>
+                    </div>
+                    <button
+                      disabled={!canRun}
+                      onClick={() => {
+                        change(Object.fromEntries(upgrade.map((k) => [k + 'Blend', 'edit'])))
+                        choose(upgrade[0])
+                        tell('已切换为 AI 直出，原图仍保留。请选择生成样张或批量生产。')
+                      }}
+                    >
+                      改用 AI 直出 ({upgrade.length})
+                    </button>
+                  </div>
+                )}
                 <label>
                   指定样张
                   <select aria-label="指定样张" value={k} disabled={busy} onChange={(e) => choose(e.target.value)}>
@@ -831,7 +866,9 @@ export default function CommerceStudio({
                       </div>
                       <small>
                         {t.issue ||
-                          p.results[t.k]?.error ||
+                          (isNew(t) && !t.paused && unsupported(t)) ||
+                          (t.state === 'failed' || t.state === 'uncertain' ? p.results[t.k]?.error : '') ||
+                          (t.state === 'stale' ? `下次生产：${processLabel(p, t.k)}` : '') ||
                           (t.paused && !p.results[t.k]?.src
                             ? '经济模式 · 已跳过'
                             : processLabel(p, t.k, p.results[t.k]))}
@@ -920,7 +957,8 @@ export default function CommerceStudio({
                 )}
                 <p>
                   {task.issue ||
-                    result?.error ||
+                    (isNew(task) && !task.paused && unsupported(task)) ||
+                    (task.state === 'failed' || task.state === 'uncertain' ? result?.error : '') ||
                     (task.state === 'stale' ? `下次生产：${processLabel(p, k)}` : shotNote(p, k))}
                 </p>
                 {result?.notes?.map((note) => (
@@ -929,7 +967,7 @@ export default function CommerceStudio({
                 {result?.src && task.ai && task.state !== 'stale' && (
                   <Inspection key={`${p.id}-${k}-${result.attempt}`} item={p} result={result} />
                 )}
-                {result?.receipt && (
+                {result?.receipt && task.state !== 'todo' && (
                   <small>
                     {result.model} · {result.modelEdge ? `实际返回 ${result.modelEdge} px · ` : ''}
                     {result.reused ? '复用底片 · 原任务 ' : ''}
@@ -1006,6 +1044,11 @@ export default function CommerceStudio({
                       </label>
                     )}
                     <div className="cm-actions">
+                      {!task.ai && upgrade.includes(k) && (
+                        <button disabled={!canRun || locked} onClick={() => change({ [k + 'Blend']: 'edit' })}>
+                          此图改用 AI 直出
+                        </button>
+                      )}
                       {task.reuse && (
                         <button disabled={!canRun || locked || !!task.issue} onClick={reusePlate}>
                           复用原底片 · 不扣算力
@@ -1178,17 +1221,7 @@ export default function CommerceStudio({
                             />
                             {s.name}
                             <small>
-                              {p
-                                ? isEdit(p, key)
-                                  ? 'AI 直出'
-                                  : s.ai
-                                    ? 'AI 合成'
-                                    : '本地'
-                                : s.ai
-                                  ? 'AI'
-                                  : key === 'main' && c.scheme
-                                    ? 'AI 直出'
-                                    : '本地'}
+                              {isEdit(p || productionModes.professional, key) ? 'AI 直出' : s.ai ? 'AI 合成' : '本地'}
                             </small>
                           </label>
                         ))}
@@ -1202,7 +1235,7 @@ export default function CommerceStudio({
                         />
                       </label>
                     </fieldset>
-                    {p && c.kinds.some((kind) => kind === 'main' || shots[kind].ai) && (
+                    {p && (
                       <PhotoSettings
                         item={p}
                         kinds={kinds}
@@ -1236,7 +1269,7 @@ export default function CommerceStudio({
                         </select>
                       </label>
                     )}
-                    <p>透明图单独入素材库，AI 图保留 JPEG 来源标记。穿搭使用当前编辑模型，不是专业尺码试穿。</p>
+                    <p>透明图单独入素材库，AI 图保留来源标记。穿搭使用当前编辑模型，不是专业尺码试穿。</p>
                     <details>
                       <summary>
                         规则来源 · {ruleVersion} / r{c.rules.revision}
@@ -1273,7 +1306,7 @@ export default function CommerceStudio({
                     : readOnly
                       ? '只读 · 可导出已定稿成果'
                       : blocked.length
-                        ? `${blocked.length} 项待补充，批量生产将跳过。${blocked[0].sku} · ${blocked[0].issue}`
+                        ? `${blocked.length} 项暂不可生产，批量将跳过。${blocked[0].sku} · ${blocked[0].issue || unsupported(blocked[0])}`
                         : mode === 'review'
                           ? '通过或退回只影响当前图位。'
                           : p
@@ -1296,10 +1329,15 @@ export default function CommerceStudio({
               <>
                 {mode === 'gallery' && (
                   <button
-                    disabled={!canRun || !task || !available(task) || !ready(task)}
+                    disabled={!canRun || !task || !available(task) || !ready(task) || !!unsupported(task)}
                     onClick={() => produce([task])}
                   >
                     生成样张
+                  </button>
+                )}
+                {batch && mode === 'gallery' && thisSku.length > 0 && thisSku.length < planned.length && (
+                  <button disabled={!canRun} onClick={() => produce(thisSku)}>
+                    仅生产本款 ({thisSku.length})
                   </button>
                 )}
                 {batch && ['gallery', 'matrix'].includes(mode) && (
