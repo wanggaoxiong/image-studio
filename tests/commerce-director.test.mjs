@@ -11,6 +11,13 @@ const env = {
   STUDIO_VISION_ENDPOINT: 'https://vision.invalid/v1/chat/completions',
 }
 const reply = (data) => Response.json({ choices: [{ message: { content: JSON.stringify(data) } }] })
+test('Director diagnoses an incorrect endpoint without exposing upstream details', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('private provider details', { status: 404 }))
+  await assert.rejects(
+    adviseCommerce(input, env),
+    (error) => error.status === 502 && /404.*Endpoint/.test(error.message) && !error.message.includes('private'),
+  )
+})
 test('Director accepts only bounded advice, distinct reference/candidate messages, no approval or feature mutation', async (t) => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {

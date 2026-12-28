@@ -10,6 +10,7 @@ export default function WorkflowModal({label,onClose,busy=false,children}) {
     const controls=()=>Array.from(container.current?.querySelectorAll('button:not(:disabled),input:not(:disabled):not([hidden]),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]') || []).filter(node=>node.getClientRects().length)
     controls()[0]?.focus()
     const keydown=event=>{
+      if(document.querySelector('dialog.studio-dialog[open]'))return
       if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(!locked.current)close.current?.()}
       if(event.key==='Tab'){
         const items=controls(),first=items[0],last=items.at(-1)

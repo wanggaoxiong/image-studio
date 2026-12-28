@@ -1,3 +1,4 @@
+import { useConfirm } from '../components/StudioDialog.jsx'
 import React, { useState } from 'react'
 import { goals, shots, verdicts } from '../../shared/commerce.mjs'
 import { currentAdvice, withAdvice } from '../../shared/commerce-direction.mjs'
@@ -9,12 +10,14 @@ export default function Director({
   order,
   persist,
   available,
+  model,
   mode,
   disabled,
   guard,
   apply,
   canApply,
 }) {
+  const decide = useConfirm()
   const review = mode === 'review',
     [goal, setGoal] = useState(p.direction?.goal || goals[0]),
     [intent, setIntent] = useState(''),
@@ -26,9 +29,12 @@ export default function Director({
   function ask() {
     guard(async () => {
       if (
-        !window.confirm(
-          `向独立多模态模型发送${review ? '参考图和成图' : refs.length + ' 张商品图'}的缩略图、商品信息和拍摄要求？供应商可能单独计费，不会自动生图或定稿。`,
-        )
+        !(await decide({
+          title: review ? '对照原图审查' : '策划当前图位',
+          subtitle: model,
+          submit: '开始分析',
+          message: `向独立多模态模型发送${review ? '参考图和成图' : refs.length + ' 张商品图'}的缩略图、商品信息和拍摄要求？供应商可能单独计费，不会自动生图或定稿。`,
+        }))
       )
         return
       reset()
@@ -88,7 +94,7 @@ export default function Director({
         <button disabled={disabled || !available} onClick={ask}>
           {review ? (answer ? '重新审图 · 另计费' : '对照原图审查') : '识别商品并策划此图'}
         </button>
-        <small>{available ? '供应商单独计费 · 不自动生图' : '需独立配置视觉模型'}</small>
+        <small>{available ? `${model || '视觉模型'} · 单独计费 · 不自动生图` : '需独立配置视觉模型'}</small>
         {answer && (
           <>
             <label>
@@ -107,13 +113,14 @@ export default function Director({
                 </small>
                 <button
                   disabled={disabled || !answer.brief.trim()}
-                  onClick={() => {
+                  onClick={async () => {
                     if (
-                      confirm(
-                        review
+                      await decide({
+                        title: review ? '退回当前版本' : '采纳拍摄要求',
+                        message: review
                           ? '将当前版本退回并替换本图补充要求？不会立即调用生图模型。'
                           : '替换当前图位的补充要求？不会立即生图。',
-                      )
+                      })
                     )
                       apply(answer.brief.trim())
                   }}

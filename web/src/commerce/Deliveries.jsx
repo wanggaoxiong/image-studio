@@ -1,8 +1,10 @@
+import { useConfirm } from '../components/StudioDialog.jsx'
 import React from 'react'
 import { advanceDelivery, deliveryLabels, nextSteps } from '../../shared/commerce-delivery.mjs'
 import { shots } from '../../shared/commerce.mjs'
 import { saveBlob } from '../imageDelivery.js'
 export default function Deliveries({ book, canRun, busy, save }) {
+  const decide = useConfirm()
   return (
     <div className="cm-records">
       <h2>交付记录</h2>
@@ -55,8 +57,13 @@ export default function Deliveries({ book, canRun, busy, save }) {
                 <button
                   key={status}
                   disabled={!canRun}
-                  onClick={() => {
-                    if (confirm(`记录 V${d.number} ${deliveryLabels[status]}？仅登记，不会对外发送文件。`))
+                  onClick={async () => {
+                    if (
+                      await decide({
+                        title: '更新交付记录',
+                        message: `记录 V${d.number} ${deliveryLabels[status]}？仅登记，不会对外发送文件。`,
+                      })
+                    )
                       save(book.map((v) => (v === d ? advanceDelivery(d, status) : v)))
                   }}
                 >

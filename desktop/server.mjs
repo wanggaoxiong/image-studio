@@ -1,4 +1,5 @@
-import { adviseCommerce, visionConfigured } from './lib/commerce-director.mjs'
+import { visionSettings } from './lib/vision-config.mjs'
+import { adviseCommerce } from './lib/commerce-director.mjs'
 import { dispatchCommerceBatch } from './lib/commerce-batch.mjs'
 import { commerceOverview } from './lib/commerce-approval.mjs'
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
@@ -1403,7 +1404,7 @@ async function handleRequest(request, response) {
     }
 
     if (!lifecycle.accepting && request.method === 'POST' &&
-        (requestPathname === '/api/jobs' || requestPathname === '/api/commerce/batches' || requestPathname === '/api/commerce/director' || requestPathname.startsWith('/api/images/'))) {
+        (requestPathname === '/api/jobs' || requestPathname === '/api/commerce/batches' || requestPathname.startsWith('/api/commerce/director') || requestPathname.startsWith('/api/images/'))) {
       sendJson(response, 503, { error: '服务暂停接单，已提交任务可继续查询或停止。' }); return
     }
 
@@ -2225,9 +2226,10 @@ async function handleRequest(request, response) {
     }
 
     // Opt-in preview: independent provider billing, never charge the image wallet or reuse an image key.
-    if (requestPathname === '/api/commerce/director' && ['GET','POST'].includes(request.method)) {
+    const visionConfigRoute = requestPathname === '/api/commerce/director/settings'
+    if ((visionConfigRoute || requestPathname === '/api/commerce/director') && ['GET','POST'].includes(request.method)) {
       const allowed = !offline && (isAuthMode ? webAuth?.user?.isPlatformSuperadmin === true : host === '127.0.0.1')
-      if (request.method === 'GET' && !allowed) {
+      if (!visionConfigRoute && request.method === 'GET' && !allowed) {
         sendJson(response, 200, { available: false, restricted: true }); return
       }
       requireFeature(allowed, '视觉策划预览仅开放给本机在线模式或平台管理员。')
@@ -2235,13 +2237,29 @@ async function handleRequest(request, response) {
         authRbac.assertPermission(webAuth, 'project:write')
         authRbac.assertPermission(webAuth, 'image:generate')
       }
+      const vision = visionSettings(studioDb, vaultOptions)
+      if (visionConfigRoute) {
+        assertServerConfigEditable(webAuth)
+        if (request.method === 'GET') { sendJson(response, 200, vision.summary()); return }
+        let input
+        try { input = JSON.parse(await readBody(request, 48 * 1024)) }
+        catch { throw Object.assign(Error('视觉设置格式无效'), {status:400}) }
+        if (input?.action === 'test') {
+          const draft = vision.draft(input)
+          const mode = input.review ? 'review' : 'plan'
+          await adviseCommerce({ mode, description:'连接测试：描述示例几何图案，按要求返回 JSON，不使用商品资料。', images: input.images }, vision.runtime(mode, draft))
+          sendJson(response, 200, { ok: true }); return
+        }
+        sendJson(response, 200, vision.save(input)); return
+      }
       if (request.method === 'GET') {
-        sendJson(response, 200, { available: visionConfigured() }); return
+        const { available, model, reviewModel } = vision.summary()
+        sendJson(response, 200, { available, model, reviewModel }); return
       }
       const raw = await readBody(request, 6 * 1024 * 1024)
       let input
       try { input = JSON.parse(raw) } catch { throw Object.assign(Error('视觉任务格式无效'), {status:400}) }
-      sendJson(response, 200, await adviseCommerce(input))
+      sendJson(response, 200, await adviseCommerce(input, vision.runtime(input?.mode)))
       return
     }
 

@@ -1,3 +1,6 @@
+import { ConfirmProvider, useConfirm } from '../components/StudioDialog.jsx'
+import VisionSettings from '../components/VisionSettings.jsx'
+import ProofActions from './ProofActions.jsx'
 import { plans, planPatch, applicable } from '../../shared/commerce-plans.mjs'
 import React, { useState, useRef, useEffect } from 'react'
 import WorkflowModal from '../components/workflow/WorkflowModal.jsx'
@@ -32,7 +35,7 @@ import {
   updateResult,
   views,
 } from '../../shared/commerce.mjs'
-import { importPhoto, packageApproved, reviewProof } from './imaging.js'
+import { importPhoto, packageApproved } from './imaging.js'
 import { ReviewQueue, ReturnEditor } from './ReviewTools.jsx'
 import Director from './Director.jsx'
 import Storyboard from './Storyboard.jsx'
@@ -69,19 +72,19 @@ const isNew = (t) => ['todo', 'stale'].includes(t.state)
 const ready = (t) => isNew(t) && !t.issue && !t.reuse && !t.paused
 const imgAccept = 'image/png,image/jpeg,image/webp'
 
-export default function CommerceStudio({
-  value,
-  onChange,
-  onSave,
-  onBusy,
-  onClose,
-  readOnly,
-  batch,
-  projectName,
-  context,
-}) {
+export default function CommerceStudio(props) {
+  return (
+    <ConfirmProvider>
+      <StudioContent {...props} />
+    </ConfirmProvider>
+  )
+}
+function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, batch, projectName, context }) {
   const [published, setPublished] = useState(null)
   const [vision, setVision] = useState(null)
+  const [visionOpen, setVisionOpen] = useState(false)
+  const decide = useConfirm()
+  const configureVision = !vision?.restricted && context.service?.canEdit !== false ? () => setVisionOpen(true) : null
   useEffect(() => {
     if (readOnly || context.service?.offline) return
     let live = true
@@ -276,6 +279,7 @@ export default function CommerceStudio({
         order={c}
         persist={persist}
         available={vision?.available}
+        model={review ? vision?.reviewModel || vision?.model : vision?.model}
         mode={review ? 'review' : 'plan'}
         disabled={!canRun || locked || (review && !reviewer)}
         guard={guard}
@@ -383,10 +387,42 @@ export default function CommerceStudio({
         const warn = ai.some((t) => t.ai === 'edit')
           ? 'AI 直出及穿搭将把商品参考图发送给模型，可能改变商标与外观。请确认素材授权。'
           : '静物与场景仅向模型发送背景提示词。'
+        const shotCounts = new Map()
+        for (const t of queue) shotCounts.set(t.k, (shotCounts.get(t.k) || 0) + 1)
+        const sizes = [...new Set(ai.map((t) => t.edge + ' px'))].join(' / ')
         if (
-          !window.confirm(
-            `${host ? '云端托管：接单后关闭网页仍会执行。返回生产矩阵同步生成结果。\n' : ''}生产 ${queue.length} 张母图，其中 ${ai.length} 次模型调用（${[...new Set(ai.map((t) => t.edge + ' px'))].join(' / ')}）。${cost}。\n${warn}\n${context.service.model || '当前模型'} · 已完成的调用可能计费，是否继续？`,
-          )
+          !(await decide({
+            title: host ? '确认云端托管' : '确认生产',
+            submit: host ? '确认托管' : `开始生产 ${queue.length} 张`,
+            subtitle: `${new Set(queue.map((t) => t.id)).size} 款商品 · ${queue.length} 张母图 · ${ai.length} 次生图调用`,
+            content: (
+              <>
+                <div className="sd-chips">
+                  {[...shotCounts].map(([id, n]) => (
+                    <span key={id}>
+                      {shots[id].name} × {n}
+                    </span>
+                  ))}
+                </div>
+                <div className="sd-line">
+                  <span>生图模型</span>
+                  <b>{context.service.model || '当前模型'}</b>
+                </div>
+                <div className="sd-line">
+                  <span>母图尺寸</span>
+                  <b>{sizes}</b>
+                </div>
+                <div className="sd-total">
+                  <span>预计费用</span>
+                  <b>{cost}</b>
+                </div>
+                <div className="sd-note">
+                  {warn} 已完成的调用可能计费。
+                  {host ? '云端接单后可关闭页面，在生产矩阵同步结果。' : '生产期间请保持页面打开。'}
+                </div>
+              </>
+            ),
+          }))
         )
           return
       }
@@ -443,15 +479,19 @@ export default function CommerceStudio({
       const partial = approved.length !== list.length
       if (
         partial &&
-        !window.confirm(
-          `本次仅导出 ${approved.length} 张定稿母图的派生文件，${list.length - approved.length} 张未定稿将列入缺项清单。继续？`,
-        )
+        !(await decide({
+          title: '导出部分定稿',
+          message: `本次仅导出 ${approved.length} 张定稿母图的派生文件，${list.length - approved.length} 张未定稿将列入缺项清单。继续？`,
+        }))
       )
         return
       if (
         outstanding.length &&
-        !window.confirm(
-          `请确认以下渠道用途与要求（${outstanding.length} 份待预检），编码失败将阻止交付：\n` +
+        !(await decide({
+          title: '确认交付预检',
+          submit: '预检并导出',
+          message:
+            `请确认以下渠道用途与要求（${outstanding.length} 份待预检），编码失败将阻止交付：\n` +
             [
               ...new Set(
                 outstanding.map(
@@ -459,7 +499,7 @@ export default function CommerceStudio({
                 ),
               ),
             ].join('\n'),
-        )
+        }))
       )
         return
       if (book.length >= 100 && !readOnly) throw Error('已达 100 次交付记录，请归档并新建项目')
@@ -512,6 +552,15 @@ export default function CommerceStudio({
   return (
     <WorkflowModal label="电商视觉中心" busy={busy} onClose={() => (zoom ? setZoom(false) : onClose())}>
       <div className="cm-shell">
+        {visionOpen && (
+          <VisionSettings
+            onClose={() => setVisionOpen(false)}
+            onSaved={(value) => {
+              setVision(value)
+              tell(value.available ? '视觉连接已启用，无需重启' : '已移除视觉连接')
+            }}
+          />
+        )}
         <div className="cm-top">
           <div className="cm-title">
             <span className="cm-logo" aria-hidden="true">
@@ -637,8 +686,14 @@ export default function CommerceStudio({
                       <h3>商品档案</h3>
                       <button
                         className="cm-danger"
-                        onClick={() => {
-                          if (confirm(`移除 ${p.sku} 的素材和所有成果？`)) {
+                        onClick={async () => {
+                          if (
+                            await decide({
+                              title: '移除商品',
+                              submit: '确认移除',
+                              message: `移除 ${p.sku} 的素材和所有成果？`,
+                            })
+                          ) {
                             update({ items: c.items.filter((row) => row !== p) })
                             setMode('gallery')
                           }
@@ -930,6 +985,7 @@ export default function CommerceStudio({
                     ])}
                     order={c}
                     item={p}
+                    configure={configureVision}
                     status={vision}
                     guard={guard}
                     disabled={!canRun || locked}
@@ -1028,6 +1084,7 @@ export default function CommerceStudio({
                     rows={scopedRows}
                     selected={task}
                     scope={scope}
+                    configure={configureVision}
                     status={vision}
                     guard={guard}
                     persist={persist}
@@ -1089,17 +1146,7 @@ export default function CommerceStudio({
                       放大对照
                     </button>
                     {task.state !== 'stale' && (
-                      <button
-                        disabled={busy || readOnly}
-                        onClick={() =>
-                          guard(async () => {
-                            saveBlob(await reviewProof(result, k), `Proof-${k}-${Date.now()}.jpg`)
-                            tell('已导出 1024 px 带标记样张，不改变定稿状态')
-                          })
-                        }
-                      >
-                        导出审核样张
-                      </button>
+                      <ProofActions result={result} kind={k} disabled={busy || readOnly} guard={guard} tell={tell} />
                     )}
                   </div>
                 )}
@@ -1213,7 +1260,13 @@ export default function CommerceStudio({
                             disabled={!canRun}
                             onClick={() =>
                               guard(async () => {
-                                if (!confirm('仅在已核对原任务未交付后继续。再次生产可能计费。')) return
+                                if (
+                                  !(await decide({
+                                    title: '核对原任务',
+                                    message: '仅在已核对原任务未交付后继续。再次生产可能计费。',
+                                  }))
+                                )
+                                  return
                                 if (result.cloud) {
                                   const { jobs } = await readJob(`/api/jobs?key=${encodeURIComponent(result.attempt)}`)
                                   if (!Array.isArray(jobs) || jobs.some((j) => j.status !== 'failed'))
@@ -1332,8 +1385,13 @@ export default function CommerceStudio({
                           <b>独立分镜 · 仅本款图位</b>
                           <button
                             disabled={locked}
-                            onClick={() => {
-                              if (confirm('本款恢复跟随任务单图位？保留已写入的拍摄要求和历史成果，未选图位不导出。'))
+                            onClick={async () => {
+                              if (
+                                await decide({
+                                  title: '恢复任务单图位',
+                                  message: '本款恢复跟随任务单图位？保留已写入的拍摄要求和历史成果，未选图位不导出。',
+                                })
+                              )
                                 change({ shotKinds: undefined, direction: undefined })
                             }}
                           >
@@ -1346,7 +1404,7 @@ export default function CommerceStudio({
                         <select
                           aria-label="行业方案"
                           value={c.scheme || ''}
-                          onChange={(e) => {
+                          onChange={async (e) => {
                             const id = e.target.value
                             if (!id) {
                               update({ scheme: undefined })
@@ -1355,9 +1413,11 @@ export default function CommerceStudio({
                             }
                             if (
                               p &&
-                              !confirm(
-                                '替换本单默认图位和统一风格，保留独立分镜的图位、已有素材和商品类目。受影响的图片需重新确认，未勾选的图片不会导出。继续？',
-                              )
+                              !(await decide({
+                                title: '切换行业方案',
+                                message:
+                                  '替换本单默认图位和统一风格，保留独立分镜的图位、已有素材和商品类目。受影响的图片需重新确认，未勾选的图片不会导出。继续？',
+                              }))
                             )
                               return
                             setCategory(plans[id].category)

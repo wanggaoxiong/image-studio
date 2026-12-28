@@ -95,12 +95,14 @@ export async function copyImageBlobSafely(pngBlob) {
   if (!pngBlob) return { ok: false, error: '未找到可复制的图片内容' }
   if (typeof navigator !== 'undefined' && navigator.clipboard?.write && typeof window !== 'undefined' && typeof window.ClipboardItem === 'function') {
     try {
+      // Also accept a Blob promise so the clipboard request stays inside the original click.
       await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': pngBlob })])
       return { ok: true }
     } catch {
       // Fall through to rich-selection execCommand fallback (e.g. non-HTTPS LAN IP)
     }
   }
+  pngBlob = await pngBlob
   if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
     try {
       const dataUrl = await new Promise((resolve, reject) => {

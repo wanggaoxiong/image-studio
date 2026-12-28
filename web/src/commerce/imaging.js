@@ -312,7 +312,7 @@ export async function derive(src, k, spec, processing) {
   }
 }
 // A single, visibly marked proof is deliberately separate from final delivery.
-export async function reviewProof(result, k) {
+export async function reviewProof(result, k, format = 'jpeg') {
   const { canvas } = await readImage(result.src)
   const ctx = surface(1024)
   ctx.fillStyle = k === 'alpha' ? '#404751' : '#fff'
@@ -323,10 +323,14 @@ export async function reviewProof(result, k) {
   ctx.fillStyle = '#fff'
   ctx.font = 'bold 25px sans-serif'
   ctx.fillText(`${shots[k].name}  /  ${usesModel(k, result.processing) ? 'AI · ' : ''}审核样张 · 非定稿`, 28, 999)
-  const jpg = await new Promise((resolve, reject) =>
-    ctx.canvas.toBlob((blob) => (blob ? resolve(blob) : reject(Error('样张编码失败'))), 'image/jpeg', 0.9),
+  const proof = await new Promise((resolve, reject) =>
+    ctx.canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(Error('样张编码失败'))),
+      format === 'png' ? 'image/png' : 'image/jpeg',
+      0.9,
+    ),
   )
-  return usesModel(k, result.processing) ? markAI(jpg, k === 'wear', result.processing === 'edit') : jpg
+  return usesModel(k, result.processing) ? markAI(proof, k === 'wear', result.processing === 'edit') : proof
 }
 export async function packageApproved(c, report, delta = false) {
   const prior = baseline(c.deliveries),

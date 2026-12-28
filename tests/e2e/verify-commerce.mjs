@@ -43,9 +43,17 @@ try {
     errors.push(e.message)
   })
   page.on('dialog', (d) => d.accept())
+  // Accept the commerce confirmation steps inside this isolated, mocked run only.
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      const dialog = document.querySelector('dialog.studio-dialog[open]')
+      if (!dialog || dialog.getAttribute('aria-label') === '多模态识别设置' || window.holdConfirmation) return
+      dialog.querySelector('.sd-primary')?.click()
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'aria-label'] })
+  })
   const director = []
   await page.route('**/api/commerce/director', async (route) => {
-    if (route.request().method() === 'GET') return route.fulfill({ json: { available: true } })
+    if (route.request().method() === 'GET') return route.continue()
     const request = route.request().postDataJSON()
     director.push(request)
     if (request.mode === 'storyboard')
@@ -87,6 +95,19 @@ try {
   await shot('rules')
   await click('← 工作台')
   await click('关闭连接设置')
+  await page.locator('button.connection-menu').click()
+  await click('多模态识别设置')
+  const settingsDialog = page.getByRole('dialog', { name: '多模态识别设置' })
+  await settingsDialog.getByLabel('视觉 Endpoint').fill('https://vision.invalid')
+  await settingsDialog.getByLabel('识别与策划模型').fill('vision-plan')
+  await settingsDialog.getByLabel('审核模型（可选）').fill('vision-review')
+  await settingsDialog.getByLabel('视觉 API Key').fill('synthetic-test-credential')
+  await shot('vision-settings')
+  await click('测试识别')
+  await settingsDialog.getByText(/不发送项目素材/).waitFor()
+  await settingsDialog.getByRole('button', { name: '返回', exact: true }).click()
+  await click('保存并启用')
+  await settingsDialog.waitFor({ state: 'detached' })
   await click('电商视觉中心')
   const fixture = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
@@ -482,6 +503,49 @@ try {
     .getByText(/白底主图 · 待审核 · AI 直出/)
     .waitFor()
   assert.equal(await page.getByRole('button', { name: '确认实物一致并定稿' }).isEnabled(), false)
+  await page.evaluate(() => {
+    // Never write to the user's real clipboard or invoke a native share sheet.
+    const inspect = async (blob) => {
+      const image = await createImageBitmap(blob)
+      const info = [blob.type, image.width, image.height, (await blob.text()).includes('trainedAlgorithmicMedia')]
+      image.close()
+      return info
+    }
+    Object.defineProperties(navigator, {
+      clipboard: {
+        configurable: true,
+        value: {
+          write: async ([item]) => {
+            window.proofCopy = await inspect(await item.getType('image/png'))
+          },
+        },
+      },
+      canShare: { configurable: true, value: ({ files }) => files?.length === 1 },
+      share: {
+        configurable: true,
+        value: async ({ files, url }) => {
+          window.proofShare = [!!url, ...(await inspect(files[0]))]
+        },
+      },
+    })
+  })
+  await click('复制样张')
+  await page.locator('.cm-proof-note').filter({ hasText: '已复制' }).waitFor()
+  await shot('proof-tools')
+  assert.deepEqual(await page.evaluate(() => window.proofCopy), ['image/png', 1024, 1024, true])
+  await click('系统分享')
+  await page.locator('.cm-proof-note').filter({ hasText: '已交给系统分享' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.proofShare), [false, 'image/jpeg', 1024, 1024, true])
+  await page.evaluate(() => Object.defineProperty(navigator, 'canShare', { value: () => false }))
+  await click('系统分享')
+  await page.locator('.cm-proof-note').filter({ hasText: '不支持分享图片' }).waitFor()
+  await page.getByLabel('样张分享与导出格式').selectOption('png')
+  const pngDownload = page.waitForEvent('download')
+  await click('导出审核样张')
+  const pngBytes = await readFile(await (await pngDownload).path())
+  assert.ok(pngBytes.includes('trainedAlgorithmicMedia'))
+  assert.equal(pngBytes.toString('ascii', 1, 4), 'PNG')
+  await page.getByLabel('样张分享与导出格式').selectOption('jpeg')
   const aiProof = page.waitForEvent('download')
   await click('导出审核样张')
   assert.ok((await readFile(await (await aiProof).path())).includes('trainedAlgorithmicMedia'))
@@ -527,6 +591,20 @@ try {
         },
       },
     })
+  })
+  await page.evaluate(() => {
+    window.holdConfirmation = true
+  })
+  await click('批量生产 (6)')
+  const production = page.getByRole('dialog', { name: '确认生产' })
+  await production.getByText('预计费用').waitFor()
+  assert.match(await production.innerText(), /6 张母图 · 3 次生图调用/)
+  await shot('production-confirm')
+  await page.keyboard.press('Escape')
+  await production.waitFor({ state: 'detached' })
+  assert.equal(edits.length, 0)
+  await page.evaluate(() => {
+    window.holdConfirmation = false
   })
   await click('批量生产 (6)')
   await page.getByText(/完成 4 张 · 异常 2/).waitFor({ timeout: 45000 })
@@ -606,6 +684,12 @@ try {
   await (await nextFiles).setFiles([file('CITY.png'), file('OTHER.png', fixture.second)])
   await page.locator('.cm-main h2').filter({ hasText: 'CITY' }).waitFor()
   await page.locator('.cm-board summary').click()
+  await page.locator('.cm-board').getByText('vision-plan', { exact: true }).waitFor()
+  await click('多模态识别设置')
+  await settingsDialog.getByText('已配置独立视觉连接').waitFor()
+  assert.equal(await settingsDialog.getByLabel('视觉 API Key').inputValue(), '')
+  assert.equal(await settingsDialog.getByLabel('审核模型（可选）').inputValue(), 'vision-review')
+  await settingsDialog.getByRole('button', { name: '取消' }).click()
   await click('广告点击')
   await page.getByLabel('目标客户与拍摄意图').fill('通勤跑鞋')
   await click('识别并策划整套')

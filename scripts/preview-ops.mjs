@@ -26,7 +26,7 @@ if (process.argv.includes('--desktop')) {
     IMAGE_STUDIO_USER_DATA_DIR:desktop, STUDIO_ACTIVATION_ORIGIN:`http://127.0.0.1:${port}`}})
   child.on('exit',code => { process.exitCode = code ?? 1 })
 } else {
-  for (const name of ['STUDIO_VISION_ENDPOINT','STUDIO_VISION_MODEL','STUDIO_VISION_KEY','STUDIO_VISION_AUTH']) {
+  for (const name of ['STUDIO_VISION_ENDPOINT','STUDIO_VISION_MODEL','STUDIO_VISION_KEY','STUDIO_VISION_AUTH','STUDIO_VISION_REVIEW_MODEL']) {
     if (process.env[name]) system[name] = process.env[name]
   }
   process.env = { ...system, HOST:'127.0.0.1', PORT:String(port), STUDIO_MODE:'saas', DATA_DIR:data,

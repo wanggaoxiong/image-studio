@@ -1,10 +1,25 @@
+import { useConfirm } from '../components/StudioDialog.jsx'
 import React, { useState, useRef } from 'react'
 import { shots } from '../../shared/commerce.mjs'
 import { reviewCandidates, runAudit } from '../../shared/commerce-direction.mjs'
 import { orderName } from '../../shared/commerce-orders.mjs'
 import { analyze } from './vision.js'
 
-export default function Audit({ order, rows, selected, scope, status, guard, persist, disabled, tell, batch, focus }) {
+export default function Audit({
+  order,
+  rows,
+  selected,
+  scope,
+  status,
+  configure,
+  guard,
+  persist,
+  disabled,
+  tell,
+  batch,
+  focus,
+}) {
+  const decide = useConfirm()
   const [all, setAll] = useState(false),
     [running, setRunning] = useState(''),
     [stopping, setStopping] = useState(false)
@@ -17,15 +32,18 @@ export default function Audit({ order, rows, selected, scope, status, guard, per
   const position = flagged.indexOf(selected)
   const priority =
     flagged.length > 0 && (position === -1 || flagged.length > 1) ? flagged[(position + 1) % flagged.length] : null
-  function scan() {
+  async function scan() {
     const names = queue.map((t) => t.sku + ' · ' + shots[t.k].name).join('\n')
     if (
       !queue.length ||
       disabled ||
       !status?.available ||
-      !confirm(
-        `${orderName(order)} · ${scope ? (scope === 'legacy' ? '未分批 / 历史' : '批次 ' + scope.slice(0, 6)) : '所有批次'}\n${names}\n向视觉模型逐张发送原图与成图的缩略图、商品资料和拍摄要求，共 ${queue.length} 次，供应商可能另计费。只保存建议，不会自动定稿或重绘。继续？`,
-      )
+      !(await decide({
+        title: '批量预审',
+        submit: '开始预审',
+        subtitle: status.reviewModel || status.model,
+        message: `${orderName(order)} · ${scope ? (scope === 'legacy' ? '未分批 / 历史' : '批次 ' + scope.slice(0, 6)) : '所有批次'}\n${names}\n向视觉模型逐张发送原图与成图的缩略图、商品资料和拍摄要求，共 ${queue.length} 次，供应商可能另计费。只保存建议，不会自动定稿或重绘。继续？`,
+      }))
     )
       return
     guard(async () => {
@@ -89,13 +107,22 @@ export default function Audit({ order, rows, selected, scope, status, guard, per
           预审{batch ? '待审图' : '下一张'} ({queue.length})
         </button>
       )}
+      {configure && (
+        <button disabled={disabled} onClick={configure}>
+          多模态识别设置
+        </button>
+      )}
       {priority && (
         <button disabled={disabled} onClick={() => focus(priority.id, priority.k)}>
           查看重点复核 →
         </button>
       )}
       <small>
-        {status?.available ? `每图单独计费${batch ? ' · 每次最多 8 张' : ''}，不自动定稿` : '需在服务端配置多模态模型'}
+        {status?.available
+          ? `每图单独计费${batch ? ' · 每次最多 8 张' : ''}，不自动定稿`
+          : configure
+            ? '请先设置多模态识别模型'
+            : '请联系平台管理员配置多模态模型'}
       </small>
     </div>
   )

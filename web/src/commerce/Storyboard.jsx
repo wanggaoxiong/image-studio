@@ -1,3 +1,4 @@
+import { useConfirm } from '../components/StudioDialog.jsx'
 import React, { useState } from 'react'
 import { goals, categories, shots, itemKinds } from '../../shared/commerce.mjs'
 import { applyBoard, frameProblem, hasWork } from '../../shared/commerce-direction.mjs'
@@ -32,7 +33,8 @@ function manual(p, goal, intent) {
       })),
   }
 }
-export default function Storyboard({ order: c, item: p, status, disabled, guard, save }) {
+export default function Storyboard({ order: c, item: p, status, configure, disabled, guard, save }) {
+  const decide = useConfirm()
   const [goal, setGoal] = useState(p.direction?.goal || goals[0]),
     [intent, setIntent] = useState(p.direction?.intent || ''),
     [board, setBoard] = useState(null),
@@ -46,13 +48,16 @@ export default function Storyboard({ order: c, item: p, status, disabled, guard,
     setFeature(value.feature)
     setBoard({ ...value, frames: value.frames.map((f) => ({ ...f, selected: !p[f.kind + 'Brief']?.trim() })) })
   }
-  function plan() {
+  async function plan() {
     if (
       !status?.available ||
       disabled ||
-      !confirm(
-        `发送本款前 ${Math.min(3, p.photos.length)} 张参考图缩略图、商品资料、目标和渠道要求给视觉模型？调用 1 次，可能单独计费，不会生图。`,
-      )
+      !(await decide({
+        title: '识别并策划整套',
+        subtitle: status.model,
+        submit: '开始策划',
+        message: `发送本款前 ${Math.min(3, p.photos.length)} 张参考图缩略图、商品资料、目标和渠道要求给视觉模型？调用 1 次，可能单独计费，不会生图。`,
+      }))
     )
       return
     guard(async () => {
@@ -83,9 +88,11 @@ export default function Storyboard({ order: c, item: p, status, disabled, guard,
       const target = next.items.find((i) => i.id === p.id)
       const removed = itemKinds(c, p).filter((k) => !target.shotKinds.includes(k))
       if (
-        !confirm(
-          `仅更新 ${p.sku} · ${categories[category]}，写入 ${chosen.length} 条拍摄要求。\n本款图位：${target.shotKinds.map((k) => shots[k].name).join('、')}。${removed.length ? '\n不再计划：' + removed.map((k) => shots[k].name).join('、') + '。' : ''}\n保留已有成果，不自动生产。继续？`,
-        )
+        !(await decide({
+          title: '采纳本款分镜',
+          submit: '确认采纳',
+          message: `仅更新 ${p.sku} · ${categories[category]}，写入 ${chosen.length} 条拍摄要求。\n本款图位：${target.shotKinds.map((k) => shots[k].name).join('、')}。${removed.length ? '\n不再计划：' + removed.map((k) => shots[k].name).join('、') + '。' : ''}\n保留已有成果，不自动生产。继续？`,
+        }))
       )
         return
       await save(next, chosen[0].kind)
@@ -99,7 +106,9 @@ export default function Storyboard({ order: c, item: p, status, disabled, guard,
         <span>
           {p.direction
             ? `${p.direction.source === 'vision' ? 'AI' : '手动'}分镜 · ${p.direction.goal.split(' · ')[0]}`
-            : '整套策划 · 仅当前 SKU'}
+            : configure && status && !status.available
+              ? '展开设置多模态识别 · 可用手动模板'
+              : '整套策划 · 仅当前 SKU'}
         </span>
       </summary>
       <div className="cm-stack">
@@ -160,9 +169,25 @@ export default function Storyboard({ order: c, item: p, status, disabled, guard,
                     : '未配置独立视觉服务 · 手动模板不外发图片'}
           </small>
         </div>
-        {!status?.available && !status?.restricted && (
-          <small>在服务端设置 STUDIO_VISION_ENDPOINT、STUDIO_VISION_MODEL 和 STUDIO_VISION_KEY 后重启服务。</small>
-        )}
+        <div className="cm-vision-connection">
+          <div>
+            <b>{status?.available ? status.model || '已配置视觉模型' : '多模态识别'}</b>
+            <small>
+              {status?.reviewModel
+                ? `审核 · ${status.reviewModel}`
+                : status?.available
+                  ? '识别、策划与审核共用'
+                  : '独立于生图模型'}
+            </small>
+          </div>
+          {configure ? (
+            <button disabled={disabled} onClick={configure}>
+              多模态识别设置
+            </button>
+          ) : (
+            <small>请联系平台管理员</small>
+          )}
+        </div>
         {board && (
           <>
             <div className="cm-strategy">

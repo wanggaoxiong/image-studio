@@ -3,6 +3,7 @@ import {createPortal} from 'react-dom'
 import { endpointIdentity, groupConnections } from '../shared/connection-groups.mjs'
 import EndpointGroup, { ModelRow } from './components/EndpointGroup.jsx'
 import ToolbarMenu from './components/workflow/ToolbarMenu.jsx'
+import VisionSettings from './components/VisionSettings.jsx'
 import WorkflowModal from './components/workflow/WorkflowModal.jsx'
 import {industrySceneOptions} from '../shared/industry-scenes.mjs'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
@@ -2176,6 +2177,8 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
     [serverServiceMeta, sessionByokMeta],
   )
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [visionOpen, setVisionOpen] = useState(false)
+  const canSetVision = !!serverServiceMeta?.canEdit && !serverServiceMeta?.offline
   const [configDraft, setConfigDraft] = useState(createConfigDraft(null))
   const [settingsProfileId, setSettingsProfileId] = useState('')
   const [configBusy, setConfigBusy] = useState(false)
@@ -4562,6 +4565,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                   {connectionChanged && <div className="connection-history-note"><span>项目上次使用</span><strong>{savedConnection.activeProfileName || '原连接'} · {savedConnection.model}</strong><small>{savedConnection.baseUrl}</small><p>本次使用当前连接，历史结果保持不变。</p></div>}
                   <div className="popover-divider"/>
                   <button onClick={() => { close(); openSettings() }}>连接设置</button>
+                  {canSetVision && <button onClick={() => {close();setVisionOpen(true)}}>多模态识别设置</button>}
                 </>
               )
             )}
@@ -5614,6 +5618,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
         ) : null}
       </div>
 
+      {visionOpen && <VisionSettings onClose={()=>setVisionOpen(false)} onSaved={v=>setGlobalStatus(v.available?'多模态识别连接已启用':'多模态识别连接已移除')} />}
       {settingsOpen ? (
         <div
           className="dialog-backdrop"
@@ -5627,7 +5632,8 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
             <div className="settings-hero">
               <div className="settings-hero-copy">
                 <h2>模型连接</h2>
-                <p>选择模型查看配置。保存并设为当前后，新任务将使用此连接。</p>
+                <p>在此配置生图模型。商品识别、策划与审图使用独立连接。</p>
+                {canSetVision && <button type="button" className="toolbar-link" disabled={configBusy || probeBusy} onClick={()=>setVisionOpen(true)}>多模态识别设置 →</button>}
               </div>
               <button
                 aria-label="关闭连接设置"

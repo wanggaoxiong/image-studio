@@ -1,6 +1,8 @@
+import { useConfirm } from '../components/StudioDialog.jsx'
 import React, { useState } from 'react'
 import { orderName, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
 export default function Orders({ c, busy, readOnly, changeOrder, locked }) {
+  const decide = useConfirm()
   const [name, rename] = useState('')
   return (
     <details className="cm-order">
@@ -48,8 +50,13 @@ export default function Orders({ c, busy, readOnly, changeOrder, locked }) {
               </button>
               <button
                 disabled={busy || locked}
-                onClick={() => {
-                  if (confirm(c.archived ? '恢复编辑这份任务单？' : '归档后只能查看历史记录，不会删除素材。'))
+                onClick={async () => {
+                  if (
+                    await decide({
+                      title: '变更任务单状态',
+                      message: c.archived ? '恢复编辑这份任务单？' : '归档后只能查看历史记录，不会删除素材。',
+                    })
+                  )
                     changeOrder({ ...c, archived: !c.archived })
                 }}
               >

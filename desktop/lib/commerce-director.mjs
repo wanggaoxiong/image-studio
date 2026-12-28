@@ -31,8 +31,7 @@ export async function adviseCommerce(input, env = process.env) {
   const endpoint = env.STUDIO_VISION_ENDPOINT,
     model = env.STUDIO_VISION_MODEL,
     key = env.STUDIO_VISION_KEY
-  if (!endpoint || !model || !key)
-    fail('未配置独立多模态模型，请设置 STUDIO_VISION_ENDPOINT、STUDIO_VISION_MODEL 和 STUDIO_VISION_KEY。', 503)
+  if (!endpoint || !model || !key) fail('请在「多模态识别设置」中保存视觉模型连接。', 503)
   const { mode, images, description } = input || {}
   if (
     !['plan', 'review', 'storyboard'].includes(mode) ||
@@ -54,7 +53,7 @@ export async function adviseCommerce(input, env = process.env) {
       return { type: 'image_url', image_url: { url } }
     }),
   ]
-  let response
+  let response, upstreamStatus
   try {
     const res = await safeUpstreamFetch(
       endpoint,
@@ -76,12 +75,24 @@ export async function adviseCommerce(input, env = process.env) {
       },
       { allowHttpLoopback: false },
     )
+    upstreamStatus = res.status
     if (!res.ok) throw Error()
     const body = await res.json()
     response = JSON.parse(body.choices[0].message.content)
     if (!response || typeof response !== 'object') throw Error()
   } catch {
-    fail('视觉模型请求未完成或返回格式不正确，请检查配置和原请求费用。未自动重试。', 502)
+    // Never return the raw provider response, which can include request data.
+    const hint = {
+      400: '请确认模型支持多图输入和 JSON 输出。',
+      401: '请核对视觉密钥和认证方式。',
+      403: '请核对视觉密钥权限和服务访问限制。',
+      404: '请核对视觉 Endpoint 路径和模型部署名。',
+      429: '请检查视觉服务的额度与限流。',
+    }[upstreamStatus]
+    fail(
+      `${hint ? `视觉服务返回 ${upstreamStatus}，${hint}` : '视觉模型请求未完成或响应格式不正确，请检查配置。'}未自动重试，请核对原请求费用。`,
+      502,
+    )
   }
   const result = {
     summary: text(response.summary, 240, true),

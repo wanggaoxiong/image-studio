@@ -19,6 +19,7 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
     AZURE_OPENAI_BASE_URL: 'http://127.0.0.1:9/openai/v1', AZURE_OPENAI_API_KEY: 'synthetic',
     IMAGE_STUDIO_MASTER_KEY: 'synthetic-test-only'.repeat(2), MAX_CONCURRENT_JOBS: '1' }
   let app, calls = 0
+  const visionCalls = []
   const started = Promise.withResolvers()
   const batchSubmitted = Promise.withResolvers()
   t.after(() => {
@@ -28,6 +29,12 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   })
   t.mock.method(Server.prototype, 'listen', function () { app = this; return this })
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (new URL(url).hostname === 'vision.invalid') {
+      assert.equal(opts.headers['api-key'], 'test-vision-only')
+      visionCalls.push(JSON.parse(opts.body).model)
+      const content = JSON.stringify({ summary: '示例', evidence: '色块', verdict: 'check', brief:'简单构图' })
+      return Response.json({ choices: [{ message: { content } }] })
+    }
     assert.equal(new URL(url).port, '9')
     calls++
     if (calls === 4) batchSubmitted.resolve()
@@ -67,6 +74,18 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   await call('/api/auth/otp/verify', { contact, code: challenge.devSandboxCode })
   assert.deepEqual(await call('/api/commerce/director'), { available: false })
   await call('/api/commerce/director', { mode: 'review' }, 503) // First sandbox account is the platform admin; vision is not configured.
+  const settings = '/api/commerce/director/settings'
+  const draft = { auth: 'api-key', endpoint: 'https://vision.invalid', model: 'plan', reviewModel: 'audit', key: 'test-vision-only' }
+  const images = Array(2).fill('data:image/jpeg;base64,/9j/AA==')
+  await call(settings, { ...draft, action: 'test', review: true, images })
+  assert.deepEqual(await call(settings), {available: false})
+  const savedVision = await call(settings, { ...draft, action: 'save' })
+  assert.equal('key' in savedVision, false)
+  assert.deepEqual(await call(settings), savedVision)
+  assert.deepEqual(await call('/api/commerce/director'), { available: true, model: 'plan', reviewModel: 'audit' })
+  for (const mode of ['plan','review']) await call('/api/commerce/director', {mode, images, description:'商品测试'})
+  assert.deepEqual(visionCalls, ['audit','plan','audit'])
+  assert.deepEqual(await call(settings, { action: 'clear' }), {available: false})
   const request = { projectId: 'test', idempotencyKey: 'first', prompt: 'sample', n: 2, size: '1024x1024' }
   const submitted = await call('/api/jobs', request, 202)
   let job
@@ -138,4 +157,6 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   assert.equal(member.user.isPlatformSuperadmin, false)
   assert.deepEqual(await call('/api/commerce/director'), { available: false, restricted: true })
   await call('/api/commerce/director', { mode: 'review' }, 403)
+  await call(settings, undefined, 403)
+  await call(settings, { ...draft, action: 'save' }, 403)
 })
