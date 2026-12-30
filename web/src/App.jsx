@@ -3,10 +3,12 @@ import {createPortal} from 'react-dom'
 import { endpointIdentity, groupConnections } from '../shared/connection-groups.mjs'
 import EndpointGroup, { ModelRow } from './components/EndpointGroup.jsx'
 import ToolbarMenu from './components/workflow/ToolbarMenu.jsx'
+import WorkflowHost from './industry/WorkflowHost.jsx'
 import VisionSettings from './components/VisionSettings.jsx'
+import { FlowIcon } from './industry/WorkflowMenu.jsx'
 import WorkflowModal from './components/workflow/WorkflowModal.jsx'
 import {industrySceneOptions} from '../shared/industry-scenes.mjs'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import JSZip from 'jszip'
 import './styles.css'
 import './workflow.css'
@@ -44,7 +46,7 @@ import {
   IN_SCENE_TEXT_MATERIALS,
   parseSmartImprintInput,
 } from '../shared/layered-canvas.mjs'
-import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory } from '../shared/version-lifecycle.mjs'
+import { unarchiveVersion, archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory } from '../shared/version-lifecycle.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
 
 const baseSizeOptions = BASE_SIZES
@@ -2163,9 +2165,7 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-const CommerceStudio = React.lazy(() => import('./commerce/CommerceStudio.jsx'))
-
-function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ resources, commerceAccess, industryRoute, openIndustry, product, headerTarget, renderAccountMenu, studioActions, usageControl, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -2178,7 +2178,14 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   )
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [visionOpen, setVisionOpen] = useState(false)
-  const canSetVision = !!serverServiceMeta?.canEdit && !serverServiceMeta?.offline
+  const isSaas = product?.deployment === 'SaaS' || serverServiceMeta?.studioMode === 'saas'
+  const canManageModels = !readOnly && serverServiceMeta?.canEdit === true && (!isSaas || product?.platform === true)
+  const canSetVision = canManageModels && !serverServiceMeta.offline
+  const personalConnection = !readOnly && serverServiceMeta?.canEdit === false && serverServiceMeta.allowSessionByok === true
+  const showQuickModel = !isSaas && Boolean(canManageModels || personalConnection || serverServiceMeta?.localModelId || serverServiceMeta?.offline)
+  const setupMessage = isSaas
+    ? canManageModels ? '生成服务未配置，请在头像菜单中打开「生图模型设置」。' : '生成服务暂不可用，请联系管理员。'
+    : '请先完成当前连接设置。'
   const [configDraft, setConfigDraft] = useState(createConfigDraft(null))
   const [settingsProfileId, setSettingsProfileId] = useState('')
   const [configBusy, setConfigBusy] = useState(false)
@@ -2244,7 +2251,10 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   const [exportPreferences,setExportPreferences] = useState(()=>exportSettings(initialWorkspace.exportPreferences,Boolean(window.desktopBridge?.exports)))
   const [approving, setApproving] = useState(false)
   const [exportBusy,setExportBusy] = useState(false)
+  const [boards,setBoards]=useState(initialWorkspace.boards)
+  const [assetLibrary,setAssetLibrary] = useState(initialWorkspace.assetLibrary)
   const [commerce,setCommerce] = useState(initialWorkspace.commerce)
+  const [workflowPresets, setWorkflowPresets] = useState(initialWorkspace.workflowPresets)
   const [commerceBusy,setCommerceBusy] = useState(false)
   const [workflowDialog,setWorkflowDialog] = useState(null)
   const [focusedSubject,setFocusedSubject] = useState(null)
@@ -2319,15 +2329,15 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
     return()=>window.removeEventListener('keydown',shortcut)
   },[canvasUndo,isRunning,workflowDialog])
   const workspaceSnapshot = useMemo(() => ({
-    schemaVersion: 1, commerce, trash, delivery, exportPreferences,
+    schemaVersion: 1, boards, assetLibrary, commerce, workflowPresets, trash, delivery, exportPreferences,
     workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount: preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus
-  }), [commerce, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
+  }), [boards, assetLibrary, commerce, workflowPresets, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, preferredCount, background, activeWorkspaceTab, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, activeOriginalInputId, maskEnabled, brushSize, historyPage, historyPageSize, prompt, history, connection, taskStatus])
   const durableWorkspaceDeps = useMemo(() => ({
-    commerce, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope,
+    boards, assetLibrary, commerce, workflowPresets, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope,
     subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background,
     batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap,
     activeImageId, activeResultId, maskEnabled, prompt, history, connection, taskStatus,
-  }), [commerce, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, maskEnabled, prompt, history, connection, taskStatus])
+  }), [boards, assetLibrary, commerce, workflowPresets, trash, delivery, exportPreferences, workflow, industryScene, selectedPromptReference, processingScope, subjectRegionMap, subjectRuns, promptMode, size, customSizeDraft, quality, resultCount, background, batchFiles, selectedMap, referenceMap, maskMap, feedbackMap, layersMap, spatialPinsMap, activeImageId, activeResultId, maskEnabled, prompt, history, connection, taskStatus])
   const prevDurableRef = useRef(durableWorkspaceDeps)
   snapshotRef.current = workspaceSnapshot
   useEffect(() => {
@@ -2335,7 +2345,21 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
     prevDurableRef.current = durableWorkspaceDeps
     onWorkspaceChange?.(workspaceSnapshot, { silent: !isDurableChange })
   }, [workspaceSnapshot, durableWorkspaceDeps, onWorkspaceChange])
-  useEffect(() => { onBusyChange?.(commerceBusy || isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [commerceBusy, isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
+  const arenaOpen = Boolean(product?.compare && workflowDialog === 'arena')
+  useEffect(() => { onBusyChange?.(arenaOpen || commerceBusy || isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [arenaOpen, commerceBusy, isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
+
+  const taskPanel = useRef(null)
+  useImperativeHandle(studioActions, () => ({
+    home() {
+      setActiveWorkspaceTab('compare')
+      setMobilePane('create')
+      if (sidebarCollapsed) {
+        setSidebarUserPinned(true)
+        setSidebarCollapsed(false)
+      }
+      requestAnimationFrame(() => taskPanel.current?.querySelector('.prompt-field textarea')?.focus())
+    },
+  }), [sidebarCollapsed])
 
   // Adaptive Web App layout: auto-collapse left sidebar in Refine/History mode or compact desktop windows,
   // auto-expand when returning to Compare mode on standard wide screens, plus Cmd/Ctrl+B manual toggle.
@@ -2430,15 +2454,15 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   }, [])
 
   useEffect(() => {
-    if (commerceOpen || serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings) {
+    if (isSaas || !canManageModels || industryRoute || serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings) {
       return
     }
-    setConfigNotice('可配置云端模型，也可关闭此窗口，前往系统菜单 → 服务管理中心设置本机模型。')
+    setConfigNotice('可配置云端模型，也可关闭此窗口，前往右上角头像 → 服务管理中心设置本机模型。')
     setSettingsProfileId(serviceMeta.activeProfileId || '')
     setConfigDraft(createConfigDraft(serviceMeta, serviceMeta.activeProfileId))
     setSettingsOpen(true)
     setDidAutoOpenSettings(true)
-  }, [didAutoOpenSettings, serviceMeta])
+  }, [didAutoOpenSettings, serviceMeta, isSaas, canManageModels, industryRoute])
 
   // Connection changes only change the request destination/capability validation.
   // Preserve the user's prompt, quality, background and dimensions until explicitly edited.
@@ -3663,7 +3687,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   const handleRun = async (subjectIds = null, approved = null) => {
     if(runLock.current || isRunning || readOnly)return
     const regionsToRun=Array.isArray(subjectIds)?activeSubjectState.regions.filter(region=>subjectIds.includes(region.id)):selectedSubjectRegions
-    if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError('请先完成当前连接设置。'); return }
+    if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError(setupMessage); return }
     if (outputValidationError) { setRequestError(outputValidationError); return }
 
     const runCount = mode === 'generate' ? resultCount : isMultiSubjectScope ? regionsToRun.length : runnableItems.length * (workflow === 'redesign' ? resultCount : 1)
@@ -3952,12 +3976,12 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   }
   const applyRecipe = (settings) => {
     if(!settings)return
-    if(settings.background==='transparent' && !supportsTransparentBackground(capabilityModel)){setRequestError('此模板需要支持透明背景的模型。请先切换连接。');return}
+    if(settings.background==='transparent' && !supportsTransparentBackground(capabilityModel)){setRequestError('暂不支持透明背景，请选择其他模板或修改模板背景。');return}
     const recipe=recipeSettings(settings)
-    if(!getModelCapabilities(capabilityModel).qualities.includes(recipe.quality)){setRequestError('此模板质量档位不适合当前模型，请切换模型或调整模板。');return}
+    if(!getModelCapabilities(capabilityModel).qualities.includes(recipe.quality)){setRequestError('暂不支持此质量档位，请选择其他模板或调整模板质量。');return}
     const recipeSize=recipe.size==='__custom__'?`${recipe.customSizeDraft?.width}x${recipe.customSizeDraft?.height}`:recipe.size
     const error=validateSize(capabilityModel,recipeSize)
-    if(error){setRequestError(`模板尺寸不适合当前模型：${error}`);return}
+    if(error){setRequestError(`模板尺寸不可用：${error}`);return}
     setIndustryScene('general');setSelectedPromptReference('')
     setMaskEnabled(recipe.workflow==='retouch')
     setWorkflow(recipe.workflow);setPrompt(recipe.prompt);setPromptMode(recipe.promptMode || 'standard');setSize(recipe.size)
@@ -3986,13 +4010,13 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   }
   const handleArchiveIntermediates = () => {
     if (isRunning || readOnly) return
-    const { entries: nextEntries, archivedCount } = archiveIntermediateVersions(historyRef.current)
+    const { entries: nextEntries, archivedCount } = archiveIntermediateVersions(historyRef.current, {}, [activeResultId])
     if (!archivedCount) {
       setGlobalStatus('没有需要归档的中间探索版本（星标与各组最新头版本已自动保留）')
       return
     }
     setHistory(nextEntries)
-    setGlobalStatus(`已归档瘦身 ${archivedCount} 个中间过程版本`)
+    setGlobalStatus(`已无损归档 ${archivedCount} 个中间过程版本`)
   }
   const handleSyncArenaBatch = async ({
     batchId,
@@ -4187,18 +4211,18 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
   }
 
   const handleRemoveHistoryGroup = async (groupId) => {
+    if (isRunning || readOnly || approving) return
     setHistoryBusy(true)
     try {
-      const removed=historyRef.current.filter(item=>getHistoryGroupKey(item)===groupId).map(item=>({...item,deletedAt:new Date().toISOString()}))
-      setTrash(current=>[...removed,...current])
-      setHistory((current) => {
-        const nextHistory = current.filter((item) => getHistoryGroupKey(item) !== groupId)
-        if (current.some((item) => item.id === activeResultId && getHistoryGroupKey(item) === groupId)) {
-          setActiveResultId(nextHistory[0]?.id ?? null)
-        }
-        return nextHistory
-      })
-      setGlobalStatus('已移入最近删除')
+      const {starredKeep,movedToTrash}=splitClearableHistory(historyRef.current.filter(item=>getHistoryGroupKey(item)===groupId))
+      const removed=new Set(movedToTrash.map(item=>item.id))
+      if(removed.size){
+        const next=historyRef.current.filter(item=>!removed.has(item.id))
+        setTrash(current=>[...movedToTrash,...current])
+        setHistory(next)
+        if(removed.has(activeResultId))setActiveResultId(next[0]?.id??null)
+      }
+      setGlobalStatus(`已移入最近删除 ${removed.size} 张${starredKeep.length?`，保留 ${starredKeep.length} 张星标定稿`:''}`)
     } finally {
       setHistoryBusy(false)
     }
@@ -4344,7 +4368,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
       return
     }
     if (configBusy || !serviceMeta || serviceMeta.requiresSetup) {
-      setRequestError('请先完成当前连接设置。')
+      setRequestError(setupMessage)
       return
     }
     const refineErrors = outputCompatibilityErrors(capabilityModel, { size: 'auto', quality, background })
@@ -4518,63 +4542,50 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
     (mode === 'generate' ||
       (isMultiSubjectScope ? Boolean(activeItem && selectedSubjectRegions.length) : runnableItems.length > 0))
   const currentDownloadItem = getCurrentDownloadItem()
+  const returnToCompare = activeWorkspaceTab === 'refine' && (activeHistory?.afterUrl || activeItem?.preview)
   const hasStatusDetail = Boolean(requestError)
   const isFailureStatus = Boolean(requestError) || /失败/.test(globalStatus)
 
   return (
     <div className="shell">
       <div className="board">
-        {commerceOpen && <React.Suspense fallback={<span role="status">正在载入电商视觉中心…</span>}>
-          <CommerceStudio value={commerce} onChange={setCommerce} onBusy={setCommerceBusy} onClose={closeCommerce}
-            onSave={next=>checkpoint({commerce:next})} projectName={projectName} readOnly={readOnly} batch={!!product?.batch}
-            context={{access:commerceAccess,saas:product?.deployment==='SaaS',service:serviceMeta,model:priceModel,pricing:activePricing,rates:rateOverrides,projectId,refresh:onGenerationSettled}}/>
-        </React.Suspense>}
+        {industryRoute && <WorkflowHost route={industryRoute} open={openIndustry} product={product}
+          {...(industryRoute.id==='library'?{
+            workspace:workspaceSnapshot, resources,
+            showAsset:r=>{openIndustry(null);if(r.state==='trash')setWorkflowDialog('trash');else viewResult(r.editor)},
+            saveLibrary:async next=>{await checkpoint({assetLibrary:next});setAssetLibrary(next)},
+            openOrder:async ({oid,pid,kind,mode})=>{
+              const {switchOrder,orderId}=await import('../shared/commerce-orders.mjs')
+              const next=orderId(commerce)===oid?commerce:switchOrder(commerce,oid)
+              if(next!==commerce){if(!readOnly)await checkpoint({commerce:next});setCommerce(next)}
+              openIndustry({id:'commerce',position:{order:oid,active:pid,kind,mode}})
+            },
+          }:{})}
+          boards={boards} saveBoards={async next=>{await checkpoint({boards:next});setBoards(next)}}
+          artwork={{item:activeBatchResult, layersMap}} presets={workflowPresets}
+          savePresets={async next=>{await checkpoint({workflowPresets:next});setWorkflowPresets(next)}}
+          value={commerce} onChange={setCommerce} onBusy={setCommerceBusy} onSave={next=>checkpoint({commerce:next})}
+          projectName={projectName} readOnly={readOnly}
+          context={{actor:resources?.actor,brand:assetLibrary?.brand,remote:resources?.remote,desktop:resources?.desktop,access:commerceAccess,saas:isSaas,canSetVision,service:serviceMeta,model:priceModel,pricing:activePricing,rates:rateOverrides,projectId,refresh:onGenerationSettled}}/>}
         {headerTarget && createPortal(<>
           {(isRunning || hasStatusDetail) && <button aria-label={hasStatusDetail?'查看执行详情':'当前执行状态'} className={`compact-task-status ${isFailureStatus?'failed':''}`} disabled={!hasStatusDetail} onClick={()=>setStatusDetailOpen(true)} title={requestError || globalStatus}><span aria-hidden="true">{isFailureStatus?'!':'●'}</span>{isRunning?'正在处理':globalStatus}</button>}
-          <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" popoverClassName="endpoint-menu" disabled={isRunning || configBusy}>
-            {close => (
-              serviceMeta?.canEdit === false ? (
-                <>
-                  <span className="popover-heading">当前画图模型</span>
-                  <div style={{ padding: '4px 10px 6px' }}>
-                    <strong style={{ display: 'block', fontSize: 13 }}>{serviceMeta?.model || '平台高速模型池'}</strong>
-                    <small>{serviceMeta?.offline ? '纯本地 · 请在系统 → 服务管理中心选择引擎' : serviceMeta?.localModelId ? '自有推理 · 文生图 · 不扣平台算力' : serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
-                  </div>
-                  {serviceMeta?.allowSessionByok !== false && (
-                    <>
-                      <div className="popover-divider" />
-                      <button onClick={() => { close(); openSettings() }}>切换自备密钥 (BYOK)…</button>
-                    </>
-                  )}
-                </>
-              ) : (
-                <>
-                  {sessionByokMeta && <span className="popover-heading">正在使用会话密钥 · 切换将结束本次临时连接</span>}
-                  {connectionGroups.map(group => (
-                    <EndpointGroup key={group.key} group={group}>
-                      {group.profiles.map(profile => {
-                        const active = !sessionByokMeta && profile.isActive
-                        return <ModelRow key={profile.id} profile={profile} current={active} selected={active}
-                          disabled={active || !profile.hasApiKey || profile.source === 'env-default'}
-                          onClick={() => { close(); handleProfileActivate(profile.id) }} />
-                      })}
-                    </EndpointGroup>
-                  ))}
-                  {serverServiceMeta?.profiles?.find(p => p.isActive && p.hasApiKey && p.source === 'saved-config') && !sessionByokMeta &&
-                    <button onClick={() => { close(); addDeployment(getConfigProfile(serverServiceMeta, serverServiceMeta.activeProfileId)) }}>同端点添加模型</button>}
-                  {connectionChanged && <div className="connection-history-note"><span>项目上次使用</span><strong>{savedConnection.activeProfileName || '原连接'} · {savedConnection.model}</strong><small>{savedConnection.baseUrl}</small><p>本次使用当前连接，历史结果保持不变。</p></div>}
-                  <div className="popover-divider"/>
-                  <button onClick={() => { close(); openSettings() }}>连接设置</button>
-                  {canSetVision && <button onClick={() => {close();setVisionOpen(true)}}>多模态识别设置</button>}
-                </>
-              )
+          {renderAccountMenu(close => <>
+            {(canManageModels || personalConnection) && (
+              <button disabled={isRunning || configBusy} onClick={() => {close();openSettings()}}>
+                {canManageModels ? '生图模型设置' : '自备密钥（仅当前会话）'}
+              </button>
             )}
-          </ToolbarMenu>
+            {canSetVision && (
+              <button disabled={isRunning || configBusy} onClick={() => {close();setVisionOpen(true)}}>
+                多模态识别设置
+              </button>
+            )}
+          </>)}
         </>,headerTarget)}
 
         <main className={`workspace mobile-pane-${mobilePane} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
           <aside className="sidebar">
-            <section className="panel task-panel">
+            <section className="panel task-panel" ref={taskPanel}>
               <div className="mode-switch-bar" role="group" aria-label="创作模式">
                 <button
                   type="button"
@@ -4631,7 +4642,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                     >
                       AI 材质印字
                     </button>
-                    {product?.compare && <button
+                    {!isSaas && product?.compare && <button
                       type="button"
                       disabled={isRunning || readOnly}
                       className="intent-chip"
@@ -4741,6 +4752,50 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                 current={{workflow,prompt,promptMode,size,customSizeDraft,quality,background,resultCount,delivery}}
                 disabled={isRunning || readOnly} templatesDisabled={isRunning || configBusy || !serviceMeta || readOnly}/>
 
+              {showQuickModel && <div className="model-controls" role="group" aria-label="模型连接">
+                <ToolbarMenu ariaLabel={`生图模型：${serviceMeta?.model || '选择模型'}`} title={serviceMeta?.model || '选择模型'}
+                  className="model-control connection-menu" popoverClassName="endpoint-menu" align="left"
+                  disabled={isRunning || configBusy}
+                  label={<><span>生图模型</span><strong>{serviceMeta?.model || '选择模型'}</strong><FlowIcon name="down" /></>}>
+                  {close => (
+                    serviceMeta?.canEdit === false ? (
+                      <>
+                        <span className="popover-heading">当前画图模型</span>
+                        <div style={{ padding: '4px 10px 6px' }}>
+                          <strong style={{ display: 'block', fontSize: 13 }}>{serviceMeta?.model || '平台高速模型池'}</strong>
+                          <small>{serviceMeta?.offline ? '纯本地 · 请在头像 → 服务管理中心选择引擎' : serviceMeta?.localModelId ? '自有推理 · 文生图 · 不扣平台算力' : serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
+                        </div>
+                        {serviceMeta?.allowSessionByok !== false && (
+                          <>
+                            <div className="popover-divider" />
+                            <button onClick={() => { close(); openSettings() }}>切换自备密钥 (BYOK)…</button>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {sessionByokMeta && <span className="popover-heading">正在使用会话密钥 · 切换将结束本次临时连接</span>}
+                        {connectionGroups.map(group => (
+                          <EndpointGroup key={group.key} group={group}>
+                            {group.profiles.map(profile => {
+                              const active = !sessionByokMeta && profile.isActive
+                              return <ModelRow key={profile.id} profile={profile} current={active} selected={active}
+                                disabled={active || !profile.hasApiKey || profile.source === 'env-default'}
+                                onClick={() => { close(); handleProfileActivate(profile.id) }} />
+                            })}
+                          </EndpointGroup>
+                        ))}
+                        {serverServiceMeta?.profiles?.find(p => p.isActive && p.hasApiKey && p.source === 'saved-config') && !sessionByokMeta &&
+                          <button onClick={() => { close(); addDeployment(getConfigProfile(serverServiceMeta, serverServiceMeta.activeProfileId)) }}>同端点添加模型</button>}
+                        {connectionChanged && <div className="connection-history-note"><span>项目上次使用</span><strong>{savedConnection.activeProfileName || '原连接'} · {savedConnection.model}</strong><small>{savedConnection.baseUrl}</small><p>本次使用当前连接，历史结果保持不变。</p></div>}
+                        <div className="popover-divider"/>
+                        <button onClick={() => { close(); openSettings() }}>连接设置</button>
+                      </>
+                    )
+                  )}
+                </ToolbarMenu>
+              </div>}
+
               {supportsMultiSubjectScope && activeItem ? (
                 <div className="processing-scope-panel">
                   <span>处理范围</span>
@@ -4792,10 +4847,10 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
               ) : null}
 
               {workflow === 'cutout' && !supportsTransparentBackground(capabilityModel) ? (
-                <div className="workflow-inline-note">当前模型不支持透明背景。如需透明抠图，请选择支持透明通道的模型。</div>
+                <div className="workflow-inline-note">{isSaas ? '当前服务不支持透明背景，请更换处理方式。' : '当前模型不支持透明背景。如需透明抠图，请选择支持透明通道的模型。'}</div>
               ) : null}
               <div className="task-config-strip">
-                <OutputSettings
+                <OutputSettings showModelInfo={showQuickModel}
                   model={capabilityModel} size={size} quality={quality} background={background}
                   resultCount={resultCount} resolvedSize={resolvedSizeValue} customDraft={customSizeDraft}
                   multiResult={product?.batch && supportsMultiResult && !usesReferenceInputs && !isMultiSubjectScope}
@@ -5009,8 +5064,17 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
 
             <section className="panel action-dock">
               <div className="action-stack">
-                <div className="output-start-errors" role="status">{serviceMeta && outputValidationError ? `请调整输出参数：${outputValidationError}` : ''}</div>
-                {activeWorkspaceTab === 'refine' && (activeHistory?.afterUrl || activeItem?.preview) ? (
+                <div className="output-start-errors" role="status">
+                  {isSaas && !readOnly && serviceMeta?.requiresSetup ? setupMessage
+                    : serviceMeta && outputValidationError ? `请调整输出参数：${outputValidationError}` : ''}
+                </div>
+                <div className="generation-cost">
+                  {usageControl}
+                  {!returnToCompare && !isRunning && !readOnly && activePricing && canRun && (
+                    <span>{visibleEstimate?.label || '刷新报价'}</span>
+                  )}
+                </div>
+                {returnToCompare ? (
                   <button className="secondary-btn" disabled={isRunning} onClick={() => setActiveWorkspaceTab('compare')} type="button">
                     ← 返回对比
                   </button>
@@ -5027,7 +5091,6 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                           : isMultiSubjectScope
                             ? `处理 ${selectedSubjectRegions.length} 个主体`
                             : '开始处理图片'}
-                    {!isRunning && !readOnly && activePricing && canRun && ` · ${visibleEstimate?.label || '刷新报价'}`}
                   </button>
                 )}
               </div>
@@ -5062,8 +5125,8 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
             />
           )}
           {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} layersMap={layersMap} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
-          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly || approving} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
-          {product?.compare && workflowDialog==='arena' && <CompareArenaModal projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {['versions','trash'].includes(workflowDialog) && <VersionPanel initialTab={workflowDialog} history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly || approving} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onUnarchive={id=>setHistory(rows=>rows.map(x=>x.id===id?unarchiveVersion(x):x))} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
+          {arenaOpen && <CompareArenaModal projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={artworkLayers(activeBatchResult, layersMap)} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
@@ -5311,7 +5374,12 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                           )}
                         </div>
                       </div>
-                      <ImageDimensions source={resultSource(activeBatchResult)} label={activeBatchResult?.parameters?.localProcessing?'本地裁切 · 未调用模型':'生成原图'}/>
+                      <div className="iw-artwork">
+                        <ImageDimensions source={resultSource(activeBatchResult)} label={activeBatchResult?.parameters?.localProcessing?'本地裁切 · 未调用模型':'生成原图'}/>
+                        {openIndustry && !readOnly && activeBatchResult?.afterUrl && !activeBatchResult.archived &&
+                          <button type="button" disabled={isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving}
+                            onClick={()=>openIndustry({id:'catalog',transfer:true})}>转为电商套图 →</button>}
+                      </div>
                       {activeDisplayResults.length > 1 && activeBatchResult?.parameters?.source === 'compare-arena' && (
                         <div className="arena-stage-switcher" aria-label="同组对比候选快速切换">
                           <div className="arena-stage-pills">
@@ -5547,7 +5615,8 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                           </button>
                           <button
                             className="toolbar-link danger history-delete-btn"
-                            disabled={historyBusy || isRunning}
+                            disabled={historyBusy || isRunning || readOnly || approving}
+                            title="将本组非星标结果移入最近删除"
                             onClick={() => handleRemoveHistoryGroup(group.id)}
                             type="button"
                           >
@@ -5631,8 +5700,8 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
           <section aria-label="连接设置" className="settings-dialog panel">
             <div className="settings-hero">
               <div className="settings-hero-copy">
-                <h2>模型连接</h2>
-                <p>在此配置生图模型。商品识别、策划与审图使用独立连接。</p>
+                <h2>{personalConnection ? '自备密钥' : '模型连接'}</h2>
+                {canSetVision && <p>在此配置生图模型。商品识别、策划与审图使用独立连接。</p>}
                 {canSetVision && <button type="button" className="toolbar-link" disabled={configBusy || probeBusy} onClick={()=>setVisionOpen(true)}>多模态识别设置 →</button>}
               </div>
               <button
@@ -5647,7 +5716,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
             </div>
 
             <div className="settings-layout">
-              <aside className="settings-profiles">
+              {canManageModels && <aside className="settings-profiles">
                 <div className="settings-profiles-head">
                   <strong>端点与模型</strong>
                   <div className="toolbar-actions">
@@ -5681,7 +5750,7 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                     </EndpointGroup>
                   ))}
                 </div>
-              </aside>
+              </aside>}
 
               <div className="settings-form settings-form-card">
                 {(isWebBrowserMode || serverServiceMeta?.canEdit === false || sessionByokMeta) && serverServiceMeta?.allowSessionByok !== false ? (
@@ -5874,8 +5943,8 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
             <div className="settings-note">
               <span>
                 {sessionByokMode || serverServiceMeta?.canEdit === false
-                  ? '当前为浏览器会话级自定义密钥（BYOK）：API Key 仅保存在本标签页内存，不写入服务器磁盘或项目文件，关闭页面即销毁。'
-                  : '配置仅保存在当前设备/服务端本机，不会写入安装包或导出模板。首次启动若未配置 Key，会自动弹出此面板引导填写。'}
+                  ? '临时试用：密钥随请求发往服务端，不保存为平台配置。刷新或关闭标签页后失效。'
+                  : isWebBrowserMode ? '保存并设为当前后，使用平台默认连接的用户也会切换。只想自己试用，请选「仅当前会话」。' : '配置仅保存在当前设备，不会写入安装包或导出模板。'}
               </span>
             </div>
 
@@ -5889,43 +5958,45 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                 >
                   {probeBusy ? '探测中…' : '测试连接'}
                 </button>
-                <button
-                  className="secondary-btn slim"
-                  disabled={configBusy}
-                  onClick={() => handleExportProfiles('current')}
-                  type="button"
-                >
-                  导出当前模板
-                </button>
-                <button
-                  className="secondary-btn slim"
-                  disabled={configBusy}
-                  onClick={() => configImportRef.current?.click()}
-                  type="button"
-                >
-                  导入模板
-                </button>
-                <input
-                  accept="application/json,.json"
-                  className="uploader-native-input sr-only-input"
-                  id={configImportInputId}
-                  onChange={handleImportProfiles}
-                  ref={configImportRef}
-                  type="file"
-                />
-                <button
-                  className="toolbar-link danger"
-                  disabled={
-                    configBusy ||
-                    configDraft.addDeployment || !settingsProfileId ||
-                    settingsProfileId === 'env-default' ||
-                    (serviceMeta?.profiles?.length || 0) <= 1
-                  }
-                  onClick={handleProfileDelete}
-                  type="button"
-                >
-                  删除环境
-                </button>
+                {canManageModels && !sessionByokMode && <>
+                  <button
+                    className="secondary-btn slim"
+                    disabled={configBusy}
+                    onClick={() => handleExportProfiles('current')}
+                    type="button"
+                  >
+                    导出当前模板
+                  </button>
+                  <button
+                    className="secondary-btn slim"
+                    disabled={configBusy}
+                    onClick={() => configImportRef.current?.click()}
+                    type="button"
+                  >
+                    导入模板
+                  </button>
+                  <input
+                    accept="application/json,.json"
+                    className="uploader-native-input sr-only-input"
+                    id={configImportInputId}
+                    onChange={handleImportProfiles}
+                    ref={configImportRef}
+                    type="file"
+                  />
+                  <button
+                    className="toolbar-link danger"
+                    disabled={
+                      configBusy ||
+                      configDraft.addDeployment || !settingsProfileId ||
+                      settingsProfileId === 'env-default' ||
+                      (serviceMeta?.profiles?.length || 0) <= 1
+                    }
+                    onClick={handleProfileDelete}
+                    type="button"
+                  >
+                    删除环境
+                  </button>
+                </>}
               </div>
 
               {configNotice ? <div className="info-box" style={{ width: '100%', margin: '4px 0' }}>{configNotice}</div> : null}
@@ -5934,28 +6005,30 @@ function App({ commerceAccess, commerceOpen, closeCommerce, product, headerTarge
                 <button className="secondary-btn slim" disabled={configBusy || probeBusy} onClick={() => setSettingsOpen(false)} type="button">
                   取消
                 </button>
-                <button
-                  className="secondary-btn slim"
-                  disabled={
-                    configBusy ||
-                    configDraft.addDeployment || !settingsProfileId ||
-                    settingsProfileId === serviceMeta?.activeProfileId
-                  }
-                  onClick={() => handleProfileActivate()}
-                  type="button"
-                >
-                  使用所选环境
-                </button>
-                <button
-                  className="secondary-btn slim"
-                  disabled={configBusy || configDraft.addDeployment}
-                  onClick={() => handleConfigSave({ saveAsNew: true })}
-                  type="button"
-                >
-                  另存为新环境
-                </button>
+                {canManageModels && !sessionByokMode && <>
+                  <button
+                    className="secondary-btn slim"
+                    disabled={
+                      configBusy ||
+                      configDraft.addDeployment || !settingsProfileId ||
+                      settingsProfileId === serviceMeta?.activeProfileId
+                    }
+                    onClick={() => handleProfileActivate()}
+                    type="button"
+                  >
+                    使用所选环境
+                  </button>
+                  <button
+                    className="secondary-btn slim"
+                    disabled={configBusy || configDraft.addDeployment}
+                    onClick={() => handleConfigSave({ saveAsNew: true })}
+                    type="button"
+                  >
+                    另存为新环境
+                  </button>
+                </>}
                 <button className="primary-btn slim" disabled={configBusy} onClick={() => handleConfigSave()} type="button">
-                  {configBusy ? '保存中…' : configDraft.addDeployment ? '添加并设为当前' : '保存并设为当前'}
+                  {configBusy ? '保存中…' : (personalConnection || sessionByokMode) ? '仅在本次会话启用' : configDraft.addDeployment ? '添加并设为当前' : '保存并设为当前'}
                 </button>
               </div>
             </div>

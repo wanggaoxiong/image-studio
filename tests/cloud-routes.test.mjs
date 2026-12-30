@@ -98,6 +98,11 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   assert.equal(job.result.delivery.deliveredCount, 1)
   assert.equal((await call('/api/jobs?key=first')).jobs[0].jobId, submitted.jobId)
   assert.deepEqual((await call('/api/jobs?projectId=other')).jobs, [])
+  assert.deepEqual((await call('/api/jobs?projectId=test&status=active')).jobs, [])
+  const finished = await call('/api/jobs?projectId=test&status=succeeded')
+  assert.equal(finished.jobs[0].jobId, submitted.jobId)
+  assert.equal(finished.jobs[0].result, undefined)
+  assert.equal(finished.more, false)
   assert.equal((await call('/api/jobs', request)).result.images[0].dataUrl, job.result.images[0].dataUrl)
   assert.equal(calls, 1)
   const workspace = await mergeCloudJob({}, 'test', job)
@@ -131,6 +136,11 @@ test('SaaS routes: async delivery → reattach → save approval → reload → 
   const payload = {projectId, orderId:'original', model, rows, expectedMaxTotalMicros:3_000_000}
   const batch = '/api/commerce/batches'
   const saved = await call('/api/web-projects', {id:projectId, workspace:{schemaVersion:1,commerce}})
+  const {hits}=await call('/api/web-projects/search',{projectId,query:'SH-1'})
+  assert.equal(hits.length,1)
+  assert.equal(hits[0].sku,'SH-1')
+  assert.deepEqual(Object.keys(hits[0]).sort(),['id','order','sku','state','title'])
+  await call('/api/web-projects/search',{projectId,query:'  '},400)
   await call('/api/web-projects/mutate',{id:projectId,revision:saved.revision,action:'set-visibility',visibility:'workspace'},403)
   await call(batch, {...payload,expectedMaxTotalMicros:0},409)
   await call(batch, {...payload,rows:[rows[0],rows[0]]},400)

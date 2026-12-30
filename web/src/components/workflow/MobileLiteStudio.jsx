@@ -1,6 +1,6 @@
 import { artworkLayers, mobileWorkspace, toggleApproval } from '../../artwork.mjs'
 import { resultSource } from '../../workflow.mjs'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useVoiceDictation } from './VoiceDraftCapsule.jsx'
 import LayeredPosterOverlay from './LayeredPosterOverlay.jsx'
 import ShareDialog from './ShareDialog.jsx'
@@ -47,7 +47,8 @@ export default function MobileLiteStudio({
   onBusyChange,
   onCheckpoint,
   onSwitchToProDesktop,
-  onOpenAccount,
+  studioActions,
+  usageControl,
   onGenerationSettled,
 }) {
   const brandName = brandLogo?.brandName?.trim() || 'Image Studio'
@@ -80,6 +81,8 @@ export default function MobileLiteStudio({
   const [stageHint, setStageHint] = useState('')
   const [notice, setNotice] = useState(null)
 
+  const promptRef = useRef(null)
+  useImperativeHandle(studioActions, () => ({ home: () => promptRef.current?.focus() }), [])
   const fileInputRef = useRef(null)
   const stageImage = useRef(null)
   const maskCanvasRef = useRef(null)
@@ -480,6 +483,7 @@ export default function MobileLiteStudio({
         <form className="mobile-thumb-dock" onSubmit={handleSubmit}>
           <div className="mobile-unified-composer">
             <textarea
+              ref={promptRef}
               rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -492,6 +496,14 @@ export default function MobileLiteStudio({
                 <button type="button" onClick={() => voice.finishAndCommit('append')}>完成</button>
               </div>
             )}
+            <div className="generation-cost">
+              {usageControl}
+              {(stageHint || activePricing) && (
+                <span className={stageHint ? 'mobile-stage-hint' : 'mobile-price-hint'}>
+                  {stageHint || (activePricing?.billingSource === 'byok' ? '自备密钥' : estimate?.label || '刷新报价')}
+                </span>
+              )}
+            </div>
             <div className="mobile-composer-bar">
               <div className="mobile-composer-left">
                 <button
@@ -528,11 +540,6 @@ export default function MobileLiteStudio({
               </div>
 
               <div className="mobile-composer-right">
-                {(stageHint || activePricing) && (
-                  <span className={stageHint ? 'mobile-stage-hint' : 'mobile-price-hint'}>
-                    {stageHint || (activePricing?.billingSource === 'byok' ? '自备密钥' : estimate?.label || '刷新报价')}
-                  </span>
-                )}
                 <button
                   type="button"
                   className={`mobile-mic-btn ${voice.recording ? 'recording' : ''}`}

@@ -33,7 +33,7 @@ export function parseDimensions(size) {
 export function validateSize(model, size, customModels = []) {
   if (size === 'auto') return ''
   const caps = getModelCapabilities(model, customModels)
-  if (!caps.customSize) return BASE_SIZES.includes(size) ? '' : '当前模型仅支持标准尺寸或自动尺寸。'
+  if (!caps.customSize) return BASE_SIZES.includes(size) ? '' : '请选择标准尺寸或自动尺寸。'
   const dimensions = parseDimensions(size)
   if (!dimensions) return '请输入完整的宽度和高度。'
   const { width, height } = dimensions
@@ -93,9 +93,9 @@ export function resolveComparisonOptions(model, { size, quality, background }, c
 // Switching a connection never rewrites a project's output settings.
 export function outputCompatibilityErrors(model, {size, quality, background, customSize = false}, customModels = []) {
   const caps=getModelCapabilities(model, customModels),errors=[]
-  if(customSize && !caps.customSize)errors.push('当前模型不支持自定义尺寸，请手动选择标准尺寸或切换连接。')
+  if(customSize && !caps.customSize)errors.push('暂不支持自定义尺寸，请选择标准尺寸。')
   else {const error=validateSize(model,size,customModels);if(error)errors.push(`尺寸：${error}`)}
-  if(!caps.qualities.includes(quality))errors.push(`当前模型不支持质量 ${quality}，请手动选择支持的质量档位。`)
-  if(background==='transparent' && !caps.transparent)errors.push('当前模型不支持透明背景，请手动选择其他背景或切换连接。')
+  if(!caps.qualities.includes(quality))errors.push(`暂不支持质量 ${quality}，请选择其他质量档位。`)
+  if(background==='transparent' && !caps.transparent)errors.push('暂不支持透明背景，请选择「自动」或「不透明」。')
   return errors
 }

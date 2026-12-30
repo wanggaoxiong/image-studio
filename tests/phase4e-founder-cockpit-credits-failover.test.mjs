@@ -317,6 +317,7 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
 
   const aliceCockpitForbidden = await callApi('/api/admin/cockpit', { cookie: aliceCookie })
   assert.equal(aliceCockpitForbidden.status, 403)
+  assert.equal((await callApi('/api/admin/customers', { cookie: aliceCookie })).status, 403)
   const aliceBuildScriptForbidden = await callApi('/api/admin/build-script?target=mac-arm64', { cookie: aliceCookie })
   assert.equal(aliceBuildScriptForbidden.status, 403)
 
@@ -412,10 +413,19 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
 
   const aliceRow = cp.business.customers.find((c) => c.id === aliceSession.activeWorkspace.id)
   assert.ok(aliceRow)
+  assert.equal(aliceRow.allowPersonalByok, true)
+  assert.equal(aliceRow.allowTenantByok, false)
+  const search = await callApi(`/api/admin/customers?q=${encodeURIComponent(aliceRow.id)}`, { cookie: founderCookie })
+  assert.deepEqual(search.json.customers, [aliceRow])
+  assert.equal(search.json.more, false)
   assert.equal(aliceRow.upstreamCostMicros, 40_000)
   assert.equal(genOutcome.cost.chargedMicros, 35_000, 'failover must not raise the retail quote')
   assert.equal(aliceRow.totalConsumedMicros, genOutcome.cost.chargedMicros)
 
+  const summary = (await callApi('/api/admin/cockpit?summary=1', { cookie: founderCookie })).json
+  assert.deepEqual(summary.business.ledgerSummary, cp.business.ledgerSummary)
+  assert.equal(summary.traces.items, undefined)
+  assert.equal(summary.traces.stats24h.totalTraces, cp.traces.stats24h.totalTraces)
   const cfTraces = (await callApi('/api/admin/traces?category=content_filter', { cookie: founderCookie })).json
   assert.equal(cfTraces.items.length, 1)
   assert.equal(cfTraces.items[0].statusCategory, 'content_filter')
@@ -425,4 +435,31 @@ test('Phase 4E End-to-End: Role Secret/Source Isolation, Foundry Guard 429 Auto-
   assert.equal(foTraces.items.length, 1)
   assert.equal(foTraces.items[0].clientDevice, 'mobile')
   assert.equal(foTraces.items[0].gatewayName, 'Azure Sweden Backup')
+})
+
+test('Customer pages preserve ledger totals; tied trace timestamps never lose or repeat rows', async () => {
+  const db = createStudioDatabases(await mkdtemp(path.join(os.tmpdir(), 'studio-page-')))
+  try {
+    const now = new Date().toISOString()
+    const insert = db.coreDb.prepare(`INSERT INTO workspaces (id,slug,name,kind,plan_tier,status,created_at,updated_at,total_recharged_micros)
+      VALUES (?,?,?,'personal','seed','active',?,?,100)`)
+    for (let i = 0; i < 24; i++) {
+      insert.run(`id-${i}`, `slug-${i}`, `Owner-${i}`, now, now)
+      db.recordRequestTrace({ traceId: `tr-${i}`, statusCategory: i % 2 ? 'ok' : 'upstream_error' })
+    }
+    const first = db.getFounderBusinessCockpit({ limit: 20 })
+    assert.equal(first.ledgerSummary.totalCashRechargedMicros, 2400)
+    assert.equal(first.more, true)
+    const other = db.queryBusinessCustomers({ offset: 20 })
+    assert.equal(other.more, false)
+    assert.equal(new Set([...first.customers, ...other.customers].map(c => c.id)).size, 24)
+    assert.equal(db.queryBusinessCustomers({ search: 'OWNER-22' }).customers.length, 1)
+    db.telemetryDb.prepare('UPDATE telemetry_request_traces SET created_at = ?').run(now)
+    const filter = { limit: 5, category: 'ok', days: 7, includeStats: false }
+    assert.equal(db.queryRequestTraces(filter).stats24h, undefined)
+    const pages = [db.queryRequestTraces(filter)]
+    while (pages.at(-1).next && pages.length < 4) pages.push(db.queryRequestTraces({ ...filter, ...pages.at(-1).next }))
+    assert.deepEqual(pages.map(p => p.items.length), [5, 5, 2])
+    assert.equal(new Set(pages.flatMap(p => p.items.map(t => t.traceId))).size, 12)
+  } finally { db.close() }
 })

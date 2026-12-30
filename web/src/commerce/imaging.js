@@ -1,4 +1,4 @@
-import { baseline, matchesDelivery } from '../../shared/commerce-delivery.mjs'
+import { baseline, matchesDelivery, mainVisualChecks } from '../../shared/commerce-delivery.mjs'
 import JSZip from 'jszip'
 import { readImage, alphaBounds, renderDelivery, imageExtension } from '../imageDelivery.js'
 import {
@@ -285,30 +285,9 @@ export async function derive(src, k, spec, processing) {
       (k === 'alpha' && (!bounds.transparent || (processing === 'edit' && !validMatte({ context, width, height }))))
     )
       throw Error('透明通道或图片内容异常')
-    if (k === 'main') {
-      const d = context.getImageData(0, 0, width, height).data
-      let left = edge,
-        right = 0,
-        top = edge,
-        bottom = 0,
-        ink = 0
-      for (let i = 0; i < width * height; i++) {
-        const x = i % edge,
-          y = Math.floor(i / edge),
-          min = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])
-        if (min !== 255 && (x < 4 || y < 4 || x >= edge - 4 || y >= edge - 4)) throw Error('主图边框不是纯白')
-        if (min < 245) {
-          left = Math.min(left, x)
-          right = Math.max(right, x)
-          top = Math.min(top, y)
-          bottom = Math.max(bottom, y)
-          ink++
-        }
-      }
-      if (ink < edge * edge * 0.001 || Math.max(right - left + 1, bottom - top + 1) < edge * 0.85)
-        throw Error('主体占比估计不足 85% 或与底色过近，请检查商品与背景')
-    }
-    return { blob, extension }
+    const visualWarnings =
+      k === 'main' ? mainVisualChecks(context.getImageData(0, 0, width, height).data, width, height) : []
+    return { blob, extension, visualWarnings }
   }
 }
 // A single, visibly marked proof is deliberately separate from final delivery.
@@ -368,7 +347,7 @@ export async function packageMasters(c, report, ids) {
   )
   return { blob: await zip.generateAsync({ type: 'blob' }), count: files.length }
 }
-export async function packageApproved(c, report, delta = false, ids = c.items.map((p) => p.id)) {
+export async function packageApproved(c, report, delta = false, ids = c.items.map((p) => p.id), strictVisual = false) {
   const prior = baseline(c.deliveries),
     number = (c.deliveries?.length || 0) + 1
   if (!globalThis.crypto?.subtle) throw Error('文件校验需要 HTTPS 或本机环境')
@@ -401,6 +380,8 @@ export async function packageApproved(c, report, delta = false, ids = c.items.ma
         let encoded
         try {
           encoded = await derive(r.src, k, spec, r.processing)
+          if ((strictVisual || spec.strictVisual) && encoded.visualWarnings.length)
+            throw Error(`严格校验：${encoded.visualWarnings.join('；')}`)
         } catch (e) {
           const failure = { sku, kind: k, platform, reason: (e.message || '文件预检失败').slice(0, 200) }
           failures.push(failure)
@@ -415,7 +396,14 @@ export async function packageApproved(c, report, delta = false, ids = c.items.ma
         ).join('')
         if (
           delta &&
-          matchesDelivery(prior.get(path), { hash, role: spec.role, check: spec.review, attempt: r.attempt })
+          matchesDelivery(prior.get(path), {
+            hash,
+            role: spec.role,
+            check: spec.review,
+            attempt: r.attempt,
+            versionId: r.versionId,
+            itemId: p.id,
+          })
         )
           continue
         bytes += blob.size
@@ -438,8 +426,11 @@ export async function packageApproved(c, report, delta = false, ids = c.items.ma
           modelEdge: r.modelEdge,
           manualVerification: r.verified === true,
           attempt: r.attempt,
+          versionId: r.versionId || r.attempt,
+          itemId: p.id,
           approvedAt: r.approvedAt,
           check: spec.review,
+          ...(encoded.visualWarnings.length ? { visualWarnings: encoded.visualWarnings } : {}),
         })
       }
     }
@@ -477,6 +468,7 @@ export async function packageApproved(c, report, delta = false, ids = c.items.ma
     snapshot,
     blob: await zip.generateAsync({ type: 'blob' }),
     count: files.length,
+    warned: files.filter((f) => f.visualWarnings?.length).length,
     partial: omitted.length > 0,
     failures,
     checks,

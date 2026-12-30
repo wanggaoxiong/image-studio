@@ -6,6 +6,8 @@ import { isLocalOnly } from '../api.js'
 import ServiceCenter from './workflow/ServiceCenter.jsx'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import App from '../App.jsx'
+import WorkflowMenu, { FlowIcon } from '../industry/WorkflowMenu.jsx'
+import { workflowAccess } from '../../shared/industry-workflows.mjs'
 import ToolbarMenu from './workflow/ToolbarMenu.jsx'
 import WorkflowModal from './workflow/WorkflowModal.jsx'
 import ProjectManager from './workflow/ProjectManager.jsx'
@@ -26,7 +28,8 @@ import { loadHistoryEntries } from '../historyStore.js'
 import { recoverWorkspace } from '../../shared/project-schema.mjs'
 import { deriveBrandAccentCssVars, resolveEffectiveBrandAssets } from '../../shared/brand-logo.mjs'
 import { detectBrowserEnvironment } from '../../shared/browser-install-guide.mjs'
-import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
+
+const planName = tier => ({seed: '体验版', pro: '专业版', team: '团队版', enterprise: '企业版'}[tier] || tier)
 
 function detectUrlInviteToken() {
   if (typeof window === 'undefined') return ''
@@ -51,6 +54,7 @@ function readInitialTheme() {
 export default function ProjectWorkspace() {
   const [jobsOpen, setJobsOpen] = useState(false)
   const [editorEpoch, setEditorEpoch] = useState(0)
+  const studioActions = useRef(null)
   const [headerTarget,setHeaderTarget]=useState(null)
   const [theme,setTheme]=useState(readInitialTheme)
   const [privateMembersOpen, setPrivateMembersOpen] = useState(false)
@@ -110,11 +114,11 @@ export default function ProjectWorkspace() {
   const serverBlobMapRef = useRef(new Map())
   const busyRef = useRef(false)
   // Take the latest draft exactly once when changing shells, never the original load record.
-  const [commerceOpen,setCommerceOpen]=useState(false)
+  const [industryRoute, openIndustry]=useState(null)
   const [lite, setLite] = useState(isPhoneViewport)
   useEffect(() => {
-    if (!busy && !switching && !busyRef.current) setLite(isPhoneViewport && !mobileProOverride && !commerceOpen)
-  }, [busy, switching, isPhoneViewport, mobileProOverride, commerceOpen])
+    if (!busy && !switching && !busyRef.current) setLite(isPhoneViewport && !mobileProOverride && !industryRoute)
+  }, [busy, switching, isPhoneViewport, mobileProOverride, industryRoute])
   const editorWorkspace = useMemo(() => latest.current?.id === project?.id ? latest.current?.workspace : project?.workspace,
     [lite, editorEpoch, project?.id])
   const isWebTeamMode = authInfo?.studioMode === 'web' || authInfo?.studioMode === 'saas'
@@ -124,6 +128,7 @@ export default function ProjectWorkspace() {
   const expired = isSaasMode && activeWs?.id === authInfo?.period?.workspaceId && authInfo?.period?.status === 'read_only'
   const isViewerOnly = isWebTeamMode && (effectiveMemberRole === 'viewer' || expired)
   const product = authInfo?.product
+  const commerceAccess = { shared: isWebTeamMode && project?.visibility === 'workspace', manager: ['owner','admin'].includes(effectiveMemberRole) }
   const isPlatformSuperadmin = product?.platform === true
   const canCustomBrand = product?.brand === true
   useEffect(() => {
@@ -360,6 +365,7 @@ export default function ProjectWorkspace() {
   }, [activeStore, isViewerOnly, isWebTeamMode])
   const apply = useCallback((record, isRestored) => {
     const workspace = recoverWorkspace(record.workspace)
+    if (latest.current?.id !== record.id) openIndustry(null)
     latest.current = { ...record, workspace, sequence: 0, savedSequence: record.revision ? 0 : -1 }
     imageCache.current.clear()
     setName(record.name)
@@ -517,8 +523,15 @@ export default function ProjectWorkspace() {
     }, 2500)
   }, [save])
   const checkpoint = useCallback(async (workspace) => {
+    const previous = latest.current
     changed(workspace)
-    await save()
+    const pending = latest.current
+    try { await save() }
+    catch (cause) {
+      // A failed confirmation must not leave an invisible deletion queued for autosave.
+      if (latest.current === pending && pending?.workspace === workspace) latest.current = previous
+      throw cause
+    }
   }, [changed, save])
   const onBusy = useCallback((value) => { busyRef.current = value; setBusy(value);window.desktopBridge?.projects?.setBusy(value).catch(cause=>setError(cause.message)) }, [])
 
@@ -551,7 +564,24 @@ export default function ProjectWorkspace() {
     } finally { operationLock.current = false }
   }
 
-  async function switchProject(id) {
+  async function searchProjects(query) {
+    const store=activeStore(), hits=[]
+    for(const other of await store.list()) {
+      if(other.deletedAt||other.broken||other.id===project.id)continue
+      let results
+      if(isWebTeamMode){
+        const res=await apiFetch('/api/web-projects/search', {
+          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({projectId:other.id,query}),
+        })
+        if(res.status===404)continue
+        if(!res.ok)throw Error('读取项目索引失败，请重新检查项目权限')
+        results=(await res.json()).hits
+      } else results=await store.search(other.id,query)
+      for(const r of results)hits.push({...r,projectId:other.id,projectName:other.name})
+    }
+    return hits
+  }
+  async function switchProject(id,route) {
     if (busyRef.current || operationLock.current) return
     operationLock.current=true
     setSwitching(true)
@@ -559,7 +589,7 @@ export default function ProjectWorkspace() {
       await save()
       const record = id ? await activeStore().load(id) : { id: crypto.randomUUID(), name: '未命名项目', revision: 0, workspace: { schemaVersion: 1 } }
       if(record.deletedAt)throw new Error('项目已删除，请先在管理项目中恢复。')
-      apply(record, Boolean(id));setManagerOpen(false)
+      apply(record, Boolean(id));setManagerOpen(false);if(route)openIndustry(route)
     } catch (cause) { setError(`未切换项目：${cause.message}`) }
     finally { operationLock.current=false;setSwitching(false) }
   }
@@ -602,6 +632,7 @@ export default function ProjectWorkspace() {
       const revision=current?latest.current.revision:item.revision
       if(current)suspendedProject.current=item.id
       const result=await activeStore().mutate({id:item.id,revision,action,...fields})
+      if(action==='purge'&&!isWebTeamMode&&!window.desktopBridge)await import('../library/attachments.js').then(m=>m.purgeLocalFiles(item.id)).catch(()=>setError('项目已移除，本机留存文件清理不完整'))
       if(current && action==='trash'){
         // Detach autosave before publishing the empty workspace. No new project is created.
         clearTimeout(timer.current);latest.current=null;setProject(null);setName('');setRestored(false);imageCache.current.clear();setStatus('项目已移入最近删除')
@@ -735,7 +766,7 @@ export default function ProjectWorkspace() {
 
   // Three-Layer Lossless OTA Engine:
   // Layer 1: `<1s` zero-reload price & config sync on foreground wake (`visibilitychange` / `focus`) + 3min heartbeat
-  // Layer 2: Lossless Web/PWA code hot-reload when completely idle, or gentle top-bar update pill when busy/editing
+  // Reload idle Web/PWA clients; otherwise show the update indicator on the avatar.
   // Layer 3: Native Electron desktop GitHub Release update check
   useEffect(() => {
     let disposed = false
@@ -853,61 +884,65 @@ export default function ProjectWorkspace() {
     setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null, activeWorkspace: null, product: null, brandSettings: null } : curr))
   }
 
-  // Cross-device updates must not replace a local edit made while a remote load was pending.
+  // apply() remounts the editor. Never discard dialog-local drafts (e.g. the arena
+  // prompt) on a background save, including when a dialog opens during a read.
   useEffect(() => {
-    if (!isWebTeamMode || !project?.id) return
-    let disposed = false
-    const checkRevision = async () => {
+    if (!project?.id) return
+    let disposed = false, observer, deferredRevision = 0, retry
+    const myId = typeof tabIdRef.current === 'function' ? (tabIdRef.current = tabIdRef.current()) : tabIdRef.current
+    const ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('image-studio-project-sync') : null
+    syncChannelRef.current = ch
+    const modalOpen = () => document.querySelector('[role="dialog"],dialog[open]')
+    function defer(revision) {
+      if (!modalOpen()) return false
+      deferredRevision = Math.max(deferredRevision, revision)
+      if (!observer) {
+        observer = new MutationObserver(() => {
+          if (modalOpen()) return
+          observer.disconnect()
+          observer = null
+          const pending = deferredRevision
+          deferredRevision = 0
+          retry = setTimeout(() => checkRevision(pending), 0)
+        })
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
+      }
+      return true
+    }
+    async function checkRevision(revision = 0) {
       const cur = latest.current
-      if (!cur?.revision || document.hidden || operationLock.current || busyRef.current || document.querySelector('[role="dialog"]')) return
+      if (disposed || !cur?.revision || cur.id !== project.id || (revision && revision <= cur.revision)) return
+      const blocked = () => disposed || latest.current !== cur || defer(revision) || operationLock.current || busyRef.current
+      if (blocked()) return
       try {
-        const remote = (await activeStore().list()).find(x => x.id === cur.id)
-        if (disposed || !remote || remote.deletedAt || remote.revision <= cur.revision || latest.current !== cur) return
+        const store = activeStore()
+        if (!revision) {
+          const remote = (await store.list()).find(x => x.id === cur.id)
+          if (!remote || remote.deletedAt || remote.revision <= cur.revision || blocked()) return
+        }
         if (cur.savedSequence !== cur.sequence) { setError('项目已被更新，本机修改尚未合并。'); return }
-        const fresh = await activeStore().load(cur.id)
-        if (!disposed && !busyRef.current && !operationLock.current && latest.current === cur &&
-            !fresh.deletedAt && fresh.revision > cur.revision && cur.savedSequence === cur.sequence) apply(fresh, false)
+        const fresh = await store.load(cur.id)
+        if (!blocked() && !fresh.deletedAt && fresh.revision > cur.revision && cur.savedSequence === cur.sequence) apply(fresh, false)
       } catch { /* The next foreground or reconnect check will retry the read. */ }
     }
-    window.addEventListener('focus', checkRevision)
-    window.addEventListener('online', checkRevision)
-    document.addEventListener('visibilitychange', checkRevision)
+    if (ch) ch.onmessage = ({data}) => {
+      if (data?.tabId !== myId && data?.projectId === project.id && Number.isSafeInteger(data.revision)) checkRevision(data.revision)
+    }
+    const onWake = () => { if (isWebTeamMode && !document.hidden) checkRevision() }
+    window.addEventListener('focus', onWake)
+    window.addEventListener('online', onWake)
+    document.addEventListener('visibilitychange', onWake)
     return () => {
       disposed = true
-      window.removeEventListener('focus', checkRevision)
-      window.removeEventListener('online', checkRevision)
-      document.removeEventListener('visibilitychange', checkRevision)
+      observer?.disconnect()
+      clearTimeout(retry)
+      syncChannelRef.current = null
+      ch?.close()
+      window.removeEventListener('focus', onWake)
+      window.removeEventListener('online', onWake)
+      document.removeEventListener('visibilitychange', onWake)
     }
   }, [isWebTeamMode, project?.id, activeStore, apply])
-
-  // Cross-tab BroadcastChannel sync: idle tabs silently adopt fresh revisions so they never hit stale revision errors!
-  useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return
-    const myId = typeof tabIdRef.current === 'function' ? (tabIdRef.current = tabIdRef.current()) : tabIdRef.current
-    const ch = new BroadcastChannel('image-studio-project-sync')
-    syncChannelRef.current = ch
-    ch.onmessage = async (ev) => {
-      const msg = ev.data
-      if (!msg || msg.tabId === myId || !msg.projectId) return
-      if (busyRef.current || operationLock.current) return
-      const cur = latest.current
-      if (!cur || cur.id !== msg.projectId || msg.revision <= cur.revision) return
-      // Only auto-reload silently when this tab has no unsaved local changes
-      const hasUnsaved = cur.sequence > 0 && cur.savedSequence !== cur.sequence
-      if (!hasUnsaved) {
-        try {
-          const fresh = await activeStore().load(msg.projectId)
-          if (!fresh.deletedAt && latest.current === cur && !busyRef.current && !operationLock.current && fresh.revision > cur.revision) {
-            apply(fresh, false)
-          }
-        } catch {}
-      }
-    }
-    return () => {
-      syncChannelRef.current = null
-      ch.close()
-    }
-  }, [activeStore, apply])
 
   async function reloadLatestFromDisk() {
     if (!latest.current?.id || busyRef.current) return
@@ -979,109 +1014,49 @@ export default function ProjectWorkspace() {
     )
   }
 
-  return (
-    <div className={`project-workspace${isStandalonePwa ? ' is-standalone-pwa' : ''}`}>
-      <header className="project-bar studio-appbar" aria-label="项目管理">
-        <button
-          type="button"
-          className="compact-brand"
-          aria-label={effectiveBrandName}
-          title={canCustomBrand ? '点击定制品牌 Logo 与全站换肤' : effectiveBrandName}
-          onClick={() => { if (canCustomBrand) setLogoModalOpen(true) }}
-        >
-          <img src={effectiveLogoUrl} alt="" className={`compact-brand-img ${!brandLogo?.customUploadedUrl && resolvedBrand.badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''}`} aria-hidden="true" />
-          <span>{effectiveBrandName}</span>
-        </button>
+  const accountName = authInfo?.user?.displayName || authInfo?.user?.username || '本机工作台'
+  const projectTitle = project ? name || '未命名项目' : '选择项目'
+  const usage = (closeMenu) => (
+    <TodayStatusBadge
+      summary={todaySummary}
+      closeMenu={closeMenu}
+      canEditRateCard={isPlatformSuperadmin}
+      onOpenRateCard={() => setRateModalOpen(true)}
+      onOpenBilling={activeWs ? () => activeWs.kind === 'personal' ? setPersonalAccountOpen('usage') : setWorkspaceSettingsOpen(true) : null}
+    />
+  )
 
-        {isSaasMode && activeWs && (
-          <ToolbarMenu
-            ariaLabel="切换工作空间"
-            align="left"
-            className="workspace-switcher-trigger"
-            label={
-              <>
-                <span className="workspace-current-name">{activeWs.name}</span>
-                <kbd>{activeWs.planTier}</kbd>
-                <span aria-hidden="true">⌄</span>
-              </>
-            }
-          >
-            {(close) => (
-              <>
-                <span className="popover-heading">
-                  切换空间（当前可用 ⚡ {formatCreditsFromMicros(activeWs.creditBalanceMicros)}）
-                </span>
-                {(authInfo?.workspaces || []).map((ws) => (
-                  <button
-                    key={ws.id}
-                    disabled={switching || ws.id === activeWs.id}
-                    onClick={() => { close(); handleSwitchTenantWorkspace(ws.id) }}
-                  >
-                    <span>{ws.name}</span>
-                    <kbd>{ws.id === activeWs.id ? '当前' : ws.planTier}</kbd>
-                  </button>
-                ))}
-                <div className="popover-divider" />
-                <button onClick={() => { close(); setWorkspaceSettingsOpen(true) }}>
-                  空间成员、密钥与新建空间…
-                </button>
-              </>
-            )}
-          </ToolbarMenu>
-        )}
-
-        <ToolbarMenu ariaLabel="项目菜单" align="left" className="project-switcher" disabled={!ready || switching} label={<><span className="project-current-name" title={name || '选择项目'}>{project?name || '未命名项目':'选择项目'}</span><span aria-hidden="true">⌄</span></>}>
-          {close=><><span className="popover-heading">当前工作项目</span>
-          <label className="popover-field">快速切换项目<select aria-label="打开项目" value={project?.id || ''} disabled={!ready || busy || switching} onChange={event=>{close();switchProject(event.target.value)}}><option value="" disabled>打开项目…</option>{project && !projects.some(item=>item.id===project.id) && <option value={project.id}>{name || '未命名项目'}</option>}{projects.filter(item=>!item.deletedAt).map(item=><option key={item.id} value={item.id}>{item.name} · {item.assetCount || 0} 素材 / {item.resultCount || 0} 结果</option>)}</select></label>
-          <button aria-label="保存项目" disabled={!project || switching || isViewerOnly} onClick={()=>{close();save().catch(()=>{})}}>立即保存 <kbd>⌘S</kbd></button>
-          <button disabled={!project || switching || isViewerOnly} onClick={()=>{close();setRenameDraft(name);setRenaming(true)}}>重命名项目</button>
-          {isSaasMode && activeWs?.kind === 'team' && project && (
-            <button
-              disabled={switching || isViewerOnly}
-              onClick={() => {
-                close()
-                manageProject(project, 'set-visibility', { visibility: project.visibility === 'workspace' ? 'private' : 'workspace' })
-              }}
-            >
-              <span>{project.visibility === 'workspace' ? '已共享至企业项目库' : '设为企业共享项目'}</span>
-              <kbd>{project.visibility === 'workspace' ? '企业资产' : '个人草稿'}</kbd>
-            </button>
-          )}
-          <div className="popover-divider"/>
-          <button disabled={!ready || busy || switching || isViewerOnly} onClick={()=>{close();switchProject('')}}>新建项目</button>
-          <button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
-          {isPhoneViewport && isSaasMode && activeWs && (authInfo?.workspaces?.length || 0) > 0 && (
-            <>
-              <div className="popover-divider"/>
-              <span className="popover-heading">所属空间（{activeWs.name}）</span>
-              {(authInfo?.workspaces || []).map((ws) => (
-                <button
-                  key={ws.id}
-                  disabled={switching || ws.id === activeWs.id}
-                  onClick={() => { close(); handleSwitchTenantWorkspace(ws.id) }}
-                >
-                  <span>{ws.name}</span>
-                  <kbd>{ws.id === activeWs.id ? '当前' : ws.planTier}</kbd>
-                </button>
-              ))}
-            </>
-          )}
-          </>}
-        </ToolbarMenu>
-
-        {!error && (
-          <span className="project-save-status compact-save" role="status" title={status}>
-            {expired ? '订阅到期 · 可导出' : isViewerOnly ? '只读审阅' : status === '保存中…' ? '同步中' : ''}
-          </span>
-        )}
-        {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
-
-        <div className="appbar-right">
+  // The full editor supplies only the settings its current connection permits.
+  const renderAccountMenu = connectionActions => (
+    <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu"
+      title={`${accountName} · 账户与系统设置${otaUpdateReady || nativeReleaseUpdate ? ' · 有可用更新' : ''}`}
+      label={<span className="account-avatar" data-update={Boolean(otaUpdateReady || nativeReleaseUpdate)} aria-hidden="true">
+        {authInfo?.user && accountName.trim() ? Array.from(accountName.trim())[0].toUpperCase() : <FlowIcon name="user" />}
+      </span>}>
+      {close => (
+        <>
+          <div className="popover-identity-card">
+            <div className="popover-identity-main">
+              <strong>{accountName}</strong>
+              <small>
+                {activeWs?.name || effectiveBrandName} · {product?.edition || '正在核对授权'}
+                {product?.licensePreview && '（验收版）'}{activeWs?.planTier === 'seed' && '（体验）'}{expired && '（只读）'}
+              </small>
+            </div>
+            <span className="popover-role-pill">
+              {isWebTeamMode ? effectiveMemberRole : '本机'}
+            </span>
+          </div>
+          {usage(close)}
+          {connectionActions?.(close)}
+          <button onClick={()=>{close();setTheme(t=>t==='dark'?'light':'dark')}}>
+            {theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}
+          </button>
           {otaUpdateReady && (
             <button
               type="button"
               className="ota-update-pill"
-              onClick={purgeServiceWorkerAndReload}
+              onClick={() => {close();purgeServiceWorkerAndReload()}}
               title={`检测到新版本 ${otaUpdateReady.version || ''}，点击自动保存当前进度并无损热更新`}
             >
               ✦ 新版就绪 · 更新
@@ -1091,115 +1066,139 @@ export default function ProjectWorkspace() {
             <button
               type="button"
               className="ota-update-pill"
-              onClick={() => setDownloadHubOpen(true)}
+              onClick={() => {close();setDownloadHubOpen(true)}}
               title={`桌面客户端 v${nativeReleaseUpdate.version} 已发布，点击下载更新`}
             >
               ✦ 客户端 v{nativeReleaseUpdate.version}
             </button>
           )}
-          <TodayStatusBadge
-            summary={todaySummary}
-            canEditRateCard={isPlatformSuperadmin}
-            onOpenRateCard={() => setRateModalOpen(true)}
-            onOpenBilling={
-              isSaasMode && activeWs
-                ? () => (activeWs.kind === 'personal' ? setPersonalAccountOpen(true) : setWorkspaceSettingsOpen(true))
-                : null
-            }
-          />
-          {project && <button type="button" className="toolbar-menu-trigger commerce-trigger" aria-label="电商视觉中心" disabled={busy||switching} onClick={()=>setCommerceOpen(true)}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 7h16l1 14H3L4 7Z M8 10V6a4 4 0 0 1 8 0v4"/></svg><span>电商套图</span>
-          </button>}
-          <div className="appbar-portal-slot" ref={setHeaderTarget}/>
+          {isWebTeamMode && project && <button onClick={() => { close(); exportCloudSnapshot() }}>导出已保存项目（JSON）</button>}
+          {project && (!isViewerOnly || expired) && (
+            <button onClick={() => { close(); setJobsOpen(true) }}><span>{isWebTeamMode ? '云端任务' : '本机任务'}</span><kbd>找回 / 停止</kbd></button>
+          )}
+          <button onClick={()=>{close();setDownloadHubOpen(true)}}>
+            <span>应用下载与多端安装</span>
+            <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
+          </button>
+          {isPhoneViewport && (
+            <button disabled={busy} onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
+              <span>{mobileProOverride ? '切换移动极简视图' : '切换完整专业参数'}</span>
+              <kbd>{mobileProOverride ? '极简' : 'Pro'}</kbd>
+            </button>
+          )}
+          {isSaasMode && activeWs?.kind === 'personal' && (
+            <button onClick={()=>{close();setPersonalAccountOpen('overview')}}>
+              <span>我的会员与算力账单</span>
+              <kbd>{planName(activeWs.planTier)}</kbd>
+            </button>
+          )}
+          {isSaasMode && activeWs && activeWs.kind !== 'personal' && (
+            <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
+              <span>{product?.workspaceAdmin ? '空间与成员管理' : '我的空间用量'}</span>
+              <kbd>{planName(activeWs.planTier)}</kbd>
+            </button>
+          )}
+          <div className="popover-divider"/>
+          {product && <button onClick={()=>{close();setEditionOpen(true)}}>版本与授权</button>}
+          <button onClick={()=>{close();setAppearanceOpen(true)}}>个人外观</button>
+          {product?.privateMembers && <button onClick={()=>{close();setPrivateMembersOpen(true)}}>私有部署成员管理</button>}
+          {product?.service && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
+          {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>企业品牌与换肤</button>}
+          <button onClick={()=>{close();setVersionOpen(true)}}>关于与更新</button>
+          {isPlatformSuperadmin && (
+            <button onClick={()=>{close();window.open('/ops/', '_blank', 'noopener')}}>
+              <span>创始人运营驾驶舱</span>
+              <kbd>/ops</kbd>
+            </button>
+          )}
+          {isWebTeamMode && (
+            <>
+              <div className="popover-divider"/>
+              <button className="danger" onClick={()=>{close();handleWebLogout()}}>
+                退出登录
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </ToolbarMenu>
+  )
+
+  return (
+    <div className={`project-workspace${isStandalonePwa ? ' is-standalone-pwa' : ''}`}>
+      <header className="project-bar studio-appbar" aria-label="项目管理">
+        <div className="appbar-context">
           <button
             type="button"
-            className="appbar-icon-btn"
-            aria-label={theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}
-            title={theme === 'dark' ? '切换到瑞士中性灰白主题' : '切换到石墨暗房主题'}
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            className="compact-brand"
+            aria-label={effectiveBrandName}
+            title={canCustomBrand ? `${effectiveBrandName} · 定制品牌与换肤` : effectiveBrandName}
+            onClick={() => canCustomBrand ? setLogoModalOpen(true) : setVersionOpen(true)}
           >
-            {theme === 'dark' ? (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-            ) : (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            )}
+            <img src={effectiveLogoUrl} alt="" className={`compact-brand-img ${!brandLogo?.customUploadedUrl && resolvedBrand.badgeStyle === 'pure-symbol' ? 'is-pure-symbol' : ''}`} aria-hidden="true" />
           </button>
-
-          <ToolbarMenu ariaLabel="系统与治理菜单" align="right" className="system-utility-menu" label="系统 ⌄">
-            {close => {
-              return (
-                <>
-                  <div className="popover-identity-card">
-                    <div className="popover-identity-main">
-                      <strong>{authInfo?.user?.displayName || authInfo?.user?.username || '本机工作台'}</strong>
-                      <small>
-                        {activeWs?.name || effectiveBrandName} · {product?.edition || '正在核对授权'}
-                        {product?.licensePreview && '（验收版）'}{activeWs?.planTier === 'seed' && '（体验）'}{expired && '（只读）'}
-                      </small>
-                    </div>
-                    <span className="popover-role-pill">
-                      {isWebTeamMode ? effectiveMemberRole : '本机'}
-                    </span>
-                  </div>
-
-                  {isWebTeamMode && project && <button onClick={() => { close(); exportCloudSnapshot() }}>导出已保存项目（JSON）</button>}
-                  {project && (!isViewerOnly || expired) && (
-                    <button onClick={() => { close(); setJobsOpen(true) }}><span>{isWebTeamMode ? '云端任务' : '本机任务'}</span><kbd>找回 / 停止</kbd></button>
-                  )}
-                  <button onClick={()=>{close();setDownloadHubOpen(true)}}>
-                    <span>应用下载与多端安装</span>
-                    <kbd>{(typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) ? '已安装' : '多端'}</kbd>
-                  </button>
-                  {isPhoneViewport && (
-                    <button disabled={busy} onClick={()=>{close();setMobileProOverride((v)=>!v)}}>
-                      <span>{mobileProOverride ? '切换移动极简视图' : '切换完整专业参数'}</span>
-                      <kbd>{mobileProOverride ? '极简' : 'Pro'}</kbd>
-                    </button>
-                  )}
-                  {isPhoneViewport && (
-                    <button onClick={()=>{close();setTheme((t)=>(t==='dark'?'light':'dark'))}}>
-                      <span>{theme === 'dark' ? '切换明亮主题' : '切换暗房主题'}</span>
-                      <kbd>{theme === 'dark' ? '浅色' : '深色'}</kbd>
-                    </button>
-                  )}
-                  {isSaasMode && activeWs?.kind === 'personal' && (
-                    <button onClick={()=>{close();setPersonalAccountOpen(true)}}>
-                      <span>我的会员与算力账单</span>
-                      <kbd>{activeWs.planTier}</kbd>
-                    </button>
-                  )}
-                  {isSaasMode && activeWs && activeWs.kind !== 'personal' && (
-                    <button onClick={()=>{close();setWorkspaceSettingsOpen(true)}}>
-                      <span>{product?.workspaceAdmin ? '空间与成员管理' : '我的空间用量'}</span>
-                      <kbd>{activeWs.planTier}</kbd>
-                    </button>
-                  )}
-
-                  <div className="popover-divider"/>
-                  {product && <button onClick={()=>{close();setEditionOpen(true)}}>版本与授权</button>}
-                  <button onClick={()=>{close();setAppearanceOpen(true)}}>个人外观</button>
-                  {product?.privateMembers && <button onClick={()=>{close();setPrivateMembersOpen(true)}}>私有部署成员管理</button>}
-                  {product?.service && <button onClick={()=>{close();setServiceOpen(true)}}>服务管理中心</button>}
-                  {canCustomBrand && <button onClick={()=>{close();setLogoModalOpen(true)}}>企业品牌与换肤</button>}
-                  <button onClick={()=>{close();setVersionOpen(true)}}>关于与更新</button>
-                  {isPlatformSuperadmin && (
-                    <button onClick={()=>{close();window.open('/ops/', '_blank', 'noopener')}}>
-                      <span>创始人运营驾驶舱</span>
-                      <kbd>/ops</kbd>
-                    </button>
-                  )}
-                  {isWebTeamMode && (
-                    <>
-                      <div className="popover-divider"/>
-                      <button className="danger" onClick={()=>{close();handleWebLogout()}}>
-                        退出登录
-                      </button>
-                    </>
-                  )}
-                </>
-              )
-            }}
+          <ToolbarMenu ariaLabel="项目菜单" align="left" className="project-switcher" disabled={!ready || switching}
+            title={[activeWs?.name, projectTitle].filter(Boolean).join(' / ')}
+            label={<>
+              {activeWs && <><span className="workspace-current-name">{activeWs.name}</span><span className="project-slash" aria-hidden="true">/</span></>}
+              <span className="project-current-name">{projectTitle}</span>
+              <FlowIcon name="down" />
+            </>}>
+            {close=><>
+              {activeWs && <>
+                <label className="popover-field">工作空间 · {planName(activeWs.planTier)}
+                  <select aria-label="切换工作空间" value={activeWs.id} disabled={busy || switching}
+                    onChange={event=>{close();handleSwitchTenantWorkspace(event.target.value)}}>
+                    {(authInfo.workspaces?.length ? authInfo.workspaces : [activeWs]).map(ws => (
+                      <option key={ws.id} value={ws.id}>{ws.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <button onClick={() => { close(); setWorkspaceSettingsOpen(true) }}>空间设置与新建空间…</button>
+                <div className="popover-divider" />
+              </>}
+              <span className="popover-heading">当前工作项目</span>
+              <label className="popover-field">快速切换项目<select aria-label="打开项目" value={project?.id || ''} disabled={!ready || busy || switching} onChange={event=>{close();switchProject(event.target.value)}}><option value="" disabled>打开项目…</option>{project && !projects.some(item=>item.id===project.id) && <option value={project.id}>{name || '未命名项目'}</option>}{projects.filter(item=>!item.deletedAt).map(item=><option key={item.id} value={item.id}>{item.name} · {item.assetCount || 0} 素材 / {item.resultCount || 0} 结果</option>)}</select></label>
+              <button aria-label="保存项目" disabled={!project || switching || isViewerOnly} onClick={()=>{close();save().catch(()=>{})}}>立即保存 <kbd>⌘S</kbd></button>
+              <button disabled={!project || switching || isViewerOnly} onClick={()=>{close();setRenameDraft(name);setRenaming(true)}}>重命名项目</button>
+              {isSaasMode && activeWs?.kind === 'team' && project && (
+                <button
+                  disabled={switching || isViewerOnly || (commerceAccess.shared && !commerceAccess.manager)}
+                  title={commerceAccess.shared && !commerceAccess.manager ? '由空间管理员调整共享范围' : undefined}
+                  onClick={() => {
+                    close()
+                    manageProject(project, 'set-visibility', { visibility: project.visibility === 'workspace' ? 'private' : 'workspace' })
+                  }}
+                >
+                  <span>{project.visibility === 'workspace' ? '已共享至企业项目库' : '设为企业共享项目'}</span>
+                  <kbd>{project.visibility === 'workspace' ? '企业资产' : '个人草稿'}</kbd>
+                </button>
+              )}
+              <div className="popover-divider"/>
+              <button disabled={!ready || busy || switching || isViewerOnly} onClick={()=>{close();switchProject('')}}>新建项目</button>
+              <button disabled={!ready || busy || switching} onClick={()=>{close();openManager()}}>管理项目</button>
+            </>}
           </ToolbarMenu>
+        </div>
+        {project && (
+          <nav className="studio-nav" aria-label="主导航">
+            <button type="button" aria-current={!industryRoute ? 'page' : undefined} disabled={switching}
+              onClick={() => studioActions.current?.home()}>创作台</button>
+            <WorkflowMenu key={project.id} disabled={busy || switching} open={openIndustry}
+              getWorkspace={() => latest.current?.workspace} access={workflowAccess(product, isViewerOnly, commerceAccess)} />
+            <button type="button" aria-current={industryRoute?.id === 'library' ? 'page' : undefined}
+              disabled={busy || switching} onClick={()=>openIndustry({id:'library'})}>资产库</button>
+          </nav>
+        )}
+        <div className="appbar-right">
+          {!error && (
+            <span className="project-save-status compact-save" role="status" title={status}>
+              {expired ? '订阅到期 · 可导出' : isViewerOnly ? '只读审阅' : status === '保存中…' ? '同步中' : ''}
+            </span>
+          )}
+          {interrupted>0?<button className="recovery-chip" aria-expanded={recoveryDetails} onClick={()=>setRecoveryDetails(value=>!value)}>有 {interrupted} 个中断任务 · 查看</button>:restored?<span className="recovery-toast" role="status">已恢复上次工作</span>:null}
+          <div className="appbar-portal-slot" ref={setHeaderTarget}/>
+          {(!project || lite) && renderAccountMenu()}
         </div>
       </header>
 
@@ -1230,7 +1229,7 @@ export default function ProjectWorkspace() {
       )}
       {interrupted>0 && recoveryDetails && <div className="project-recovery-details"><strong>上次任务未收到完整结果</strong><p>成功结果已保留，不会自动重新发起请求。请在主体清单或队列查看中断项，确认后手动继续。云端可能仍已处理或计费。</p><button onClick={()=>setRecoveryDetails(false)}>收起说明</button></div>}
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
-      {jobsOpen && project && <CloudJobs local={!isWebTeamMode} key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
+      {jobsOpen && project && <CloudJobs workspace={latest.current?.id === project.id ? latest.current.workspace : project.workspace} local={!isWebTeamMode} key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
         onSettled={refreshTodaySummary} onClose={() => setJobsOpen(false)} />}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
         {lite ? (
@@ -1247,18 +1246,14 @@ export default function ProjectWorkspace() {
             onWorkspaceChange={changed}
             onGenerationSettled={refreshTodaySummary}
             onSwitchToProDesktop={() => setMobileProOverride(true)}
-            onOpenAccount={
-              isSaasMode && activeWs
-                ? () => (activeWs.kind === 'personal' ? setPersonalAccountOpen(true) : setWorkspaceSettingsOpen(true))
-                : null
-            }
+            studioActions={studioActions} usageControl={usage()}
           />
         ) : (
           <App
-            commerceAccess={{shared:isWebTeamMode && project?.visibility==='workspace',manager:['owner','admin'].includes(effectiveMemberRole)}}
-            commerceOpen={commerceOpen} closeCommerce={()=>setCommerceOpen(false)}
+            resources={{actor:authInfo?.user?.username||'本机用户',remote:isWebTeamMode,desktop:!!window.desktopBridge?.projects?.file,search:searchProjects,visit:(r,query)=>switchProject(r.projectId,{id:'library',asset:r.id,query}),jobs:()=>{openIndustry(null);setJobsOpen(true)}}}
+            commerceAccess={commerceAccess} industryRoute={industryRoute} openIndustry={openIndustry}
             product={product}
-            headerTarget={headerTarget}
+            headerTarget={headerTarget} renderAccountMenu={renderAccountMenu} studioActions={studioActions} usageControl={usage()}
             pricing={isWebTeamMode || todaySummary?.localModelId ? todaySummary || {} : null}
             brandLogo={brandLogo}
             rateOverrides={todaySummary?.canViewUsd ? (todaySummary?.rateOverrides || {}) : (todaySummary?.retailRates || todaySummary?.rateOverrides || {})}
@@ -1323,7 +1318,7 @@ export default function ProjectWorkspace() {
         onProduct={next => setAuthInfo(prev => ({ ...prev, product: next }))}
         onManage={() => {
           setEditionOpen(false)
-          if (activeWs?.kind === 'personal') setPersonalAccountOpen(true)
+          if (activeWs?.kind === 'personal') setPersonalAccountOpen('overview')
           else if (activeWs) setWorkspaceSettingsOpen(true)
           else if (product.service) setServiceOpen(true)
         }} />}
@@ -1350,6 +1345,7 @@ export default function ProjectWorkspace() {
       {rateModalOpen && isPlatformSuperadmin && <RateCardModal onClose={()=>setRateModalOpen(false)} onSaved={()=>refreshTodaySummary()}/>}
       {personalAccountOpen && activeWs && (
         <PersonalAccountModal
+          initialTab={personalAccountOpen}
           workspace={activeWs}
           user={authInfo?.user}
           onUpdated={() => { refreshAuthAndWorkspaces(); refreshTodaySummary() }}

@@ -16,6 +16,7 @@ await mkdir(output,{recursive:true})
 const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXs8AAAAASUVORK5CYII='
 const fixture=(name,templateName,updatedAt)=>({version:1,id:randomUUID(),revision:1,name,updatedAt,workspace:{schemaVersion:1,workflow:'redesign',industryScene:'ecommerce',prompt:'旧项目原提示词，请完整保留',promptMode:'standard',size:'1024x1024',quality:'high',background:'transparent',history:[{id:randomUUID(),afterUrl:image,filename:'old.png',createdAt:updatedAt}],recipes:[{id:randomUUID(),name:templateName,settings:{...workTemplates[0].settings,apiKey:'SHOULD-NOT-MIGRATE'}}]}})
 const a=fixture('旧商品项目','旧商品配方','2026-09-17T08:00:00Z'),b=fixture('旧人物项目','旧人物配方','2026-09-16T08:00:00Z')
+b.workspace.history[0].filename='人物夏季样张.png'
 for(const record of [a,b])await createHistoryStore(path.join(userData,'projects',record.id),{filename:'project.json',assetDirectory:'assets'}).save([record])
 await createHistoryStore(userData).save([{id:randomUUID(),afterUrl:image,createdAt:new Date().toISOString(),filename:'legacy.png'}])
 const legacyText=await readFile(path.join(userData,'image-new.history.json'),'utf8')
@@ -49,6 +50,36 @@ try{
   await openTemplates(page);await page.locator('.template-save summary').click();await page.getByLabel('新模板名称',{exact:true}).fill('菜单统一模板');await page.getByLabel('保存模板分类',{exact:true}).selectOption('food');await page.getByRole('button',{name:'保存为我的模板',exact:true}).click();await until(async()=>(await page.locator('.template-notice').innerText()).includes('已保存'))
   await closeTemplates(page);await save();let saved=await page.evaluate(id=>window.desktopBridge.projects.load(id),a.id);assert.equal(saved.workspace.recipes,undefined,'only applied parameter snapshots remain project-local')
   await page.screenshot({path:path.join(output,'templates-unified.png'),scale:'css'})
+  // Native project files must survive a restart on a different loopback origin.
+  const button=name=>page.getByRole('button',{name,exact:true})
+  await button('工作流').click()
+  await button('电商套图').click()
+  const rawPhoto=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=128
+    const ctx=canvas.getContext('2d')
+    ctx.fillStyle='#345844'
+    ctx.fillRect(0,0,128,128)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.getByLabel('同时保留原文件').check()
+  await page.getByLabel('导入商品素材').setInputFiles({name:'native-side.png',mimeType:'image/png',buffer:Buffer.from(rawPhoto,'base64')})
+  await page.getByText('1 SKU',{exact:true}).waitFor()
+  await button('返回创作台').click()
+  await save();await quit();await launch()
+  const copy=await page.evaluate(async id=>{
+    const {projects}=window.desktopBridge
+    const p=await projects.load(id)
+    const ref=p.workspace.commerce.items[0].photos[0].original
+    return {storage:ref.storage,bytes:Array.from(await projects.file(id,'original',ref.hash))}
+  },a.id)
+  assert.equal(copy.storage,'desktop')
+  assert.equal(Buffer.from(copy.bytes).toString('base64'),rawPhoto)
+  await button('资产库').click()
+  await page.locator('.al-shell').getByRole('searchbox').fill('人物夏季')
+  await button('跨项目查找').click()
+  await page.locator('.al-hit').filter({hasText:'人物夏季样张'}).waitFor()
+  await button('返回创作台').click()
   await page.locator('.prompt-field textarea').fill('删除前最后一次修改')
   await openManager();assert.match(await row('旧商品项目 · 当前项目').innerText(),/KB|MB/)
   await row('旧商品项目 · 当前项目').getByRole('button',{name:'重命名',exact:true}).click();await page.getByLabel('新项目名称',{exact:true}).fill('菜单项目');await page.getByRole('button',{name:'确认重命名',exact:true}).click();await waitIdle()

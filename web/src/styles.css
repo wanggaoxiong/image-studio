@@ -2,6 +2,7 @@
   color-scheme: light;
   --bg: #F3F4F6;
   --appbar-bg: #FFFFFF;
+  --appbar-safe-top: env(safe-area-inset-top, 0px);
   --board: #F3F4F6;
   --panel: #FFFFFF;
   --panel-2: #F3F4F6;
@@ -1300,6 +1301,7 @@ small {
   grid-template-columns: 294px minmax(0, 1fr);
   gap: 20px;
 }
+.settings-layout > .settings-form:only-child { grid-column: 1 / -1; }
 
 .settings-profiles {
   min-width: 0;
@@ -2826,11 +2828,6 @@ button.asset-role-chip.reference {
 
 /* Project persistence is a compact strip; the existing workbench stays unchanged. */
 .project-workspace { display: flex; flex-direction: column; height: 100dvh; min-width: 0; overflow-x: hidden; }
-.project-bar { display: flex; align-items: center; gap: 8px; padding: 7px 16px; flex-shrink: 0; background: #fff9f2; border-bottom: 1px solid var(--line); font-size: 12px; }
-.project-bar label { display: flex; align-items: center; gap: 7px; white-space: nowrap; font-weight: 700; }
-.project-bar input { width: 170px; }
-.project-bar input, .project-bar select, .project-bar button { min-height: 31px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; background: #fffdfa; color: var(--text); }
-.project-bar select { max-width: 240px; min-width: 120px; }
 .project-save-status { color: #4a7255; font-size: 11px; }
 .project-save-error { color: #a22e28; max-height: 52px; overflow: auto; overflow-wrap: anywhere; }
 .project-content { flex: 1; min-height: 0; }
@@ -2868,39 +2865,12 @@ button.asset-role-chip.reference {
 }
 
 @media (max-width: 767px) {
-  .studio-appbar {
-    height: calc(50px + env(safe-area-inset-top, 0px)) !important;
-    min-height: calc(50px + env(safe-area-inset-top, 0px)) !important;
-    flex-wrap: nowrap !important;
-    padding: calc(4px + env(safe-area-inset-top, 0px)) 12px 4px !important;
-    gap: 8px !important;
-  }
-  /* iOS 26 Standalone Web App (`Web.app`) renders an OS-level ~20px progressive legibility blur right below the status bar;
-     adding 20px top clearance pushes `.studio-appbar` controls cleanly below the blur curtain (matching modal header crispness)! */
+  /* Extra clearance under the iOS standalone status-bar blur, including two-row navigation. */
   [data-standalone="true"] .studio-appbar,
-  .project-workspace.is-standalone-pwa .studio-appbar {
-    height: calc(68px + env(safe-area-inset-top, 0px)) !important;
-    min-height: calc(68px + env(safe-area-inset-top, 0px)) !important;
-    padding: calc(22px + env(safe-area-inset-top, 0px)) 12px 6px !important;
-  }
+  .project-workspace.is-standalone-pwa .studio-appbar { --appbar-clearance: 20px; }
   @media (display-mode: standalone) {
-    .studio-appbar {
-      height: calc(68px + env(safe-area-inset-top, 0px)) !important;
-      min-height: calc(68px + env(safe-area-inset-top, 0px)) !important;
-      padding: calc(22px + env(safe-area-inset-top, 0px)) 12px 6px !important;
-    }
+    .studio-appbar { --appbar-clearance: 20px; }
   }
-  .compact-brand { border-right: 0 !important; padding: 4px !important; }
-  .compact-brand > span { display: none !important; }
-  .studio-appbar .workspace-switcher-trigger,
-  .studio-appbar .recovery-toast,
-  .studio-appbar .compact-save,
-  .studio-appbar .appbar-icon-btn,
-  .appbar-right .connection-menu { display: none !important; }
-  .studio-appbar .project-switcher { min-width: 0 !important; max-width: 186px !important; padding: 4px 8px !important; font-size: 13.5px !important; }
-  .project-current-name { max-width: 156px !important; }
-  .appbar-right { width: auto !important; justify-content: flex-end; margin-left: auto !important; gap: 6px !important; flex-shrink: 0; }
-  .appbar-right:empty { display: none !important; }
   .studio-workbar { flex-wrap: nowrap !important; gap: 6px !important; padding-bottom: 6px; overflow-x: auto; }
   .studio-workbar.workbar-tab-history .workbar-left-cluster { display: none !important; }
   .studio-workbar .stage-tab[data-stage-tab="history"] { display: none !important; }
@@ -2912,8 +2882,7 @@ button.asset-role-chip.reference {
   textarea,
   .masked-secret-input,
   .workflow-dialog :is(input:not([type="checkbox"]):not([type="range"]):not([type="color"]), select, textarea),
-  .settings-dialog :is(input:not([type="checkbox"]):not([type="range"]):not([type="color"]), select),
-  .project-bar select { font-size: 16px !important; }
+  .settings-dialog :is(input:not([type="checkbox"]):not([type="range"]):not([type="color"]), select) { font-size: 16px !important; }
 }
 
 @media (max-width: 640px) {
@@ -3218,19 +3187,17 @@ button.asset-role-chip.reference {
 [data-theme="dark"] select,
 [data-theme="dark"] .task-panel .prompt-composer .prompt-field textarea,
 [data-theme="dark"] .prompt-editor-sheet > textarea,
-[data-theme="dark"] .project-bar input,
-[data-theme="dark"] .project-bar select,
 [data-theme="dark"] .secondary-btn,
 [data-theme="dark"] .workflow-toolbar button:not(.primary-btn):not(.danger),
 [data-theme="dark"] .workflow-dialog button:not(.primary-btn):not(.danger):not(.brand-swatch-dot):not(.td-nav-item):not(.mode-pill):not(.logo-candidate-card):not(.td-ghost-btn):not(.voice-trigger-btn):not(.arena-model-card):not(.rubric-dot-btn),
-[data-theme="dark"] .toolbar-menu-trigger:not(.project-switcher):not(.export-menu),
+[data-theme="dark"] .workbar-actions .toolbar-menu-trigger:not(.export-menu),
 [data-theme="dark"] .workbar-actions > button:not(.export-menu) {
   background: var(--panel-2) !important;
   border-color: var(--line) !important;
   color: var(--text) !important;
 }
 
-[data-theme="dark"] .toolbar-menu-trigger:not(.project-switcher):not(.export-menu):is(:hover, [aria-expanded="true"]),
+[data-theme="dark"] .workbar-actions .toolbar-menu-trigger:not(.export-menu):is(:hover, [aria-expanded="true"]),
 [data-theme="dark"] .workbar-actions > button:not(.export-menu):hover:not(:disabled) {
   background: var(--accent-soft) !important;
   border-color: var(--line-strong) !important;

@@ -1,3 +1,5 @@
+import {boardChanges} from './board-approval.mjs'
+import {assertStoredFiles} from './project-files.mjs'
 import { reviewChanges } from './commerce-approval.mjs'
 import crypto from 'node:crypto'
 import { generateHighEntropyToken, generateSortableId } from './db-core.mjs'
@@ -241,7 +243,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const nowIso = new Date(nowMs).toISOString()
     const seedCredits = Math.max(0, Number(settings.seedTrialCreditsMicros || 0))
     const seedDays = Math.max(1, Number(settings.seedTrialValidDays || 30))
-    const seedExpiresAt = new Date(nowMs + seedDays * 86400_000).toISOString()
+    const seedExpiresAt = seedCredits > 0 ? new Date(nowMs + seedDays * 86400_000).toISOString() : null
     const wsId = generateSortableId('ws')
     const dek = createTenantDek(vaultOptions)
 
@@ -546,9 +548,16 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
   }
 
   // --- Admin / Owner User Management ---
-  function listUsers() {
+  function listUsers({ search = '', offset = 0, paged = false } = {}) {
     const mStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString()
-    const users = coreDb.prepare('SELECT * FROM users ORDER BY created_at ASC').all()
+    // The private-server member picker still expects the complete, unpaged directory.
+    const term = String(search).trim().slice(0, 160)
+    const where = term ? `WHERE instr(lower(username),lower(?)) OR instr(lower(display_name),lower(?))
+      OR instr(lower(email),lower(?)) OR instr(phone,?)` : ''
+    const params = term ? Array(4).fill(term) : []
+    if (paged) params.push(Math.max(0, Math.floor(Number(offset) || 0)))
+    const users = coreDb.prepare(`SELECT * FROM users ${where} ORDER BY created_at ASC, id
+      ${paged ? 'LIMIT 21 OFFSET ?' : ''}`).all(...params)
     const usageStmt = coreDb.prepare(`
       SELECT
         COALESCE(SUM(CASE WHEN status = 'settled' THEN settled_usd_micros WHEN status = 'reserved' THEN reserved_usd_micros ELSE 0 END), 0) AS usedMicros,
@@ -981,7 +990,7 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const id = String(input.id || '').trim()
     if (!id) throw Object.assign(new Error('项目 ID 不能为空。'), { status: 400 })
     const existing = coreDb.prepare('SELECT * FROM web_projects WHERE id = ?').get(id)
-    if (existing && workspaceId && existing.workspace_id && existing.workspace_id !== workspaceId) {
+    if (existing && workspaceId && existing.workspace_id !== workspaceId) {
       throw Object.assign(new Error('禁止跨工作空间覆盖项目数据。'), { status: 403 })
     }
     if (existing && existing.owner_user_id !== userId && existing.visibility !== 'workspace') {
@@ -998,13 +1007,19 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const bytes = Buffer.byteLength(workspaceJson, 'utf8')
     const name = String(input.name || '未命名项目').trim().slice(0, 80) || '未命名项目'
     const visibility = input.visibility === 'workspace' ? 'workspace' : (existing?.visibility || 'private')
-    const events = visibility === 'workspace' ? reviewChanges(existing && JSON.parse(existing.workspace_json).commerce,
+    const previous=existing?JSON.parse(existing.workspace_json):{}
+    const events = visibility === 'workspace' ? reviewChanges(previous.commerce,
       workspace.commerce, {role:access.role, sharing:existing?.visibility !== 'workspace'}) : []
+    if (visibility !== 'workspace' && (previous.commerce?.recycle?.length || workspace.commerce?.recycle?.length || previous.commerce?.deliveryHistory?.length))
+      reviewChanges(previous.commerce, workspace.commerce, { role: 'owner', privateProject: true })
+    events.push(...boardChanges(previous,workspace,{role:access.role,actor:access.actor,shared:visibility==='workspace',sharing:existing?.visibility!=='workspace'}))
+    assertStoredFiles(coreDb,id,workspace)
     const nextRev = (existing?.revision || 0) + 1
     const now = new Date().toISOString()
     const commerceItems = [workspace.commerce,...(workspace.commerce?.orders||[])].flatMap(c=>c?.items||[])
-    const assetCount = (workspace.batchFiles?.length || 0) + commerceItems.reduce((n,p)=>n+p.photos.length,0)
-    const resultCount = (workspace.history?.length || 0) + commerceItems.reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0)
+    const boardCount=(workspace.boards||[]).reduce((n,b)=>n+b.versions.length,0)
+    const assetCount = boardCount + (workspace.batchFiles?.length || 0) + commerceItems.reduce((n,p)=>n+p.photos.length,0)
+    const resultCount = boardCount + (workspace.history?.length || 0) + commerceItems.reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0)
 
     if (existing) {
       coreDb.prepare(`
@@ -1031,6 +1046,10 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     if (Number(row.revision) !== Number(input.revision)) {
       throw Object.assign(new Error('项目已被更新，请刷新列表后重试。'), { status: 409 })
     }
+    if (row.visibility === 'workspace' && !['owner', 'admin'].includes(access.role) &&
+        ['trash', 'restore', 'purge', 'set-visibility'].includes(input.action)) {
+      throw Object.assign(new Error('共享项目仅管理员可删除、恢复或调整共享范围。'), { status: 403 })
+    }
     const now = new Date().toISOString()
     if (input.action === 'purge') {
       if (!row.deleted_at) throw Object.assign(new Error('请先移入最近删除。'), { status: 400 })
@@ -1041,7 +1060,8 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const nextRev = row.revision + 1
     if (input.action === 'set-visibility') {
       const nextVis = input.visibility === 'workspace' ? 'workspace' : 'private'
-      const commerce = JSON.parse(row.workspace_json).commerce
+      const previous=JSON.parse(row.workspace_json),commerce=previous.commerce
+      if(nextVis!==row.visibility)boardChanges(previous,previous,{role:access.role,shared:true,sharing:true})
       if (commerce && nextVis !== row.visibility) reviewChanges(commerce,commerce,{role:access.role,sharing:true})
       coreDb.prepare('UPDATE web_projects SET visibility = ?, revision = ?, updated_at = ? WHERE id = ?').run(nextVis, nextRev, now, id)
       return { id, name: row.name, visibility: nextVis, revision: nextRev, deletedAt: row.deleted_at || null, updatedAt: now }
@@ -1407,13 +1427,10 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
     const cleanName = String(name || '').trim().slice(0, 60)
     if (cleanName.length < 2) throw Object.assign(new Error('空间名称至少需要 2 个字符。'), { status: 400 })
     const safeKind = kind === 'personal' ? 'personal' : 'team'
-    const settings = studioDb.getSystemSettings()
-    const nowMs = Date.now()
-    const nowIso = new Date(nowMs).toISOString()
+    // Only registration grants a trial. Creating another space never renews that gift.
+    const nowIso = new Date().toISOString()
     const wsId = generateSortableId('ws')
     const dek = createTenantDek(vaultOptions)
-    const seedCredits = safeKind === 'personal' ? settings.seedTrialCreditsMicros : 0
-    const seedExpiresAt = safeKind === 'personal' ? new Date(nowMs + settings.seedTrialValidDays * 86400_000).toISOString() : null
 
     coreDb.exec('BEGIN IMMEDIATE')
     try {
@@ -1422,16 +1439,8 @@ export function createAuthRbacController(studioDb, vaultOptions = {}, authOption
           id, slug, name, kind, plan_tier, credit_balance_micros, promo_credits_micros, total_promo_granted_micros,
           seed_expires_at, monthly_limit_micros, allow_platform_pool, allow_tenant_byok, allow_personal_byok, white_label_enabled,
           encrypted_tenant_dek, status, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'seed', ?, ?, ?, ?, 0, 1, 0, 1, 0, ?, 'active', ?, ?, ?)
-      `).run(wsId, slugifyWorkspace(cleanName), cleanName, safeKind, seedCredits, seedCredits, seedCredits, seedExpiresAt, dek, actorAuth.user.id, nowIso, nowIso)
-
-      if (seedCredits > 0) {
-        coreDb.prepare(`
-          INSERT INTO credit_transactions (
-            id, workspace_id, user_id, kind, bucket, delta_micros, balance_after_micros, plan_tier_after, title, ref_id, created_at
-          ) VALUES (?, ?, ?, 'seed_gift', 'promo', ?, ?, 'seed', '新建空间 · 体验算力礼包', '', ?)
-        `).run(generateSortableId('ctx'), wsId, actorAuth.user.id, seedCredits, seedCredits, nowIso)
-      }
+        ) VALUES (?, ?, ?, ?, 'seed', 0, 0, 0, NULL, 0, 1, 0, 1, 0, ?, 'active', ?, ?, ?)
+      `).run(wsId, slugifyWorkspace(cleanName), cleanName, safeKind, dek, actorAuth.user.id, nowIso, nowIso)
 
       coreDb.prepare(`
         INSERT INTO workspace_members (workspace_id, user_id, role, member_monthly_limit_micros, status, joined_at, updated_at)

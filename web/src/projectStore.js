@@ -1,5 +1,6 @@
 import { imageIdentity } from './assetIdentity.mjs'
 import { sanitizeWorkspace } from '../shared/project-schema.mjs'
+import { projectHits, projectCounts } from '../shared/asset-library.mjs'
 import {readLibrary,updateLibrary,migrateProjectTemplates} from '../shared/template-library.mjs'
 
 // All project mutations, templates, and content-addressed image blobs share one atomic IndexedDB transaction.
@@ -59,14 +60,25 @@ async function databaseOperation(mode,operation) {
     tx.onabort=tx.onerror=()=>{db.close();reject(cause || tx.error || new Error('本机项目操作失败，可能存储空间不足。'))}
   })
 }
-const metadata=record=>({id:record.id,name:record.name,revision:record.revision,updatedAt:record.updatedAt,deletedAt:record.deletedAt || null,assetCount:(record.workspace?.batchFiles?.length || 0)+(record.workspace?.commerce?.items || []).reduce((n,p)=>n+p.photos.length,0),
-    resultCount:(record.workspace?.history?.length || 0)+(record.workspace?.commerce?.items || []).reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0)})
+const metadata=record=>({id:record.id,name:record.name,revision:record.revision,updatedAt:record.updatedAt,deletedAt:record.deletedAt || null,...projectCounts(record.workspace)})
 const listRecords=records=>records.map(metadata).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
 export const libraryStore={
   async read(){if(window.desktopBridge?.library)return window.desktopBridge.library.read();return databaseOperation('readonly',({library})=>library)},
   async update(command){if(window.desktopBridge?.library)return window.desktopBridge.library.update(command);return databaseOperation('readwrite',({library,writeLibrary})=>writeLibrary(updateLibrary(library,command)))},
 }
 export const projectStore={
+  async search(id,query){
+    if(window.desktopBridge?.projects)return window.desktopBridge.projects.search(id,query)
+    const db=await browserDatabase()
+    try {
+      const record=await new Promise((resolve,reject)=>{
+        const op=db.transaction('projects','readonly').objectStore('projects').get(id)
+        op.onsuccess=()=>resolve(op.result)
+        op.onerror=()=>reject(op.error)
+      })
+      return !record||record.deletedAt?[]:projectHits(record.workspace,query)
+    } finally { db.close() }
+  },
   async catalog(){
     if(window.desktopBridge?.projects)return window.desktopBridge.projects.catalog()
     return databaseOperation('readwrite',({records,library,writeLibrary})=>{const migrated=migrateProjectTemplates(library,records);return {projects:listRecords(records),library:JSON.stringify(migrated)!==JSON.stringify(library)?writeLibrary(migrated):library}})

@@ -1,3 +1,4 @@
+import { StudioDialog } from '../components/StudioDialog.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { orderId, orderName } from '../../shared/commerce-orders.mjs'
 import { shots, tasks, verdicts, photoFor } from '../../shared/commerce.mjs'
@@ -163,49 +164,79 @@ export function ReviewQueue({ order, switchJob, list, focus, selected, busy, lab
     </>
   )
 }
-export function ReturnEditor({ submit, disabled }) {
+export function ReturnEditor({ submit, disabled, busy, subject, error, onOpen }) {
   const [opened, setOpen] = useState(false),
     [reason, select] = useState(''),
     [note, write] = useState('')
-  if (!opened)
-    return (
-      <button disabled={disabled} onClick={() => setOpen(true)}>
+  const close = () => setOpen(false)
+  return (
+    <>
+      <button
+        type="button"
+        className="cm-return-open"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-keyshortcuts="R"
+        onClick={() => {
+          onOpen()
+          setOpen(true)
+        }}
+      >
         退回返工
       </button>
-    )
-  return (
-    <div className="cm-return">
-      <label>
-        退回原因
-        <select value={reason} onChange={(e) => select(e.target.value)}>
-          <option value="">请选择原因</option>
-          {['文字或商标不一致', '颜色或材质偏差', '结构与比例变化', '光影或构图问题', '缺实拍素材', '其他'].map((r) => (
-            <option key={r}>{r}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        修改说明
-        <textarea
-          maxLength={200}
-          rows={3}
-          placeholder="例如：补拍中底字样，保留跑道背景"
-          value={note}
-          onChange={(e) => write(e.target.value)}
-        />
-      </label>
-      <p>仅退回当前版本，不调用模型。</p>
-      <div className="cm-actions">
-        <button
-          disabled={disabled || !reason || (reason === '其他' && !note.trim())}
-          onClick={() => submit([reason, note.trim()].filter(Boolean).join(' · '))}
+      {opened && (
+        <StudioDialog
+          title="退回返工"
+          subtitle={subject}
+          close={close}
+          busy={busy}
+          footer={
+            <>
+              <button disabled={busy} onClick={close}>
+                取消
+              </button>
+              <button
+                className="sd-primary"
+                disabled={disabled || !reason || (reason === '其他' && !note.trim())}
+                onClick={() => submit([reason, note.trim()].filter(Boolean).join(' · '))}
+              >
+                确认退回这一张
+              </button>
+            </>
+          }
         >
-          确认退回这一张
-        </button>
-        <button disabled={disabled} onClick={() => setOpen(false)}>
-          取消
-        </button>
-      </div>
-    </div>
+          <div className="sd-form cm-return-form">
+            <label>
+              退回原因
+              <select disabled={disabled} value={reason} onChange={(e) => select(e.target.value)}>
+                <option value="">请选择原因</option>
+                {['文字或商标不一致', '颜色或材质偏差', '结构与比例变化', '光影或构图问题', '缺实拍素材', '其他'].map(
+                  (r) => (
+                    <option key={r}>{r}</option>
+                  ),
+                )}
+              </select>
+            </label>
+            <label>
+              修改说明
+              <textarea
+                disabled={disabled}
+                maxLength={200}
+                rows={3}
+                placeholder="例如：补拍中底字样，保留跑道背景"
+                value={note}
+                onChange={(e) => write(e.target.value)}
+              />
+            </label>
+            <small>仅退回当前版本，不调用模型。</small>
+            {error && (
+              <p className="sd-danger" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+        </StudioDialog>
+      )}
+    </>
   )
 }

@@ -11,6 +11,8 @@ export default function WorkflowModal({label,onClose,busy=false,children}) {
     controls()[0]?.focus()
     const keydown=event=>{
       if(document.querySelector('dialog.studio-dialog[open]'))return
+      // A nested toolbar opens a portal. Let it dismiss first and manage its own focus.
+      if(container.current?.querySelector('.toolbar-menu-trigger[aria-expanded="true"]'))return
       if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(!locked.current)close.current?.()}
       if(event.key==='Tab'){
         const items=controls(),first=items[0],last=items.at(-1)

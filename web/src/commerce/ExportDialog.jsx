@@ -2,7 +2,8 @@ import React, { useState } from 'react'
 import { StudioDialog } from '../components/StudioDialog.jsx'
 import { channels, photoFor, deliverySpecs, shots } from '../../shared/commerce.mjs'
 
-export default function ExportDialog({ order, list, currentId, delta, close, submit }) {
+export default function ExportDialog({ order, list, currentId, delta, close, submit, retention }) {
+  const [retain, keep] = useState(!!retention)
   const rows = order.items.map((item) => {
     const tasks = list.filter((t) => t.id === item.id)
     return { item, total: tasks.length, approved: tasks.filter((t) => t.state === 'approved') }
@@ -10,12 +11,15 @@ export default function ExportDialog({ order, list, currentId, delta, close, sub
   const all = rows.filter((r) => r.total).map((r) => r.item.id)
   const [ids, select] = useState(all),
     [masters, setMasters] = useState(false)
+  const [strictVisual, setStrictVisual] = useState(false)
   const selected = rows.filter((r) => ids.includes(r.item.id))
   const count = selected.reduce((n, r) => n + r.approved.length, 0)
   const missing = selected.reduce((n, r) => n + r.total, 0) - count
   const specs = selected.flatMap(({ item, approved }) =>
     approved.flatMap((t) => deliverySpecs(item, t.k, order.platforms, order.rules)),
   )
+  const main = selected.some((row) => row.approved.some((t) => t.k === 'main'))
+  const forced = [...new Set(specs.filter((s) => s.strictVisual).map((s) => channels[s.platform].name))]
   const requirements = [
     ...new Set(
       specs.map(
@@ -32,7 +36,7 @@ export default function ExportDialog({ order, list, currentId, delta, close, sub
       footer={
         <>
           <button onClick={close}>取消</button>
-          <button className="sd-primary" disabled={!count} onClick={() => submit(ids, masters)}>
+          <button className="sd-primary" disabled={!count} onClick={() => submit(ids, masters, strictVisual, retain)}>
             {masters ? '下载内部母图 ZIP' : delta ? '预检并补交' : '预检并导出'}
           </button>
         </>
@@ -87,6 +91,12 @@ export default function ExportDialog({ order, list, currentId, delta, close, sub
           )
         })}
       </div>
+      {retention && !masters && (
+        <label className="sd-note">
+          <input type="checkbox" checked={retain} onChange={(e) => keep(e.target.checked)} /> 留存交付原包 · {retention}
+          （单包 64 MB 以内）
+        </label>
+      )}
       <div className="sd-total" aria-live="polite">
         <strong>
           已选 {selected.length}/{rows.length} 款 · {count} 张定稿
@@ -108,7 +118,28 @@ export default function ExportDialog({ order, list, currentId, delta, close, sub
             {requirements.map((r) => (
               <p key={r}>{r}</p>
             ))}
-            <p>未通过预检的文件不会打包。若有失败，可确认后只交付通过项。</p>
+            <p>仅校验导出文件的格式、尺寸、体积和透明通道。异常文件不打包，不改变人工定稿。</p>
+            {main && (
+              <>
+                {forced.length > 0 && <p>运营规则强制严格校验：{forced.join('、')}。</p>}
+                {forced.length < order.platforms.length && (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={strictVisual}
+                        onChange={(e) => setStrictVisual(e.target.checked)}
+                      />{' '}
+                      本次严格校验全部主图
+                    </label>
+                    <p>
+                      白底和主体占比默认仅在交付清单中提醒。严格模式下，外沿 4 px 不全为纯白或主体占比估计低于 85%
+                      的文件会被拦截。
+                    </p>
+                  </>
+                )}
+              </>
+            )}
           </div>
         )
       )}

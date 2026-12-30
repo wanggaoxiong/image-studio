@@ -1,3 +1,6 @@
+import VersionCompare from '../library/VersionCompare.jsx'
+import { keepFile, downloadFile } from '../library/attachments.js'
+import { branchVersion, versionKey, pastVersions } from '../../shared/commerce-versions.mjs'
 import { ConfirmProvider, useConfirm } from '../components/StudioDialog.jsx'
 import VisionSettings from '../components/VisionSettings.jsx'
 import ProofActions from './ProofActions.jsx'
@@ -7,6 +10,7 @@ import { effectivePurpose, hasWearDirection } from '../../shared/commerce-prompt
 import { plans, planPatch, applicable, shotPurpose } from '../../shared/commerce-plans.mjs'
 import React, { useState, useRef, useEffect } from 'react'
 import WorkflowModal from '../components/workflow/WorkflowModal.jsx'
+import ToolbarMenu from '../components/workflow/ToolbarMenu.jsx'
 import { serviceRequest } from '../components/workflow/ServiceCenter.jsx'
 import { saveBlob } from '../imageDelivery.js'
 import { formatCreditsFromMicros } from '../../shared/finops-estimator.mjs'
@@ -37,6 +41,7 @@ import {
   skuProblem,
   tasks,
   updateResult,
+  verdicts,
   views,
 } from '../../shared/commerce.mjs'
 import { importPhoto, packageApproved, packageMasters } from './imaging.js'
@@ -47,13 +52,17 @@ import Audit from './Audit.jsx'
 import { currentAdvice, inFlight as pending } from '../../shared/commerce-direction.mjs'
 import { reviewRows } from '../../shared/commerce-review.mjs'
 import { remaining, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
+import { currentJob } from '../../shared/industry-workflows.mjs'
 import Orders from './Orders.jsx'
+import CommerceManager from './CommerceManager.jsx'
+import { manageCommerce } from '../../shared/commerce-recycle.mjs'
 import Deliveries from './Deliveries.jsx'
 import ExportDialog, { PreflightReport } from './ExportDialog.jsx'
 import Inspection from './Inspection.jsx'
 import PhotoSettings from './PhotoSettings.jsx'
 import { readJob } from '../api.js'
 import { hostBatch, modelProblem, planCost, runProduction, recompose } from './production.js'
+import { matrixView } from '../../shared/commerce-matrix.mjs'
 import './commerce.css'
 
 const labels = {
@@ -84,13 +93,28 @@ export default function CommerceStudio(props) {
     </ConfirmProvider>
   )
 }
-function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, batch, projectName, context }) {
+function StudioContent({
+  value,
+  onChange,
+  onSave,
+  onBusy,
+  onClose,
+  readOnly,
+  batch,
+  projectName,
+  context,
+  open,
+  route,
+  access,
+}) {
   const [published, setPublished] = useState(null)
   const [vision, setVision] = useState(null)
+  const [originals, retainOriginals] = useState(false)
   const [exportOpen, setExportOpen] = useState(null)
+  const [managerOpen, setManagerOpen] = useState(false)
   const [visionOpen, setVisionOpen] = useState(false)
   const decide = useConfirm()
-  const configureVision = !vision?.restricted && context.service?.canEdit !== false ? () => setVisionOpen(true) : null
+  const configureVision = !vision?.restricted && context.canSetVision ? () => setVisionOpen(true) : null
   useEffect(() => {
     if (readOnly || context.service?.offline) return
     let live = true
@@ -128,14 +152,17 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
     setPublished(latest)
     if (JSON.stringify(c.rules) !== JSON.stringify(latest)) throw Error('运营规则已更新，请核对最新规格再操作')
   }
-  const [active, select] = useState(c.items[0]?.id)
-  const [kind, choose] = useState(plans[c.scheme]?.sample || c.kinds[0])
-  const [mode, setMode] = useState('gallery')
+  const [resumeAt] = useState(() => (route.resume && access.reviewer && !readOnly ? currentJob(c).next : null))
+  const previous = route.position?.order === orderId(c) ? route.position : null
+  const [active, select] = useState(resumeAt?.id || previous?.active || c.items[0]?.id)
+  const [kind, choose] = useState(resumeAt?.k || previous?.kind || plans[c.scheme]?.sample || c.kinds[0])
+  const [mode, setMode] = useState(resumeAt ? 'review' : previous?.mode || 'gallery')
   const [notice, tell] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [producing, setProducing] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [matrixPanels, showPanels] = useState(false)
   const [zoom, setZoom] = useState(false)
   const [category, setCategory] = useState(plans[c.scheme]?.category || 'auto')
   const [verification, verify] = useState(null)
@@ -155,7 +182,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
     })),
     current = list.filter((t) => t.id === p?.id),
     task = current.find((t) => t.k === k) || { state: 'todo', issue: '当前商品无适用图位，请调整方案' }
-  const [batchFilter, setBatchFilter] = useState('')
+  const [batchFilter, setBatchFilter] = useState(previous?.batchFilter || '')
   const scope = mode === 'review' && batchFilter === (task.batchId || 'legacy') ? batchFilter : ''
   const scopedRows = reviewRows(list, '', scope)
   const skuRows = reviewRows(scopedRows, p?.id)
@@ -184,8 +211,8 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
   }
   const blocked = list.filter((t) => isNew(t) && !t.paused && (t.issue || unsupported(t)))
   const shared = context.access?.shared
-  const reviewer = !shared || context.access.manager
-  const protectedShot = (t) => !reviewer && c.items.find((row) => row.id === t.id)?.results[t.k]?.state === 'approved'
+  const reviewer = access.reviewer
+  const protectedShot = (t) => !reviewer && products.get(t.id)?.results[t.k]?.state === 'approved'
   const waiting = new Set(c.items.filter(pending).map((row) => row.id))
   const available = (t) => !waiting.has(t.id) && !protectedShot(t)
   const planned = list.filter((t) => ready(t) && available(t) && !unsupported(t)),
@@ -195,13 +222,28 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
   const canRun = !(readOnly || busy || c.archived)
   const resume = remaining(c).filter((t) => available(t) && !unsupported(t))
   const cloudEnabled = context.saas && batch && !shared && context.pricing?.billingSource === 'platform'
-  const hosted = list.filter(
-    (t) => t.state === 'uncertain' && c.items.find((row) => row.id === t.id).results[t.k].cloud,
-  )
+  const hosted = list.filter((t) => t.state === 'uncertain' && products.get(t.id).results[t.k].cloud)
   const eligible = planned.filter((t) => t.ai).slice(0, 8)
-  const isHosted = (t) => hosted.includes(t)
+  const hostedSet = new Set(hosted)
+  const isHosted = (t) => hostedSet.has(t)
+  const [matrixFilter, setMatrixFilter] = useState(previous?.matrixFilter || {})
+  const matrix = matrixView(c.items, list, matrixFilter, hosted, blocked)
+  const position = { order: orderId(c), active: p?.id, kind: k, mode, batchFilter, matrixFilter }
   const canReview = canRun && reviewer
   const locked = !!p && (pending(p) || (!reviewer && Object.values(p.results).some((r) => r.state === 'approved')))
+  const versions = p
+    ? [
+        ...Object.values(p.results),
+        ...(c.recycle || []).filter((e) => e.oid === orderId(c) && e.pid === p.id && e.k && e.data).map((e) => e.data),
+      ]
+        .flatMap((r) => [r, ...pastVersions(r)])
+        .filter((v) => v.src)
+    : []
+  const canManage = reviewer && !readOnly
+  const clearMessage = () => {
+    tell('')
+    setError('')
+  }
   const update = (patch) => {
     onChange({ ...c, ...patch })
     tell('')
@@ -271,11 +313,70 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       setStopping(false)
     }
   }
+  function manage(action, ids, names, done) {
+    if (!canManage) return
+    const shot = action === 'result' || action === 'slot'
+    const title = {
+      result: result?.state === 'failed' ? '清除失败记录' : '删除成图',
+      slot: '移除此图位',
+      item: '删除商品',
+      order: '删除任务单',
+      archive: '归档商品',
+      restore: '恢复所选',
+      purge: '彻底删除',
+      'unarchive-delete': '删除归档商品',
+    }[action]
+    const scope = names.slice(0, 3).join('、') + (names.length > 3 ? ` 等 ${ids.length} 项` : '')
+    const detail = {
+      result: result?.previous
+        ? '只移走当前记录，上一版将重新成为当前成图。'
+        : '图位保留，回到待生产，不会自动重新生成。',
+      slot: '本款的此图位和全部历史版本将一起移走。其他商品的方案不变。',
+      item: '将移走所选商品的原图、成图和历史版本。',
+      order: '将移走所选任务单及其中的全部商品和版本。',
+      archive: '归档后不参与生产，保留所有版本，可从「已归档商品」恢复。',
+      restore: '恢复到原任务单，不覆盖其他版本，也不会自动派单。',
+      purge: '将从本项目彻底删除所选记录，无法从回收站恢复。',
+      'unarchive-delete': '商品将从归档转入回收站。',
+    }[action]
+    const recycle = !['restore', 'archive', 'purge'].includes(action)
+    guard(async () => {
+      if (
+        !(await decide({
+          title,
+          submit: recycle ? '移入回收站' : title === '彻底删除' ? '确认彻底删除' : '确认继续',
+          message: `${scope}。${detail}${recycle ? '回收站保留 30 天。' : ''}已登记的交付清单、留存包和计费记录不变。`,
+        }))
+      )
+        return
+      const next = manageCommerce(c, action, ids, { k: shot ? k : undefined })
+      await persist(next)
+      setBatchFilter('')
+      setMatrixFilter({})
+      setInspection(null)
+      verify(null)
+      setCompare('pair')
+      const sameOrder = orderId(next) === orderId(c)
+      const target = (sameOrder && next.items.find((row) => row.id === p?.id)) || next.items[0]
+      select(target?.id)
+      const availableKinds = target ? itemKinds(next, target) : next.kinds
+      choose(sameOrder && availableKinds.includes(k) ? k : availableKinds[0] || next.kinds[0])
+      if (!sameOrder || !target) {
+        setMode('gallery')
+        setCategory(plans[next.scheme]?.category || 'auto')
+      }
+      done?.()
+      tell(recycle ? `已移入回收站 · ${scope}` : `${title}完成 · ${ids.length} 项`)
+    })
+  }
+  const removeProduct = () => manage('item', [p.id], [p.sku || '未命名商品'])
+  const removeShot = (action) => manage(action, [p.id], [`${p.sku} · ${shots[k].name}`])
   function changeOrder(next, review = false) {
     guard(async () => {
       if (readOnly) onChange(next)
       else await persist(next)
       setBatchFilter('')
+      setMatrixFilter({})
       setCategory(plans[next.scheme]?.category || 'auto')
       const rows = tasks(next)
       const first = rows.find((t) => t.state === 'review' && !t.issue) || rows[0]
@@ -353,7 +454,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       if (!split && !grouped && files.length + (append ? p.photos.length : 0) > 8)
         throw Error('同一 SKU 最多 8 张参考图')
       if (c.items.length + (append ? 0 : split ? files.length : 1) > 50)
-        throw Error('单项目最多 50 个 SKU，请分项目生产')
+        throw Error('每张任务单最多 50 个 SKU，请拆分任务单')
       if (!batch && ((split && files.length > 1) || (!append && p))) throw Error('当前版本每项目可处理一个商品')
       const photos = []
       let bytes = 0
@@ -367,8 +468,20 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
         if (bytes > 32 * 1024 ** 2) throw Error('本次导入超过 32 MB，请分批添加')
         photos.push(photo)
       }
+      async function saveImports(items) {
+        if (!originals) return update({ items })
+        if (context.remote || context.desktop) await persist(c)
+        const sources = new Map(photos.map((photo, i) => [photo.id, files[i]]))
+        // Grouped imports can clone and reorder views. Attach by ID after validation, never by position.
+        for (const row of items)
+          for (const photo of row.photos) {
+            const file = sources.get(photo.id)
+            if (file) photo.original = await keepFile(context, 'original', file)
+          }
+        await persist({ ...c, items })
+      }
       if (append) {
-        change({ photos: [...p.photos, ...photos] })
+        await saveImports(c.items.map((row) => (row === p ? { ...row, photos: [...p.photos, ...photos] } : row)))
         return
       }
       const used = new Set(c.items.map((row) => row.sku.trim().toLowerCase()))
@@ -389,8 +502,8 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       if (category === 'auto')
         for (const row of rows) row.category = photoLabels(row.photos[0].name).category || 'goods'
       if (!batch && rows.length > 1) throw Error('当前版本每项目可处理一个商品')
-      if (c.items.length + rows.length > 50) throw Error('单项目最多 50 个 SKU')
-      update({ items: [...c.items, ...rows] })
+      if (c.items.length + rows.length > 50) throw Error('每张任务单最多 50 个 SKU')
+      await saveImports([...c.items, ...rows])
       select(rows[0].id)
       setMode('gallery')
     })
@@ -410,8 +523,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
     guard(async () => {
       if (!recover && queue.some((t) => t.paused)) throw Error('经济模式不调用 AI，请切换生产方式')
       if (queue.some(protectedShot)) throw Error('请先联系空间管理员撤销定稿')
-      if (!recover && queue.some((t) => pending(c.items.find((row) => row.id === t.id))))
-        throw Error('请先找回该商品上次未确认的模型任务')
+      if (!recover && queue.some((t) => pending(products.get(t.id)))) throw Error('请先找回该商品上次未确认的模型任务')
       if (!batch && queue.length > 1) throw Error('当前版本仅支持单张生产')
       const problem = queue.find((t) => t.issue)
       if (problem && !recover) throw Error(`${problem.sku} · ${problem.issue}`)
@@ -423,7 +535,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
           throw Error('报价尚未就绪，请稍后再试')
         }
         if (!context.service || (context.service.offline && !context.service.localModelId))
-          throw Error('请先在创作台配置可用模型')
+          throw Error(context.saas ? '生成服务暂不可用，请稍后重试或联系管理员。' : '请先在创作台配置可用模型')
         const unsupported = modelProblem(ai, context)
         if (unsupported) throw Error(unsupported)
         const warn = ai.some((t) => t.ai === 'edit')
@@ -446,10 +558,12 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     </span>
                   ))}
                 </div>
-                <div className="sd-line">
-                  <span>生图模型</span>
-                  <b>{context.service.model || '当前模型'}</b>
-                </div>
+                {(!context.saas || context.pricing?.billingSource === 'byok') && (
+                  <div className="sd-line">
+                    <span>生图模型</span>
+                    <b>{context.service.model || '当前模型'}</b>
+                  </div>
+                )}
                 <div className="sd-line">
                   <span>母图尺寸</span>
                   <b>{sizes}</b>
@@ -491,6 +605,201 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       }
     })
   }
+  function reconcileOriginal() {
+    guard(async () => {
+      if (
+        !(await decide({
+          title: '核对原任务',
+          message: '仅在已核对原任务未交付后继续。再次生产可能计费。',
+        }))
+      )
+        return
+      if (result.cloud) {
+        const { jobs } = await readJob(`/api/jobs?key=${encodeURIComponent(result.attempt)}`)
+        if (!Array.isArray(jobs) || jobs.some((j) => j.status !== 'failed'))
+          throw Error('云端存在原任务，请先同步或停止')
+      }
+      await persist(updateResult(c, p.id, k, { ...result, state: 'failed', error: '已人工核对，可手动重试' }))
+    })
+  }
+  function reviewActions() {
+    const editing = !readOnly && !c.archived
+    const reviewing = task.state === 'review' && reviewer && editing
+    const approved = task.state === 'approved'
+    const failed = task.state === 'failed'
+    const canRemove = canManage && !c.archived && !!task.id
+    const canApprove = canReview && !task.issue && (!needsCheck || checked)
+    const canProduce = canRun && !task.paused && available(task) && !task.issue
+    const next = following || nextSku
+    const nextLabel = following ? '下一张待审' : `下一款 · ${nextSku?.sku}`
+    const regenerate = task.reuse ? '重新生成背景 · 调用模型' : '重新生产'
+    const primary = () => {
+      if (!editing || !task.id || task.state === 'running') return null
+      if (reviewing)
+        return (
+          <>
+            <ReturnEditor
+              key={reviewId}
+              subject={`${p.sku} · ${shots[k].name}`}
+              disabled={!canReview}
+              busy={busy}
+              error={error}
+              onOpen={clearMessage}
+              submit={(reason) => reopen(returnVersion(result, reason))}
+            />
+            <button
+              className="cm-primary cm-approve"
+              disabled={!canApprove}
+              aria-keyshortcuts="A"
+              onClick={() => approve(!!following)}
+            >
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m4 10 4 4 8-8" />
+              </svg>
+              {following ? '通过并继续' : '确认定稿'}
+            </button>
+          </>
+        )
+      if (approved)
+        return (
+          reviewer && (
+            <button
+              disabled={!canReview}
+              onClick={() => reopen({ ...result, state: 'review', reviewKey: undefined, verified: false })}
+            >
+              撤销定稿
+            </button>
+          )
+        )
+      if (task.state === 'uncertain')
+        return (
+          <button className="cm-primary" disabled={!canRun} onClick={() => produce([task], true)}>
+            找回原任务
+          </button>
+        )
+      if (task.reuse)
+        return (
+          <button className="cm-primary" disabled={!canRun || locked || !!task.issue} onClick={reusePlate}>
+            复用原底片 · 不扣算力
+          </button>
+        )
+      return (
+        <>
+          {failed && canRemove && (
+            <button disabled={busy || locked || kinds.length <= 1} onClick={() => removeShot('slot')}>
+              移除此图位
+            </button>
+          )}
+          <button className="cm-primary" disabled={!canProduce} onClick={() => produce([task])}>
+            {failed ? '重新生成' : result?.src ? '重新生产' : '生产此图'}
+          </button>
+        </>
+      )
+    }
+    return (
+      <div className="cm-review-actions">
+        {reviewing && needsCheck && (
+          <label className="cm-option cm-verify">
+            <input
+              type="checkbox"
+              disabled={!canReview}
+              checked={checked}
+              onChange={(e) => verify(e.target.checked ? reviewId : null)}
+            />
+            我已核对 AI 成图的款式、颜色、商标与文字
+          </label>
+        )}
+        <div className="cm-decision-row">{primary()}</div>
+        <div className="cm-review-links">
+          {next && (
+            <button
+              disabled={busy}
+              className="cm-review-next"
+              title={following ? `不改变审核状态，切换到${shots[following.k].name}` : `切换待审商品 · ${nextSku.sku}`}
+              onClick={() => focus(next.id, next.k)}
+            >
+              <span>{nextLabel}</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          )}
+          <ToolbarMenu
+            label={
+              <>
+                <span aria-hidden="true">···</span> 更多操作
+              </>
+            }
+            ariaLabel="更多审核操作"
+            popoverClassName="cm-review-popover"
+            disabled={busy}
+          >
+            {(close) => {
+              const item = (text, run, disabled = false, danger = false) => (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className={danger ? 'danger' : undefined}
+                  onClick={() => {
+                    close()
+                    run()
+                  }}
+                >
+                  {text}
+                </button>
+              )
+              return (
+                <>
+                  {editing && <div className="popover-heading">{shots[k].name}</div>}
+                  {reviewing && following && item('仅定稿当前图', () => approve(), !canApprove)}
+                  {editing &&
+                    (reviewing || approved || task.reuse) &&
+                    item(regenerate, () => produce([task]), !canProduce)}
+                  {editing && task.state === 'uncertain' && item('已人工核对', reconcileOriginal, !canRun)}
+                  {editing &&
+                    !task.ai &&
+                    upgrade.includes(k) &&
+                    item('此图改用 AI 直出', () => change({ [k + 'Blend']: 'edit' }), !canRun || locked)}
+                  {canManage &&
+                    editing &&
+                    result?.previous &&
+                    !locked &&
+                    item('恢复上一版', () => restore(pastVersions(result)[0]), !canReview)}
+                  {canRemove &&
+                    result &&
+                    !['running', 'uncertain'].includes(result.state) &&
+                    item(
+                      result.state === 'failed' ? '清除失败记录' : '删除成图',
+                      () => removeShot('result'),
+                      locked,
+                      true,
+                    )}
+                  {canRemove &&
+                    !failed &&
+                    item('移除此图位', () => removeShot('slot'), locked || kinds.length <= 1, true)}
+                  {canRemove && (locked || kinds.length <= 1) && (
+                    <small>{locked ? '有在途任务，请先同步或核对。' : '本款至少保留一个图位。'}</small>
+                  )}
+                  {editing && <div className="popover-divider" />}
+                  <div className="popover-heading">商品 · {p.sku}</div>
+                  {item(editing ? '调整本款设置' : '查看本款设置', () => setMode('gallery'))}
+                  {canManage && editing && item('删除商品', removeProduct, locked, true)}
+                </>
+              )
+            }}
+          </ToolbarMenu>
+        </div>
+      </div>
+    )
+  }
   function approve(advance = false) {
     guard(async () => {
       if (!canReview || task.issue || !result?.src || task.state !== 'review')
@@ -508,12 +817,12 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
         }),
       )
       if (advance && following) focus(following.id, following.k)
-      tell('已保存商品定稿，导出前将独立校验渠道文件')
+      tell('已保存人工定稿，导出时校验实际文件，不重复调用模型')
     })
   }
   const outstanding = pendingSpecs(c, approved)
   const book = c.deliveries || []
-  function deliver(ids, masters) {
+  function deliver(ids, masters, strictVisual, retain) {
     const delta = exportOpen === 'delta'
     setExportOpen(null)
     if (!reviewer || busy || c.archived || (delta && readOnly)) return
@@ -528,7 +837,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       }
       await verifyRules()
       if (book.length >= 100 && !readOnly) throw Error('已达 100 次交付记录，请归档并新建项目')
-      const zip = await packageApproved(c, tell, delta, ids)
+      const zip = await packageApproved(c, tell, delta, ids, strictVisual)
       if (zip.failures.length) {
         const proceed = await decide({
           title: zip.count ? '部分文件未通过预检' : '未通过交付预检',
@@ -546,13 +855,16 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
             results[kind] = { ...results[kind], checks }
           return { ...p, results }
         })
+        if (retain) zip.snapshot.archive = await keepFile(context, 'package', zip.blob)
         await persist({ ...c, items, deliveries: [...book, zip.snapshot] })
       }
       saveBlob(
         zip.blob,
         `Commerce-V${zip.snapshot.number}-${scope}${delta ? 'delta-' : ''}${zip.partial ? 'partial-' : ''}${Date.now()}.zip`,
       )
-      tell(`已生成 ${zip.count} 个交付文件及清单${zip.partial ? '（部分交付）' : ''}`)
+      tell(
+        `已生成 ${zip.count} 个交付文件及清单${zip.partial ? '（部分交付）' : ''}${zip.warned ? ` · ${zip.warned} 份含视觉提醒，详见清单` : ''}`,
+      )
     })
   }
   const reopen = (value) =>
@@ -568,6 +880,41 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
       tell('已使用原底片重新合成 · 未新增扣费，请重新审核')
     })
   }
+  const restore = (v) =>
+    guard(async () => {
+      if (!canReview || locked) throw Error('无法恢复此图位')
+      await persist(updateResult(c, p.id, k, branchVersion(result, versionKey(v))))
+      verify(null)
+      setCompare('pair')
+      tell('已从历史版新建分支，未更改原交付记录。')
+    })
+  useEffect(() => {
+    if (mode !== 'review' || busy || zoom || !p) return
+    function keys(e) {
+      if (
+        e.repeat ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.target.closest('input,textarea,select,[contenteditable]') ||
+        document.querySelector('dialog[open],.cm-zoom,.cm-review-popover')
+      )
+        return
+      const key = e.key.toLowerCase()
+      if (key === 'j' || key === 'k') {
+        const next = skuRows[skuRows.indexOf(task) + (key === 'j' ? 1 : -1)]
+        if (next) focus(next.id, next.k)
+      } else if (key === 'a' && canReview && task.state === 'review' && (!needsCheck || checked) && !task.issue)
+        approve(true)
+      else if (key === 'r') document.querySelector('.cm-return-open:not(:disabled)')?.click()
+      else if (key === ' ' && result?.src && !e.target.closest('button,summary')) {
+        e.preventDefault()
+        setZoom(true)
+      }
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  })
   const shotDesigns = p && <ShotDesigns order={c} item={p} kinds={kinds} change={change} disabled={!canRun || locked} />
   const newUpload = (
     <div className="cm-actions">
@@ -584,6 +931,17 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
   return (
     <WorkflowModal label="电商视觉中心" busy={busy} onClose={() => (zoom ? setZoom(false) : onClose())}>
       <div className="cm-shell">
+        {managerOpen && canManage && (
+          <CommerceManager
+            c={c}
+            busy={busy}
+            close={() => setManagerOpen(false)}
+            manage={manage}
+            notice={notice}
+            error={error}
+            clear={clearMessage}
+          />
+        )}
         {exportOpen && (
           <ExportDialog
             order={c}
@@ -591,6 +949,15 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
             currentId={p?.id}
             delta={exportOpen === 'delta'}
             close={() => setExportOpen(null)}
+            retention={
+              canRun
+                ? context.remote
+                  ? '项目内，按共享权限可下载'
+                  : context.desktop
+                    ? '本机项目目录，随项目备份'
+                    : '仅本机浏览器，清除数据会丢失'
+                : null
+            }
             submit={deliver}
           />
         )}
@@ -625,7 +992,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
             ].map(([id, label]) => (
               <button
                 key={id}
-                disabled={(!p && id !== 'delivery') || busy}
+                disabled={busy || (!p && (id === 'matrix' || id === 'review'))}
                 aria-pressed={mode === id}
                 onClick={() => {
                   if (id === 'review' && mode !== 'review') setBatchFilter('')
@@ -636,9 +1003,37 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
               </button>
             ))}
           </nav>
-          <button disabled={busy} onClick={onClose}>
-            返回创作台
-          </button>
+          <div className="cm-actions">
+            {canManage && (
+              <button
+                disabled={busy}
+                onClick={() => {
+                  clearMessage()
+                  setManagerOpen(true)
+                }}
+              >
+                管理与回收站
+              </button>
+            )}
+            <button
+              disabled={busy}
+              onClick={() =>
+                open({
+                  id: 'catalog',
+                  from: 'commerce',
+                  position,
+                })
+              }
+            >
+              全部工作流
+            </button>
+            <button disabled={busy} onClick={() => open({ id: 'library', query: p?.sku || '', position })}>
+              资产库
+            </button>
+            <button disabled={busy} onClick={onClose}>
+              返回创作台
+            </button>
+          </div>
         </div>
         <input
           hidden
@@ -652,7 +1047,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
             e.target.value = ''
           }}
         />
-        <div className="cm-body" data-mode={mode} key={orderId(c)}>
+        <div className="cm-body" data-mode={mode} data-focus={mode === 'matrix' && !matrixPanels} key={orderId(c)}>
           <aside className="cm-left">
             {mode === 'review' && p ? (
               <ReviewQueue
@@ -699,6 +1094,24 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     </button>
                   </details>
                 )}
+                <label className="cm-option">
+                  <input
+                    type="checkbox"
+                    checked={originals}
+                    onChange={(e) => retainOriginals(e.target.checked)}
+                    disabled={!canRun}
+                  />
+                  同时保留原文件
+                </label>
+                <small>
+                  {originals
+                    ? context.remote
+                      ? '含原始元数据，将上传至项目，共享成员可下载。'
+                      : context.desktop
+                        ? '含原始元数据，留存在本机项目目录。'
+                        : '仅保存在当前浏览器，清除数据会丢失。'
+                    : '仅存工作副本（长边 ≤ 2560 px），请另存原图。'}
+                </small>
                 <div className="cm-list">
                   {c.items.map((row) => (
                     <button
@@ -715,8 +1128,9 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                       <span>
                         <b>{row.sku || '未命名商品'}</b>
                         <small>
-                          {categories[row.category]} · 定稿 {approved.filter((t) => t.id === row.id).length}/
-                          {list.filter((t) => t.id === row.id).length}
+                          {categories[row.category]} · 定稿{' '}
+                          {[...matrix.cells.get(row.id).values()].filter((t) => t.state === 'approved').length}/
+                          {matrix.cells.get(row.id).size}
                         </small>
                       </span>
                     </button>
@@ -726,23 +1140,11 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                   <fieldset disabled={!canRun || locked}>
                     <div className="cm-row">
                       <h3>商品档案</h3>
-                      <button
-                        className="cm-danger"
-                        onClick={async () => {
-                          if (
-                            await decide({
-                              title: '移除商品',
-                              submit: '确认移除',
-                              message: `移除 ${p.sku} 的素材和所有成果？`,
-                            })
-                          ) {
-                            update({ items: c.items.filter((row) => row !== p) })
-                            setMode('gallery')
-                          }
-                        }}
-                      >
-                        移除
-                      </button>
+                      {canManage && (
+                        <button className="cm-danger" onClick={removeProduct}>
+                          删除商品
+                        </button>
+                      )}
                     </div>
                     <label>
                       SKU
@@ -825,6 +1227,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
           <main className="cm-main">
             {mode === 'delivery' ? (
               <Deliveries
+                download={(d) => guard(() => downloadFile(context, 'package', d.archive, `Commerce-V${d.number}.zip`))}
                 book={book}
                 canRun={canReview}
                 busy={busy}
@@ -881,6 +1284,9 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
               <>
                 <div className="cm-row">
                   <h2>生产矩阵</h2>
+                  <button type="button" aria-expanded={matrixPanels} onClick={() => showPanels(!matrixPanels)}>
+                    {matrixPanels ? '收起两侧设置' : '展开两侧设置'}
+                  </button>
                   {resume.length > 0 && (
                     <button disabled={!canRun || !batch} onClick={() => produce(resume)}>
                       继续上批未提交项 ({resume.length})
@@ -894,7 +1300,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                   {list.filter((t) => t.state === 'uncertain' && !isHosted(t)).length} 待找回 ·{' '}
                   {list.filter((t) => t.state === 'failed').length} 失败。普通批次关页停止派单，云端托管批次不受影响。
                 </div>
-                {(cloudEnabled || hosted.length > 0) && (
+                {((cloudEnabled && eligible.length > 0) || hosted.length > 0) && (
                   <section className="cm-host">
                     <div>
                       <strong>云端托管</strong>
@@ -916,7 +1322,67 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                   </section>
                 )}
                 {shotDesigns}
-                <p>选择任一单元格查看原图、成图和审核要求。</p>
+                <div className="cm-matrix-filter">
+                  <input
+                    type="search"
+                    aria-label="查找本单商品"
+                    placeholder="搜索 SKU、商品名或颜色"
+                    value={matrixFilter.query || ''}
+                    onChange={(e) => setMatrixFilter({ ...matrixFilter, query: e.target.value, page: 0 })}
+                  />
+                  <select
+                    aria-label="按图位状态筛选商品"
+                    value={matrixFilter.status || ''}
+                    onChange={(e) => setMatrixFilter({ ...matrixFilter, status: e.target.value, page: 0 })}
+                  >
+                    {names({
+                      '': '全部状态',
+                      blocked: '暂不可生产',
+                      failed: '有失败',
+                      uncertain: '待找回',
+                      hosted: '待同步',
+                      rejected: '需返工',
+                      stale: '素材已变更',
+                      review: '待审核',
+                      complete: '全部已定稿',
+                    })}
+                  </select>
+                  {(matrixFilter.query || matrixFilter.status) && (
+                    <button onClick={() => setMatrixFilter({})}>清除筛选</button>
+                  )}
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      open({ id: 'library', tab: 'jobs', lookup: matrixFilter.query || p?.sku || '', position })
+                    }
+                  >
+                    跨单查商品
+                  </button>
+                  <span role="status">
+                    {matrix.total} / {c.items.length} 款
+                  </span>
+                  {matrix.pages > 1 && (
+                    <>
+                      <button
+                        disabled={!matrix.index}
+                        onClick={() => setMatrixFilter({ ...matrixFilter, page: matrix.index - 1 })}
+                      >
+                        上一页
+                      </button>
+                      {matrix.index + 1} / {matrix.pages}
+                      <button
+                        disabled={matrix.index + 1 === matrix.pages}
+                        onClick={() => setMatrixFilter({ ...matrixFilter, page: matrix.index + 1 })}
+                      >
+                        下一页
+                      </button>
+                    </>
+                  )}
+                </div>
+                <p>
+                  {!matrix.total ? '本单没有匹配的商品。' : '点击图位对比原图与成图。'}
+                  筛选只影响表格，批量生产和导出仍按整单执行。
+                </p>
                 <div className="cm-table">
                   <table>
                     <thead>
@@ -928,11 +1394,11 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                       </tr>
                     </thead>
                     <tbody>
-                      {c.items.map((row) => (
+                      {matrix.rows.map((row) => (
                         <tr key={row.id}>
                           <th>{row.sku}</th>
                           {columns.map((key) => {
-                            const t = list.find((t) => t.id === row.id && t.k === key)
+                            const t = matrix.cells.get(row.id).get(key)
                             return !t ? (
                               <td key={key}>
                                 {!applicable(row, key) ? (key === 'wear' ? '家居类无穿搭' : '仅鞋靴适用') : '未选入'}
@@ -992,8 +1458,24 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                         <button
                           aria-label={`删除视角 ${i + 1}`}
                           className="cm-x"
-                          disabled={!canRun || locked}
-                          onClick={() => changePhotos(p.photos.filter((f) => f !== photo))}
+                          title="已用于历史成图的视角需保留"
+                          disabled={
+                            !canRun ||
+                            locked ||
+                            versions.some((v) => v.sourceId === photo.id || v.refIds?.includes(photo.id))
+                          }
+                          onClick={async () => {
+                            if (
+                              photo.original &&
+                              !(await decide({
+                                title: '移除视角',
+                                submit: '确认移除',
+                                message: '移除后无法从本项目下载该视角的原文件，请先备份。',
+                              }))
+                            )
+                              return
+                            changePhotos(p.photos.filter((f) => f !== photo))
+                          }}
                         >
                           ×
                         </button>
@@ -1011,6 +1493,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                 </p>
                 {!readOnly && !p.localOnly && !context.service?.offline && !c.archived && (
                   <Storyboard
+                    brand={context.brand}
                     key={JSON.stringify([
                       p.id,
                       p.name,
@@ -1187,7 +1670,19 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     <small data-state={task.state}>
                       {shots[k].name} · {labels[task.state]} · {processLabel(p, k, result)}
                     </small>
-                    {result?.src ? <img src={result.src} alt="生产母图" /> : <div className="cm-blank">暂无母图</div>}
+                    {result?.src ? (
+                      <img src={result.src} alt="生产母图" />
+                    ) : task.state === 'failed' ? (
+                      <div className="cm-blank cm-failure">
+                        <strong className="cm-danger">{shots[k].name}生产失败</strong>
+                        <p>{result.error || '未生成可用图片'}</p>
+                        {canManage && !locked && canRun && (
+                          <small>可重新生成或移除此图位。若只想清除失败记录，请打开「更多操作」。</small>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="cm-blank">暂无母图</div>
+                    )}
                   </div>
                 </div>
                 {result?.src && (
@@ -1200,12 +1695,14 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     )}
                   </div>
                 )}
-                <p>
-                  {task.issue ||
-                    (isNew(task) && !task.paused && unsupported(task)) ||
-                    (task.state === 'failed' || task.state === 'uncertain' ? result?.error : '') ||
-                    (task.state === 'stale' ? `下次生产：${processLabel(p, k)}` : shotNote(p, k))}
-                </p>
+                {task.state !== 'failed' && (
+                  <p>
+                    {task.issue ||
+                      (isNew(task) && !task.paused && unsupported(task)) ||
+                      (task.state === 'uncertain' ? result?.error : '') ||
+                      (task.state === 'stale' ? `下次生产：${processLabel(p, k)}` : shotNote(p, k))}
+                  </p>
+                )}
                 {result?.notes?.map((note) => (
                   <p key={note}>· {note}</p>
                 ))}
@@ -1229,7 +1726,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
               </>
             )}
           </main>
-          <aside className="cm-right">
+          <aside className="cm-right" key={mode === 'review' ? `${p?.id}:${k}` : mode}>
             {mode === 'delivery' ? (
               <>
                 <h3>本次交付</h3>
@@ -1258,11 +1755,12 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                       <h3>审核决定</h3>
                       <small>本款 {skuRows.filter((t) => t.state === 'review').length} 张待审</small>
                     </div>
-                    <strong>
-                      {shots[k].name} · {labels[task.state]}
-                    </strong>
+                    <div className="cm-review-shot">
+                      <strong>{shots[k].name}</strong>
+                      <small>{processLabel(p, k, result)}</small>
+                      <span data-state={task.state}>{labels[task.state]}</span>
+                    </div>
                     <div className="cm-run-note">
-                      <b>{processLabel(p, k, result)}</b>
                       {task.state === 'stale' && <p>下次生产：{processLabel(p, k)}</p>}
                       {shotPurpose(p, k) && <p>图位核对 · {shotPurpose(p, k)}</p>}
                       {task.paused && <p>经济模式 · 已暂停模型调用</p>}
@@ -1277,153 +1775,75 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
                     ) : (
                       effectivePurpose(p, k) && <p>分镜目的 · {effectivePurpose(p, k)}</p>
                     )}
-                    {director(true)}
-                    {result?.rework?.length > 0 && (
-                      <details open>
-                        <summary>返工记录 · {result.rework.length}</summary>
-                        {result.rework
-                          .slice()
-                          .reverse()
-                          .map((entry) => (
-                            <p key={entry.at}>
-                              {new Date(entry.at).toLocaleString()} · {entry.reason}
-                            </p>
-                          ))}
-                      </details>
+                    {result?.rework?.length > 0 && task.state === 'rejected' && (
+                      <p className="cm-last-return">返工原因：{result.rework.at(-1).reason}</p>
                     )}
-                    {task.state === 'review' && needsCheck && (
-                      <label className="cm-option">
-                        <input
-                          type="checkbox"
-                          disabled={!canReview}
-                          checked={checked}
-                          onChange={(e) => verify(e.target.checked ? reviewId : null)}
-                        />
-                        我已核对 AI 成图的款式、颜色、商标与文字
-                      </label>
+                    {task.issue && <p className="cm-danger">{task.issue}</p>}
+                    {['check', 'fix'].includes(task.verdict) && (
+                      <small className="cm-verdict" data-verdict={task.verdict}>
+                        AI 预审：{verdicts[task.verdict]}，请查看下方审图意见。
+                      </small>
                     )}
-                    <div className="cm-actions">
-                      {!task.ai && upgrade.includes(k) && (
-                        <button disabled={!canRun || locked} onClick={() => change({ [k + 'Blend']: 'edit' })}>
-                          此图改用 AI 直出
-                        </button>
-                      )}
-                      {task.reuse && (
-                        <button disabled={!canRun || locked || !!task.issue} onClick={reusePlate}>
-                          复用原底片 · 不扣算力
-                        </button>
-                      )}
-                      {task.state === 'uncertain' ? (
-                        <>
-                          <button disabled={!canRun} onClick={() => produce([task], true)}>
-                            找回原任务
-                          </button>
-                          <button
-                            disabled={!canRun}
-                            onClick={() =>
-                              guard(async () => {
-                                if (
-                                  !(await decide({
-                                    title: '核对原任务',
-                                    message: '仅在已核对原任务未交付后继续。再次生产可能计费。',
-                                  }))
-                                )
-                                  return
-                                if (result.cloud) {
-                                  const { jobs } = await readJob(`/api/jobs?key=${encodeURIComponent(result.attempt)}`)
-                                  if (!Array.isArray(jobs) || jobs.some((j) => j.status !== 'failed'))
-                                    throw Error('云端存在原任务，请先同步或停止')
-                                }
-                                await persist(
-                                  updateResult(c, p.id, k, {
-                                    ...result,
-                                    state: 'failed',
-                                    error: '已人工核对，可手动重试',
-                                  }),
-                                )
-                              })
-                            }
-                          >
-                            已人工核对
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          disabled={!canRun || task.paused || !available(task) || !!task.issue}
-                          onClick={() => produce([task])}
-                        >
-                          {task.reuse ? '重新生成背景 · 调用模型' : result?.src ? '重新生产' : '生产此图'}
-                        </button>
-                      )}
-                      {task.state === 'review' && (
-                        <>
-                          {following && (
-                            <button
-                              className="cm-primary"
-                              disabled={!canReview || !!task.issue || (needsCheck && !checked)}
-                              onClick={() => approve(true)}
-                            >
-                              通过并继续
-                            </button>
-                          )}
-                          <button
-                            className={following ? '' : 'cm-primary'}
-                            disabled={!canReview || !!task.issue || (needsCheck && !checked)}
-                            onClick={() => approve()}
-                          >
-                            确认实物一致并定稿
-                          </button>
-                          <ReturnEditor
-                            key={reviewId}
-                            disabled={!canReview}
-                            submit={(reason) => reopen(returnVersion(result, reason))}
-                          />
-                        </>
-                      )}
-                      {task.state === 'approved' && (
-                        <button
-                          disabled={!canReview}
-                          onClick={() => reopen({ ...result, state: 'review', reviewKey: undefined, verified: false })}
-                        >
-                          撤销定稿
-                        </button>
+                    {reviewActions()}
+                    <div className="cm-review-details">
+                      {director(true)}
+                      {result?.rework?.length > 0 && (
+                        <details>
+                          <summary>返工记录 · {result.rework.length}</summary>
+                          {result.rework
+                            .slice()
+                            .reverse()
+                            .map((entry) => (
+                              <p key={entry.at}>
+                                {new Date(entry.at).toLocaleString()} · {entry.reason}
+                              </p>
+                            ))}
+                        </details>
                       )}
                       {result?.previous && !locked && (
-                        <button disabled={!canReview} onClick={() => reopen(result.previous)}>
-                          恢复上一版
-                        </button>
+                        <details>
+                          <summary>历史版本 · {pastVersions(result).length} 份</summary>
+                          {pastVersions(result).map((v, i) => (
+                            <div className="cm-row" key={i}>
+                              <img width="52" src={v.src} alt="" />
+                              <small>
+                                {labels[v.state]} ·{' '}
+                                {v.createdAt ? new Date(v.createdAt).toLocaleDateString() : '早期版本'}
+                              </small>
+                              <button disabled={!canReview} onClick={() => restore(v)}>
+                                从此版新建
+                              </button>
+                            </div>
+                          ))}
+                          <small>不覆盖旧版，不继承定稿。可在资产库对比任意两版。</small>
+                        </details>
                       )}
+                      <details>
+                        <summary>查看渠道要求 · {specs.length} 项</summary> <h3>交付预检</h3>
+                        {specs.map((s) => (
+                          <div className="cm-spec" key={s.platform}>
+                            <b>
+                              {channels[s.platform]?.name || '素材库'} · {s.role}
+                            </b>
+                            <small>
+                              {s.edge} × {s.edge} · {s.format.toUpperCase()} · ≤ {s.limit} MB
+                            </small>
+                            <p>{s.review}</p>
+                            {k === 'main' && (
+                              <p>{s.strictVisual ? '严格校验白底与主体占比' : '白底与主体占比默认仅提醒'}</p>
+                            )}
+                          </div>
+                        ))}
+                        <p>
+                          请对照实物核实颜色、结构、Logo、数量、文案和素材授权。导出时验证实际编码与尺寸；平台最终审核以卖家后台为准。
+                        </p>
+                      </details>
                     </div>
-                    {following && (
-                      <button disabled={busy} onClick={() => focus(following.id, following.k)}>
-                        下一张待审 →
-                      </button>
-                    )}
-                    {!following && nextSku && (
-                      <button disabled={busy} onClick={() => focus(nextSku.id, nextSku.k)}>
-                        切换待审商品 · {nextSku.sku} →
-                      </button>
-                    )}
-                    <details>
-                      <summary>查看渠道要求 · {specs.length} 项</summary> <h3>交付预检</h3>
-                      {specs.map((s) => (
-                        <div className="cm-spec" key={s.platform}>
-                          <b>
-                            {channels[s.platform]?.name || '素材库'} · {s.role}
-                          </b>
-                          <small>
-                            {s.edge} × {s.edge} · {s.format.toUpperCase()} · ≤ {s.limit} MB
-                          </small>
-                          <p>{s.review}</p>
-                        </div>
-                      ))}
-                      <p>
-                        请对照实物核实颜色、结构、Logo、数量、文案和素材授权。定稿时验证实际编码与尺寸；平台最终审核以卖家后台为准。
-                      </p>
-                    </details>
-                    <button disabled={busy} onClick={() => setMode('gallery')}>
-                      调整本款设置
-                    </button>
+                    <small className="cm-review-keys">
+                      J / K 切图
+                      {task.state === 'review' && reviewer && !readOnly && !c.archived ? ' · A 定稿 · R 退回' : ''}
+                      {result?.src ? ' · 空格放大' : ''}
+                    </small>
                   </div>
                 ) : (
                   <>
@@ -1582,6 +2002,7 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
         </div>
         <div className="cm-bottom">
           <div>
+            {mode === 'matrix' && (matrix.total !== c.items.length || matrix.pages > 1) && <b>整单 · </b>}
             <strong>
               {approved.length} / {list.length} 定稿
             </strong>{' '}
@@ -1647,14 +2068,15 @@ function StudioContent({ value, onChange, onSave, onBusy, onClose, readOnly, bat
             )}
           </div>
         </div>
-        {zoom && (
-          <div className="cm-zoom" onClick={() => setZoom(false)}>
-            <button autoFocus onClick={() => setZoom(false)}>
-              关闭对照
-            </button>
-            <img src={(compare === 'history' && result.previous?.src) || reference.src} alt="原图放大" />
-            <img src={result.src} alt="母图放大" />
-          </div>
+        {zoom && result?.src && (
+          <VersionCompare
+            left={{
+              src: (compare === 'history' && result.previous?.src) || reference.src,
+              label: compare === 'history' ? '上一版' : '参考图',
+            }}
+            right={{ src: result.src, label: '当前版' }}
+            close={() => setZoom(false)}
+          />
         )}
       </div>
     </WorkflowModal>

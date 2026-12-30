@@ -1,3 +1,4 @@
+import { PageNav, ShareReports, useAdminPage } from './AdminLists.jsx'
 import { RateCardModal } from './TodayStatusStrip.jsx'
 import { availableReleases } from '../../../shared/releases.mjs'
 import ServiceCenter, { UpdateChannel } from './ServiceCenter.jsx'
@@ -8,7 +9,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { apiFetch } from '../../api.js'
 import { copyTextSafely } from '../../clipboard.mjs'
-import { creditsToMicros, formatCreditsFromMicros, formatUsdFromMicros, usdToMicros } from '../../../shared/finops-estimator.mjs'
+import { creditsToMicros, microsToCredits, formatWholeCredits, formatCreditsFromMicros, formatUsdFromMicros, usdToMicros } from '../../../shared/finops-estimator.mjs'
 
 const TIER_LABELS = {
   seed: 'Starter 体验版',
@@ -45,12 +46,17 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
   const [ratesOpen, setRatesOpen] = useState(false)
   const [overview, setOverview] = useState(null)
   const [cockpit, setCockpit] = useState(null)
-  const [tracesData, setTracesData] = useState({ items: [], stats24h: {} })
-  const [traceFilter, setTraceFilter] = useState({ category: '', q: '' })
+  const [precise, setPrecise] = useState(false)
+  const points = precise ? formatCreditsFromMicros : formatWholeCredits
+  const [customerQuery, setCustomerQuery] = useState('')
+  const [customerPage, setCustomerPage] = useState(0)
+  const [tracePages, setTracePages] = useState([])
+  const [traceFilter, setTraceFilter] = useState({ category: '', q: '', days: '7' })
   const [releases, setReleases] = useState([])
   const [channel, setChannel] = useState('stable')
   const [releaseStatus, setReleaseStatus] = useState('')
-  const [users, setUsers] = useState([])
+  const [directory, setDirectory] = useState({ q: '', offset: 0 })
+  const [directoryVersion, reloadDirectory] = useState(0)
   const [gcReport, setGcReport] = useState(null)
   const [customModels, setCustomModels] = useState([])
   const [activeJob, setActiveJob] = useState(null)
@@ -69,12 +75,11 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
     monthlyUsd: '0',
     allowByok: true,
     retailMultiplier: '1.25',
-    seedCreditsUsd: '0.30',
+    seedCreditsPoints: '30',
   })
   const [wholesaleRatesDraft, setWholesaleRatesDraft] = useState({})
   const [creditRatesDraft, setCreditRatesDraft] = useState({})
   const [redemptionCodes, setRedemptionCodes] = useState([])
-  const [flaggedShares, setFlaggedShares] = useState([])
   const [codeDraft, setCodeDraft] = useState({ planTier: 'pro', creditsPoints: '1000', creditBucket: 'topup', count: '1', note: '' })
   const [serviceOpen, setServiceOpen] = useState(false)
   const [grantDraft, setGrantDraft] = useState({ workspaceId: '', points: '500', bucket: 'topup', planTier: '', note: '续费/充值入账' })
@@ -124,7 +129,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
     try {
       const [ovRes, cpRes, provRes] = await Promise.all([
         apiFetch('/api/admin/overview'),
-        apiFetch('/api/admin/cockpit'),
+        apiFetch('/api/admin/cockpit?summary=1'),
         apiFetch('/api/providers'),
       ])
       const ov = await ovRes.json()
@@ -133,7 +138,6 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       if (cpRes.ok) {
         const cp = await cpRes.json()
         setCockpit(cp)
-        if (cp.traces) setTracesData(cp.traces)
         if (cp.pricingMatrix) {
           const wDraft = {}
           const cDraft = {}
@@ -156,7 +160,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           monthlyUsd: ((ov.settings.monthlyBudgetMicros || 0) / 1_000_000).toFixed(2),
           allowByok: ov.settings.allowByok !== false,
           retailMultiplier: Number(ov.settings.platformRetailMultiplier || 1.25).toFixed(2),
-          seedCreditsUsd: ((ov.settings.seedTrialCreditsMicros ?? 300000) / 1_000_000).toFixed(2),
+          seedCreditsPoints: String(microsToCredits(ov.settings.seedTrialCreditsMicros ?? 300000)),
         })
       }
       if (ov.guardian?.activeJob || ov.guardian?.lastJob) setActiveJob(ov.guardian.activeJob || ov.guardian.lastJob)
@@ -173,17 +177,6 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
     loadCockpitAndOverview()
     return () => clearInterval(pollTimer.current)
   }, [loadCockpitAndOverview])
-
-  const loadTraces = useCallback(async (filter = traceFilter) => {
-    const qs = new URLSearchParams()
-    if (filter.category) qs.set('category', filter.category)
-    if (filter.q.trim()) qs.set('q', filter.q.trim())
-    qs.set('limit', '80')
-    const res = await apiFetch(`/api/admin/traces?${qs.toString()}`).catch(() => null)
-    if (res?.ok) {
-      setTracesData(await res.json())
-    }
-  }, [traceFilter])
 
   const loadOtpSettings = useCallback(async () => {
     const res = await apiFetch('/api/admin/otp-settings').catch(() => null)
@@ -221,20 +214,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
     }
     if (tab === 'auth') {
       loadOtpSettings()
-      apiFetch('/api/admin/users').then((r) => r.json()).then((d) => setUsers(d.users || [])).catch(() => {})
     }
-    if (tab === 'sre') {
-      loadTraces(traceFilter)
-      apiFetch('/api/admin/moderation/shares').then((r) => r.json()).then((d) => setFlaggedShares(d.shares || [])).catch(() => {})
-    }
-  }, [loadOtpSettings, loadTraces, tab, traceFilter])
+  }, [loadOtpSettings, tab])
 
   async function checkVersions() {
     setReleaseStatus('正在检查…')
     try {
       const data = await (await apiFetch('/api/admin/releases?force=1')).json()
-      if (!data.ok) throw Error('无法检查版本，请稍后重试')
-      setReleases(data.releases); setReleaseStatus('已检查')
+      if (!data.ok) throw Error(data.error || '无法检查版本，请核对更新服务和仓库权限。')
+      setReleases(data.releases || [])
+      setReleaseStatus(data.releases?.length ? '已检查' : '未发现可见的发布版本。草稿和仅有标签的版本不会显示。')
     } catch (e) { setReleases([]); setReleaseStatus(e.message) }
   }
 
@@ -379,7 +368,10 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
   }
 
   async function saveGovernanceSettings() {
-    setBusy(true); setError('')
+    if (!budgetDraft.seedCreditsPoints.trim() || Number(budgetDraft.seedCreditsPoints) < 0) {
+      setError('请输入非负的注册赠点，填 0 关闭。'); return
+    }
+    setBusy(true); setError(''); setNotice('')
     try {
       const res = await apiFetch('/api/admin/settings', {
         method: 'POST',
@@ -390,12 +382,12 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           dailyBudgetMicros: usdToMicros(budgetDraft.dailyUsd),
           monthlyBudgetMicros: usdToMicros(budgetDraft.monthlyUsd),
           platformRetailMultiplier: Number(budgetDraft.retailMultiplier) || 1.25,
-          seedTrialCreditsMicros: usdToMicros(budgetDraft.seedCreditsUsd),
+          seedTrialCreditsMicros: creditsToMicros(budgetDraft.seedCreditsPoints),
         }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '保存失败')
-      setNotice('✓ 已更新平台零售倍率、双轨密钥开关与预算护栏')
+      setNotice(`✓ 已保存定价和预算设置 · ${data.settings.seedTrialCreditsMicros ? `首次注册送 ${formatCreditsFromMicros(data.settings.seedTrialCreditsMicros)}` : '注册赠点已关闭'}`)
       onSettingsChanged?.(data.settings)
       await loadCockpitAndOverview()
     } catch (err) {
@@ -530,7 +522,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
 
   async function handleGrantCustomerCredits(e) {
     e.preventDefault()
-    if (!grantDraft.workspaceId) return
+    if (!grantTarget) return
     setBusy(true); setError(''); setNotice('')
     try {
       const res = await apiFetch('/api/admin/tenants/grant-credits', {
@@ -650,8 +642,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '创建成员失败')
       setNewUser((prev) => ({ ...prev, username: '', displayName: '', password: '' }))
-      const list = await (await apiFetch('/api/admin/users')).json()
-      setUsers(list.users || [])
+      setDirectory({ q: data.user.username, offset: 0 })
+      reloadDirectory(n => n + 1)
       if (data.firstLoginUrl) {
         setLatestFirstLoginInfo({ username: data.user.username, url: data.firstLoginUrl })
         const shareText = `【账号开通】您的账号 ${data.user.username} 已就绪，请点击链接设置个人口令并登录：\n${data.firstLoginUrl}`
@@ -740,7 +732,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '更新租户策略失败')
-      setNotice('✓ 已更新客户套餐与正交权限开关')
+      setNotice('✓ 已更新该空间的套餐或密钥权限')
       await loadCockpitAndOverview()
     } catch (err) {
       setError(err.message)
@@ -782,27 +774,6 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
     }
   }
 
-  async function handleToggleShareQuarantine(item) {
-    setBusy(true); setError('')
-    try {
-      const res = await apiFetch('/api/admin/moderation/quarantine', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          token: item.token,
-          quarantined: !item.quarantinedAt,
-          reason: '平台风控人工复核',
-        }),
-      })
-      if (res.ok) {
-        const list = await (await apiFetch('/api/admin/moderation/shares')).json()
-        setFlaggedShares(list.shares || [])
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function mutateMember(action, user, extra = {}) {
     setBusy(true); setError('')
     try {
@@ -814,8 +785,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '操作失败')
-      const list = await (await apiFetch('/api/admin/users')).json()
-      setUsers(list.users || [])
+      reloadDirectory(n => n + 1)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -851,11 +821,26 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
   const vInfo = overview?.versionInfo
   const upgrades = availableReleases(releases, vInfo?.version, channel)
   const ledgerSummary = cockpit?.business?.ledgerSummary || {}
-  const customers = cockpit?.business?.customers || []
+  const memberParams = new URLSearchParams({ ...directory, refresh: String(directoryVersion) })
+  const members = useAdminPage(tab === 'auth' && authSubTab === 'members' ? `/api/admin/users?${memberParams}` : '', cockpit, 250)
+  const users = members.data?.users || []
+  const customerParams = new URLSearchParams({ q: customerQuery.trim(), offset: String(customerPage * 20) })
+  const searchCustomers = customerPage > 0 || customerQuery.trim() !== ''
+  const result = useAdminPage(tab === 'cockpit' && searchCustomers ? `/api/admin/customers?${customerParams}` : '', cockpit, 250)
+  const customerData = searchCustomers ? result.data : cockpit?.business
+  const customers = customerData?.customers || []
+  const grantTarget = customers.find(c => c.id === grantDraft.workspaceId)
+  function findCustomers(query, page = 0) {
+    setCustomerQuery(query); setCustomerPage(page)
+    setGrantDraft(d => ({ ...d, workspaceId: '' }))
+  }
+  const traceParams = new URLSearchParams({ ...traceFilter, ...tracePages.at(-1), limit: '30', stats: '0' })
+  const traceResult = useAdminPage(tab === 'sre' ? `/api/admin/traces?${traceParams}` : '', cockpit, 250)
+  const tracesData = traceResult.data
   const renewalRadar = cockpit?.business?.renewalRadar || []
   const vmCap = cockpit?.vmCapacity || null
   const upstreams = cockpit?.upstreams || []
-  const stats24h = tracesData?.stats24h || {}
+  const stats24h = tracesData?.stats24h || cockpit?.traces?.stats24h || {}
   const totalGen24h = Math.max(0, Number(stats24h.totalTraces || 0) - Number(stats24h.voiceCount || 0))
   const okGen24h = Math.max(0, Number(stats24h.okCount || 0) - Number(stats24h.voiceOkCount || 0))
   const genSuccessPct = totalGen24h > 0 ? Math.round((okGen24h / totalGen24h) * 100) : 100
@@ -916,7 +901,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
             ['commerce','电商交付','平台 / 规格 / 审核'],
             ['upstreams', '模型池', 'Foundry Guard / 429'],
             ['auth', '认证与验证码', '邮箱 / 短信 / 成员邀请'],
-            ['sre', 'SRE 审计', '容量 / Trace / 风控'],
+            ['reports', '分享举报', '查看 / 隔离 / 恢复'],
+            ['sre', 'SRE 审计', '容量 / 请求 / 存储'],
             ['releases', '版本发布', `v${vInfo?.version || '1.5'} / 平滑回滚`],
             ...(vInfo?.canViewSourceBuild === true ? [['source', '源码编译', '源码包 / 多端脚本']] : []),
           ].map(([key, title, sub]) => (
@@ -938,12 +924,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           {error && <div className="td-alert error" role="alert">{error}</div>}
           {notice && <div className="td-alert ok" role="status">{notice}</div>}
 
+          {tab === 'reports' && <ShareReports revision={cockpit}/>}
           {tab === 'commerce' && <CommerceRules/>}
           {tab === 'licenses' && <LicenseOrders/>}
           {tab === 'cockpit' && (
             <div className="td-section-stack">
               <div className="td-card-head">
                 <strong>商业总账（100 算力点 = $1.00）</strong>
+                <label className="td-checkbox-inline"><input type="checkbox" checked={precise} onChange={e => setPrecise(e.target.checked)} />
+                  显示精确点数{!precise && ' · 默认取整，结算不变'}
+                </label>
                 <button type="button" className="secondary-btn slim" onClick={handleExportLedgerCsv}>
                   导出对账单 (.csv)
                 </button>
@@ -952,27 +942,27 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
               <div className="td-kpi-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(168px, 1fr))' }}>
                 <div className="td-kpi-box">
                   <span>累计充值 ({ledgerSummary.paidCustomers || 0}/{ledgerSummary.totalCustomers || 0} 户)</span>
-                  <strong>{formatCreditsFromMicros(ledgerSummary.totalCashRechargedMicros)}</strong>
+                  <strong>{points(ledgerSummary.totalCashRechargedMicros)}</strong>
                   <small className="workflow-muted">{formatUsdFromMicros(ledgerSummary.totalCashRechargedMicros)}</small>
                 </div>
                 <div className="td-kpi-box">
                   <span>累计已消耗</span>
-                  <strong>{formatCreditsFromMicros(ledgerSummary.totalConsumedMicros)}</strong>
+                  <strong>{points(ledgerSummary.totalConsumedMicros)}</strong>
                   <small className="workflow-muted">
-                    付费 {formatCreditsFromMicros(ledgerSummary.paidConsumedMicros, '点')} · 赠金 {formatCreditsFromMicros(ledgerSummary.promoConsumedMicros, '点')}
+                    付费 {points(ledgerSummary.paidConsumedMicros, '点')} · 赠金 {points(ledgerSummary.promoConsumedMicros, '点')}
                   </small>
                 </div>
                 <div className="td-kpi-box">
                   <span>账面剩余</span>
-                  <strong>{formatCreditsFromMicros(ledgerSummary.remainingLiabilityMicros)}</strong>
+                  <strong>{points(ledgerSummary.remainingLiabilityMicros)}</strong>
                   <small className="workflow-muted">
-                    付费桶 {formatCreditsFromMicros(ledgerSummary.paidRemainingLiabilityMicros, '点')}
+                    付费桶 {points(ledgerSummary.paidRemainingLiabilityMicros, '点')}
                   </small>
                 </div>
                 <div className="td-kpi-box">
                   <span>上游成本</span>
                   <strong>{formatUsdFromMicros(ledgerSummary.totalUpstreamCostMicros)}</strong>
-                  <small className="workflow-muted">{formatCreditsFromMicros(ledgerSummary.totalUpstreamCostMicros)}</small>
+                  <small className="workflow-muted">{points(ledgerSummary.totalUpstreamCostMicros)}</small>
                 </div>
                 <div className="td-kpi-box">
                   <span>净毛利 ({ledgerSummary.grossMarginPct ?? 0}%)</span>
@@ -983,14 +973,14 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
 
               {renewalRadar.length > 0 && (
                 <div className="td-card td-highlight-card">
-                  <strong>待续费提醒（{renewalRadar.length}）</strong>
+                  <strong>待续费提醒（显示 {renewalRadar.length} / {cockpit.business.renewalCount ?? renewalRadar.length} 条）</strong>
                   <div className="td-list">
                     {renewalRadar.map((r) => (
                       <div key={r.id} className="td-list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                         <span>
                           <strong>{r.name}</strong> ({TIER_LABELS[r.planTier] || r.planTier})
                           {' · '}{r.ownerDisplay} {r.ownerContact ? `(${r.ownerContact})` : ''}
-                          {' · '}剩余 <strong>{formatCreditsFromMicros(r.creditBalanceMicros)}</strong>
+                          {' · '}剩余 <strong>{points(r.creditBalanceMicros)}</strong>
                           {' · '}<span className="td-role-tag">{r.renewalReason}</span>
                         </span>
                         <div className="workflow-toolbar">
@@ -1005,7 +995,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                           <button
                             type="button"
                             className="secondary-btn slim"
-                            onClick={() => setGrantDraft({ workspaceId: r.id, points: '1000', bucket: 'topup', planTier: '', note: '人工续费入账' })}
+                            onClick={() => { findCustomers(r.id); setGrantDraft({ workspaceId: r.id, points: '1000', bucket: 'topup', planTier: '', note: '人工续费入账' }) }}
                           >
                             一键选中代充
                           </button>
@@ -1017,9 +1007,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
               )}
 
               <div className="td-card">
-                <strong>客户空间明细</strong>
+                <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <strong>客户空间明细</strong>
+                  <input type="search" aria-label="查找客户空间" placeholder="空间 / 用户名 / 邮箱 / 手机" maxLength={160}
+                    value={customerQuery} onChange={e => findCustomers(e.target.value)} />
+                  <PageNav page={customerPage} more={customerData?.more} disabled={busy}
+                    prev={() => findCustomers(customerQuery, customerPage - 1)} next={() => findCustomers(customerQuery, customerPage + 1)} />
+                </div>
+                <small className="workflow-muted">上方总账包含全部空间。划拨、续期请先查找客户，再在本页选择目标空间。</small>
                 {customers.length === 0 ? (
-                  <p className="workflow-muted">暂无客户空间，新用户通过邮箱/短信验证码登录时自动建户。</p>
+                  <p role="status" className="workflow-muted">{result.error || (!customerData ? '查询中…' : '未找到客户空间，请调整搜索条件。')}</p>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
                     <table className="admin-table">
@@ -1056,13 +1053,13 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                               </select>
                             </td>
                             <td>
-                              <strong>{formatCreditsFromMicros(c.totalRechargedMicros, '点')}</strong>
+                              <strong>{points(c.totalRechargedMicros, '点')}</strong>
                               <small className="workflow-muted" style={{ display: 'block' }}>
-                                赠 {formatCreditsFromMicros(c.totalPromoGrantedMicros, '点')}
+                                赠 {points(c.totalPromoGrantedMicros, '点')}
                               </small>
                             </td>
                             <td>
-                              <strong>{formatCreditsFromMicros(c.totalConsumedMicros, '点')}</strong>
+                              <strong>{points(c.totalConsumedMicros, '点')}</strong>
                               <small className="workflow-muted" style={{ display: 'block' }}>
                                 {c.totalImages} 张 / {c.settledCalls} 次
                               </small>
@@ -1074,9 +1071,9 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                               </small>
                             </td>
                             <td>
-                              <strong>{formatCreditsFromMicros(c.creditBalanceMicros)}</strong>
+                              <strong>{points(c.creditBalanceMicros)}</strong>
                               <small className="workflow-muted" style={{ display: 'block' }}>
-                                {formatCreditsFromMicros(c.promoCreditsMicros, '')}/{formatCreditsFromMicros(c.monthlyCreditsMicros, '')}/{formatCreditsFromMicros(c.topupCreditsMicros, '')}
+                                {points(c.promoCreditsMicros, '')}/{points(c.monthlyCreditsMicros, '')}/{points(c.topupCreditsMicros, '')}
                               </small>
                             </td>
                             <td>
@@ -1088,13 +1085,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                                 >
                                   划拨算力
                                 </button>
-                                <button
-                                  type="button"
-                                  className="secondary-btn slim"
-                                  onClick={() => mutateTenant(c.id, { allowTenantByok: !c.allowTenantByok })}
-                                >
-                                  {c.allowTenantByok ? '企业BYOK✓' : '开BYOK'}
+                                <button type="button" className="secondary-btn slim" disabled={busy || c.allowPersonalByok == null}
+                                  title="允许成员使用自己的密钥，不需要开启团队共享"
+                                  onClick={() => mutateTenant(c.id, { allowPersonalByok: !c.allowPersonalByok })}>
+                                  个人密钥：{c.allowPersonalByok == null ? '未知' : c.allowPersonalByok ? '开' : '关'}
                                 </button>
+                                {c.kind === 'team' && <button type="button" className="secondary-btn slim" disabled={busy || c.allowTenantByok == null}
+                                  title="允许空间管理员配置一把供团队成员共同使用的密钥，不影响个人密钥"
+                                  onClick={() => mutateTenant(c.id, { allowTenantByok: !c.allowTenantByok })}>
+                                  团队共享：{c.allowTenantByok == null ? '未知' : c.allowTenantByok ? '开' : '关'}
+                                </button>}
                               </div>
                             </td>
                           </tr>
@@ -1109,7 +1109,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                     <div className="td-form-grid-3">
                       <label className="td-field">
                         <span>目标客户空间</span>
-                        <select value={grantDraft.workspaceId} onChange={(e) => setGrantDraft((d) => ({ ...d, workspaceId: e.target.value }))}>
+                        <select value={grantTarget?.id || ''} onChange={(e) => setGrantDraft((d) => ({ ...d, workspaceId: e.target.value }))}>
                           <option value="">选择要划拨算力的空间…</option>
                           {customers.map((c) => (
                             <option key={c.id} value={c.id}>{c.name}（余 {formatCreditsFromMicros(c.creditBalanceMicros)}）</option>
@@ -1136,7 +1136,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                         onChange={(e) => setGrantDraft((d) => ({ ...d, note: e.target.value }))}
                         placeholder="账单备注（客户可见，如：Pro 年付续费）"
                       />
-                      <button type="submit" className="primary-btn" disabled={busy || !grantDraft.workspaceId}>
+                      <button type="submit" className="primary-btn" disabled={busy || !grantTarget}>
                         立即入账并记入客户账单
                       </button>
                     </div>
@@ -1144,7 +1144,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                 )}
               </div>
 
-              {customers.length > 0 && <SubscriptionPanel customers={customers}/>}
+              {customers.length > 0 && <SubscriptionPanel key={JSON.stringify(customers.map(c => c.id))} customers={customers}/>}
               <form className="td-card" onSubmit={handleIssueCodes}>
                 <strong>签发充值卡密 / 套餐激活码</strong>
                 <div className="td-form-grid-3">
@@ -1382,15 +1382,15 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
               </div>
 
               <div className="td-card">
-                <strong>平台定价倍率、峰值护栏与 BYOK 全局开关</strong>
+                <strong>注册赠点、预算与个人密钥</strong>
                 <div className="td-form-grid-3">
                   <label className="td-field">
                     <span>平台池零售倍率 (≥1.0，如 1.25 = 20% 毛利)</span>
                     <input type="number" step="0.05" min="1" max="5" value={budgetDraft.retailMultiplier} onChange={(e) => setBudgetDraft((d) => ({ ...d, retailMultiplier: e.target.value }))} />
                   </label>
                   <label className="td-field">
-                    <span>新用户注册赠送算力 (USD，$0.30 = 30 点)</span>
-                    <input type="number" step="0.1" min="0" value={budgetDraft.seedCreditsUsd} onChange={(e) => setBudgetDraft((d) => ({ ...d, seedCreditsUsd: e.target.value }))} />
+                    <span>首次注册赠点（填 0 关闭，不影响已有余额）</span>
+                    <input type="number" step="1" min="0" value={budgetDraft.seedCreditsPoints} onChange={(e) => setBudgetDraft((d) => ({ ...d, seedCreditsPoints: e.target.value }))} />
                   </label>
                   <label className="td-field">
                     <span>单笔高消耗提醒阈值 (USD)</span>
@@ -1408,7 +1408,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                 <div className="td-card-foot">
                   <label className="td-checkbox-inline">
                     <input type="checkbox" checked={budgetDraft.allowByok} onChange={(e) => setBudgetDraft((d) => ({ ...d, allowByok: e.target.checked }))} />
-                    允许符合套餐条件的用户使用自备密钥 BYOK（BYOK 调用不扣平台算力池，上游成本为 $0）
+                    允许保存个人密钥。使用权限在商业总账按空间设置；自备密钥由模型服务商计费。
                   </label>
                   <button type="button" className="secondary-btn" disabled={busy} onClick={saveGovernanceSettings}>保存定价与预算</button>
                 </div>
@@ -1506,13 +1506,18 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                 <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
                   <div>
                     <strong>全链路请求 Trace 与内容安全审计台（24h 共 {stats24h.totalTraces || 0} 笔 · 429 限流 {stats24h.rateLimit429Count || 0} · 合规拦截 {stats24h.contentFilterCount || 0} · 故障救援 {stats24h.failoverRescuedCount || 0}）</strong>
-                    <p className="workflow-muted">依托 Azure Foundry 原生内容安全过滤，同时完整记录每笔请求的提示词摘要、模型节点、耗时与拦截原因备查。</p>
+                    <p className="workflow-muted">上方统计为全站近 24 小时；下方按时间倒序检索已保留的请求，点击可展开提示词摘要。</p>
                   </div>
                   <div className="workflow-toolbar">
+                    <select aria-label="Trace 时间范围" value={traceFilter.days}
+                      onChange={e => { setTracePages([]); setTraceFilter({ ...traceFilter, days: e.target.value }) }}>
+                      <option value="1">近 24 小时</option><option value="7">近 7 天</option>
+                      <option value="30">近 30 天</option><option value="0">全部保留记录</option>
+                    </select>
                     <select
                       aria-label="Trace 状态筛选"
                       value={traceFilter.category}
-                      onChange={(e) => setTraceFilter((f) => ({ ...f, category: e.target.value }))}
+                      onChange={e => { setTracePages([]); setTraceFilter({ ...traceFilter, category: e.target.value }) }}
                     >
                       <option value="">全部请求状态</option>
                       <option value="rate_limit_429">仅看 429 并发限流</option>
@@ -1523,13 +1528,15 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                     <input
                       placeholder="搜 TraceID / 客户 / 提示词…"
                       value={traceFilter.q}
-                      onChange={(e) => setTraceFilter((f) => ({ ...f, q: e.target.value }))}
+                      onChange={e => { setTracePages([]); setTraceFilter({ ...traceFilter, q: e.target.value }) }}
                       style={{ width: 190 }}
                     />
                   </div>
                 </div>
 
-                {(tracesData?.items || []).length === 0 ? (
+                <PageNav page={tracePages.length} more={!!tracesData?.next}
+                  prev={() => setTracePages(tracePages.slice(0, -1))} next={() => setTracePages([...tracePages, tracesData.next])} />
+                {!tracesData ? <p role="status">{traceResult.error || '查询中…'}</p> : !tracesData.items.length ? (
                   <p className="workflow-muted">当前筛选条件下暂无请求 Trace 记录。</p>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
@@ -1563,7 +1570,12 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                               </small>
                             </td>
                             <td style={{ maxWidth: 260 }}>
-                              <span style={{ display: 'block', wordBreak: 'break-word' }}>{tr.promptExcerpt || '—'}</span>
+                              {tr.promptExcerpt?.length > 32 ? (
+                                <details style={{ overflowWrap: 'anywhere' }}>
+                                  <summary style={{ cursor: 'pointer' }}>{tr.promptExcerpt.slice(0, 32)}…</summary>
+                                  {tr.promptExcerpt}
+                                </details>
+                              ) : tr.promptExcerpt || '—'}
                               {tr.errorMessage && (
                                 <small className="td-error-note" style={{ display: 'block' }}>
                                   [{tr.errorCode || tr.statusCode}] {tr.errorMessage}
@@ -1575,7 +1587,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                               <small className="workflow-muted" style={{ display: 'block' }}>{tr.latencyMs} ms</small>
                             </td>
                             <td>
-                              <span>{formatCreditsFromMicros(tr.retailChargedMicros, '点')}</span>
+                              <span>{points(tr.retailChargedMicros, '点')}</span>
                               <small className="workflow-muted" style={{ display: 'block' }}>成本 {formatUsdFromMicros(tr.upstreamCostMicros)}</small>
                             </td>
                           </tr>
@@ -1589,8 +1601,8 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
               <div className="td-card">
                 <div className="td-card-head">
                   <div>
-                    <strong>公网分享举报风控 & 孤儿资产回收（Asset GC）</strong>
-                    <p>被举报满 3 次的分享短链自动隔离防微信封域；孤儿图片默认保护 1 小时内活跃资产。</p>
+                    <strong>孤儿资产回收</strong>
+                    <p>孤儿图片默认保护 1 小时内活跃资产。</p>
                   </div>
                   <div className="workflow-toolbar">
                     <button type="button" disabled={busy} onClick={scanGc}>扫描孤儿图片</button>
@@ -1606,20 +1618,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                     在用资产：{gcReport.referencedCount} 项 · 可回收孤儿：{gcReport.orphanCount} 项 · 近期保护：{gcReport.protectedRecentCount} 项
                   </small>
                 )}
-                {flaggedShares.length > 0 && (
-                  <div className="td-list" style={{ marginTop: 8 }}>
-                    {flaggedShares.map((s) => (
-                      <div key={s.token} className="td-list-row">
-                        <span>
-                          <strong>{s.title}</strong> (<code>/s/{s.token.slice(0, 6)}…</code>) · 举报 {s.reportedCount} 次 · {s.quarantinedAt ? '已隔离下架' : '在线'}
-                        </span>
-                        <button type="button" className={s.quarantinedAt ? '' : 'danger'} onClick={() => handleToggleShareQuarantine(s)}>
-                          {s.quarantinedAt ? '解封恢复' : '立即下架'}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+
               </div>
             </div>
           )}
@@ -1643,7 +1642,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                   className={`mode-pill ${authSubTab === 'members' ? 'active' : ''}`}
                   onClick={() => setAuthSubTab('members')}
                 >
-                  账号与邀请 ({users.length})
+                  账号与邀请
                 </button>
               </div>
 
@@ -1972,9 +1971,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
               </form>
 
               <div className="td-card">
-                <strong>全站账号名录（{users.length} 人）</strong>
+                <div className="td-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <strong>全站账号名录</strong>
+                  <input type="search" aria-label="查找账号" placeholder="用户名 / 邮箱 / 手机" maxLength={160}
+                    value={directory.q} onChange={e => setDirectory({ q: e.target.value, offset: 0 })} />
+                  <PageNav page={directory.offset / 20} more={members.data?.more} disabled={busy}
+                    prev={() => setDirectory({ ...directory, offset: directory.offset - 20 })}
+                    next={() => setDirectory({ ...directory, offset: directory.offset + 20 })} />
+                </div>
                 {users.length === 0 ? (
-                  <p className="workflow-muted">暂无账号记录。</p>
+                  <p role="status" className="workflow-muted">{members.error || (!members.data ? '查询中…' : '未找到账号。')}</p>
                 ) : (
                   <div className="td-list">
                     {users.map((u) => (
@@ -2010,10 +2016,16 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
 
           {tab === 'releases' && vInfo && (
             <div className="td-section-stack">
+              {vmCap && <section className="td-card td-card-head">
+                <div><strong>当前服务 · {vmCap.hostname} · 刷新时采样</strong>
+                  <p>CPU 负载 {vmCap.cpuLoadPct}% · 内存 {vmCap.memUsedPct}% · 磁盘可用 {formatBytesHuman(vmCap.diskFreeBytes)} · 运行 {vmCap.activeRunningJobs} · 排队 {vmCap.queuedWaiters}</p>
+                </div>
+                <button type="button" onClick={() => setTab('sre')}>查看请求与容量</button>
+              </section>}
               <div className="td-kpi-row">
                 <div className="td-kpi-box"><span>当前运行版本</span><strong>v{vInfo.version} ({vInfo.gitShortSha || 'local'})</strong></div>
                 <div className="td-kpi-box"><span>运行模式 / 数据库</span><strong>{vInfo.studioMode.toUpperCase()} · {vInfo.topology?.dbDriver}</strong></div>
-                <div className="td-kpi-box"><span>Guardian 自愈守护</span><strong>{overview?.guardianConfigured ? (overview?.guardian?.currentDigest || '已连接') : '单机免守护'}</strong></div>
+                <div className="td-kpi-box"><span>Guardian 自愈守护</span><strong>{overview?.guardianConfigured ? (overview?.guardian?.currentDigest || '已连接') : '未连接或未启用升级'}</strong></div>
                 <div className="td-kpi-box"><span>正式环境净库锁</span><strong>{overview?.settings?.productionCleanSlate ? '✓ 已锁定' : '未锁定'}</strong></div>
               </div>
 
@@ -2098,13 +2110,13 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
           {tab === 'source' && vInfo?.canViewSourceBuild === true && (
             <div className="td-section-stack">
               <div className="td-subtle-note">
-                <strong>超管专属权限隔离保护：</strong>源码包与各环境编译指令已对普通个人及企业订阅客户彻底隐藏（API 硬件级脱敏），仅平台所有者在此页面可见。
+                <strong>源码编译无需等待 Release。</strong>下载发布包需要仓库访问权限和已发布的附件。下方脚本从仓库构建，版本可能不同。
               </div>
 
               <div className="td-card td-highlight-card">
                 <div className="td-card-head">
                   <div>
-                    <strong>最小可编译源码包：{vInfo.releases?.sourceBundleFilename}</strong>
+                    <strong>预期源码包名：{vInfo.releases?.sourceBundleFilename}</strong>
                     <p>剔除 node_modules / .git / 本机配置与任何密钥；附带 SHA256SUMS.txt 完整性清单与跨平台脚本。</p>
                   </div>
                   {vInfo.releases?.latestReleaseUrl && (

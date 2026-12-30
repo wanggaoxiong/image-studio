@@ -31,7 +31,7 @@ export async function followJob({ jobId, key, projectId = '', read, onStage, wai
       lastStage = ''
       continue
     }
-    if ((job.idempotencyKey && job.idempotencyKey !== key) || (job.projectId != null && job.projectId !== projectId)) throw uncertainJob()
+    if ((job.jobId && job.jobId !== jobId) || (job.result?.jobId && job.result.jobId !== jobId) || (job.idempotencyKey && job.idempotencyKey !== key) || (job.projectId != null && job.projectId !== projectId)) throw uncertainJob()
     if (job.status === 'failed') throw Object.assign(new Error(job.error || '图片生成失败'), { code: job.errorCode })
     if (job.status === 'succeeded') {
       if (!job.result) throw uncertainJob()

@@ -5,7 +5,7 @@ export async function renameProject(page,name){await projectAction(page,'重命�
 export async function saveProject(page){await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s')}
 export async function switchProject(page,id){await projectMenu(page);await page.getByLabel('打开项目',{exact:true}).selectOption(id)}
 export async function currentProjectId(page){await projectMenu(page);const id=await page.getByLabel('打开项目',{exact:true}).inputValue();await page.keyboard.press('Escape');return id}
-export async function connectionMenu(page){const trigger=page.locator('.appbar-right .connection-menu');if(await trigger.getAttribute('aria-expanded')!=='true')await trigger.click()}
+export async function connectionMenu(page){const trigger=page.locator('.model-controls .connection-menu');if(await trigger.getAttribute('aria-expanded')!=='true')await trigger.click()}
 export async function connectionSettings(page){await connectionMenu(page);await page.getByRole('button',{name:'连接设置',exact:true}).click()}
 export async function workAction(page,name) {
   const actions = {'交付导出':/^批量交付与规格排版/, '下载原始结果':/^下载高清成片/, '打包当前原图+结果':/^打包原图 \+ 成片对照/}

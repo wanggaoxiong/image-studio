@@ -612,6 +612,16 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
           PRIMARY KEY(agreement_id,cycle), UNIQUE(provider,invoice), UNIQUE(provider,event));`)
       },
     },
+    {
+      version: 12, name: 'project_file_retention',
+      up(db) {
+        db.exec(`CREATE TABLE project_files (
+          project_id TEXT NOT NULL REFERENCES web_projects(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK(kind IN ('original','package')), hash TEXT NOT NULL,
+          bytes INTEGER NOT NULL, payload BLOB NOT NULL, created_at TEXT NOT NULL,
+          PRIMARY KEY(project_id,kind,hash));`)
+      },
+    },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')
@@ -694,8 +704,8 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
       client_device TEXT NOT NULL DEFAULT 'desktop',
       created_at TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_tel_traces_time ON telemetry_request_traces(created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_tel_traces_cat ON telemetry_request_traces(status_category, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tel_traces_cursor ON telemetry_request_traces(created_at DESC, trace_id DESC);
+    CREATE INDEX IF NOT EXISTS idx_tel_traces_cat_cursor ON telemetry_request_traces(status_category, created_at DESC, trace_id DESC);
     CREATE INDEX IF NOT EXISTS idx_tel_traces_ws ON telemetry_request_traces(workspace_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS telemetry_otp_deliveries (
@@ -805,7 +815,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       monthlyBudgetMicros: Number(getMeta('monthly_budget_micros', '0')),
       defaultUserQuotaMicros: Number(getMeta('default_user_quota_micros', '10000000')),
       platformRetailMultiplier: Math.max(1.0, Math.min(5.0, Number(getMeta('platform_retail_multiplier', '1.25')) || 1.25)),
-      seedTrialCreditsMicros: Math.max(0, Number(getMeta('seed_trial_credits_micros', '300000')) || 300000),
+      seedTrialCreditsMicros: Math.max(0, Number(getMeta('seed_trial_credits_micros', '300000')) || 0),
       seedTrialValidDays: Math.max(1, Math.min(365, Number(getMeta('seed_trial_valid_days', '30')) || 30)),
       ratesRevision: Math.max(1, Number(getMeta('rates_revision', '1')) || 1),
       configRevision: Math.max(1, Number(getMeta('config_revision', '1')) || 1),
@@ -1536,15 +1546,15 @@ export function createStudioDatabases(dataDir, options = {}) {
     return { ok: true, token: clean, quarantined }
   }
 
-  function listFlaggedShares() {
+  function listFlaggedShares({ limit = 50, offset = 0 } = {}) {
     return coreDb.prepare(`
       SELECT token, title, owner_user_id AS ownerUserId, workspace_id AS workspaceId,
              reported_count AS reportedCount, quarantined_at AS quarantinedAt,
              quarantine_reason AS quarantineReason, view_count AS viewCount, created_at AS createdAt
       FROM share_links
       WHERE (reported_count > 0 OR quarantined_at IS NOT NULL) AND revoked_at IS NULL
-      ORDER BY reported_count DESC, created_at DESC LIMIT 50
-    `).all()
+      ORDER BY reported_count DESC, created_at DESC, token DESC LIMIT ? OFFSET ?
+    `).all(Math.max(1, Math.min(100, Math.floor(Number(limit) || 50))), Math.max(0, Math.floor(Number(offset) || 0)))
   }
 
   function markShareClientLocked(token, { locked = true, note = '', ownerUserId = null, workspaceId = '', isAdminOrOwner = false } = {}) {
@@ -1982,11 +1992,13 @@ export function createStudioDatabases(dataDir, options = {}) {
   }
 
   // List only lightweight metadata. Never transfer result blobs until specifically requested.
-  function listPersistentJobs({ userId, workspaceId = '', projectId = '', key = '', offset = 0 }) {
+  function listPersistentJobs({ userId, workspaceId = '', projectId = '', key = '', offset = 0, status = '', includeNext = false }) {
     const filter = key ? 'idempotency_key = ?' : 'project_id = ?'
+    const params = !key && ['failed', 'succeeded'].includes(status) ? [status] : []
+    const stateFilter = params.length ? 'AND status = ?' : !key && status === 'active' ? `AND status IN ('running','queued')` : ''
     return coreDb.prepare(`SELECT id, project_id, idempotency_key, mode, status, stage, error_code, created_at, finished_at
-      FROM generation_jobs WHERE user_id = ? AND workspace_id = ? AND ${filter}
-      ORDER BY created_at DESC, id DESC LIMIT 30 OFFSET ?`).all(userId, workspaceId, key || projectId,
+      FROM generation_jobs WHERE user_id = ? AND workspace_id = ? AND ${filter} ${stateFilter}
+      ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(userId, workspaceId, key || projectId, ...params, includeNext ? 31 : 30,
         Math.max(0, Math.floor(Number(offset) || 0))).map(row => ({
           jobId: row.id, projectId: row.project_id, idempotencyKey: row.idempotency_key, mode: row.mode,
           status: row.status, stage: row.stage, errorCode: row.error_code, createdAt: row.created_at, finishedAt: row.finished_at,
@@ -2640,7 +2652,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     } catch { /* non-blocking telemetry */ }
   }
 
-  function queryRequestTraces({ category = '', search = '', workspaceId = '', limit = 60 } = {}) {
+  function queryRequestTraces({ category = '', search = '', workspaceId = '', limit = 60, beforeAt = '', beforeId = '', days = 0, includeStats = true } = {}) {
     const safeLimit = Math.max(5, Math.min(200, Math.round(Number(limit) || 60)))
     const clauses = ['1 = 1']
     const args = []
@@ -2660,7 +2672,15 @@ export function createStudioDatabases(dataDir, options = {}) {
       const pat = `%${q}%`
       args.push(pat, pat, pat, pat, pat, pat)
     }
-    args.push(safeLimit)
+    if ([1, 7, 30].includes(days)) {
+      clauses.push('AND created_at >= ?')
+      args.push(new Date(Date.now() - days * 86400_000).toISOString())
+    }
+    if (beforeAt && beforeId) {
+      clauses.push('AND (created_at, trace_id) < (?, ?)')
+      args.push(beforeAt, beforeId)
+    }
+    args.push(safeLimit + 1)
 
     const items = telemetryDb.prepare(`
       SELECT trace_id AS traceId, workspace_id AS workspaceId, workspace_name AS workspaceName,
@@ -2673,12 +2693,19 @@ export function createStudioDatabases(dataDir, options = {}) {
              client_device AS clientDevice, created_at AS createdAt
       FROM telemetry_request_traces
       WHERE ${clauses.join(' ')}
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, trace_id DESC
       LIMIT ?
     `).all(...args)
+    const more = items.length > safeLimit
+    if (more) items.pop()
+    const next = more ? { beforeAt: items.at(-1).createdAt, beforeId: items.at(-1).traceId } : null
 
+    return includeStats ? { items, stats24h: traceStats24h(), next } : { items, next }
+  }
+
+  function traceStats24h() {
     const since24h = new Date(Date.now() - 24 * 3600_000).toISOString()
-    const stats24h = telemetryDb.prepare(`
+    return telemetryDb.prepare(`
       SELECT
         COUNT(*) AS totalTraces,
         COUNT(*) FILTER (WHERE status_category = 'ok') AS okCount,
@@ -2693,23 +2720,24 @@ export function createStudioDatabases(dataDir, options = {}) {
       FROM telemetry_request_traces
       WHERE created_at >= ?
     `).get(since24h)
-
-    return { items, stats24h }
   }
 
   // --- Solo-Founder Single-Book Business Cockpit & Renewal Radar ---
-  function getFounderBusinessCockpit() {
-    const wsRows = coreDb.prepare(`
-      SELECT w.*,
-        (SELECT COUNT(*) FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.status = 'active') AS member_count,
-        (SELECT COALESCE(u.display_name, u.username, '') FROM users u WHERE u.id = w.created_by) AS owner_display,
-        (SELECT COALESCE(u.email, u.phone, u.username, '') FROM users u WHERE u.id = w.created_by) AS owner_contact
-      FROM workspaces w
-      ORDER BY w.total_recharged_micros DESC, w.updated_at DESC
-    `).all()
+  const customerFields = `w.id, w.name, w.kind, w.plan_tier, w.status, w.updated_at, w.seed_expires_at,
+    w.allow_personal_byok, w.allow_tenant_byok, w.total_recharged_micros, w.total_promo_granted_micros,
+    w.total_consumed_micros, w.credit_balance_micros, w.monthly_credits_micros, w.promo_credits_micros, w.topup_credits_micros,
+    (SELECT COUNT(*) FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.status = 'active') AS member_count,
+    COALESCE(NULLIF(u.display_name, ''), u.username, '') AS owner_display,
+    COALESCE(NULLIF(u.email, ''), NULLIF(u.phone, ''), u.username, '') AS owner_contact`
+  const customerSource = 'FROM workspaces w LEFT JOIN users u ON u.id = w.created_by'
+  const customerSort = 'ORDER BY w.total_recharged_micros DESC, w.updated_at DESC, w.id'
 
-    const usageByWsStmt = coreDb.prepare(`
-      SELECT
+  // On customer search / paging, aggregate ledger rows only for the visible spaces.
+  function businessCustomers(wsRows, paged = false) {
+    if (!wsRows.length) return []
+    const ids = paged ? wsRows.map(w => w.id) : []
+    const usage = coreDb.prepare(`
+      SELECT workspace_id,
         COUNT(*) FILTER (WHERE status = 'settled') AS settled_calls,
         COALESCE(SUM(CASE WHEN status = 'settled' THEN image_count ELSE 0 END), 0) AS total_images,
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'platform' THEN settled_usd_micros ELSE 0 END), 0) AS retail_consumed_micros,
@@ -2719,22 +2747,13 @@ export function createStudioDatabases(dataDir, options = {}) {
         COALESCE(SUM(CASE WHEN status = 'settled' AND billing_source = 'byok' THEN settled_usd_micros ELSE 0 END), 0) AS byok_volume_micros,
         MAX(created_at) AS last_call_at
       FROM usage_ledger
-      WHERE workspace_id = ?
-    `)
-
-    let totalCashRechargedMicros = 0
-    let totalPromoGrantedMicros = 0
-    let totalConsumedMicros = 0
-    let paidConsumedMicros = 0
-    let promoConsumedMicros = 0
-    let remainingLiabilityMicros = 0
-    let paidRemainingLiabilityMicros = 0
-    let promoRemainingMicros = 0
-    let totalUpstreamCostMicros = 0
-
-    const customers = wsRows.map((ws) => {
+      ${paged ? `WHERE workspace_id IN (${ids.map(() => '?').join(',')})` : ''}
+      GROUP BY workspace_id
+    `).all(...ids)
+    const byWorkspace = new Map(usage.map(row => [row.workspace_id, row]))
+    return wsRows.map((ws) => {
       const buckets = normalizeWorkspaceBuckets(ws)
-      const u = usageByWsStmt.get(ws.id) || {}
+      const u = byWorkspace.get(ws.id) || {}
       const recharged = Number(ws.total_recharged_micros || 0)
       const promoGranted = Number(ws.total_promo_granted_micros || 0)
       const retailConsumed = Math.max(Number(ws.total_consumed_micros || 0), Number(u.retail_consumed_micros || 0))
@@ -2742,16 +2761,6 @@ export function createStudioDatabases(dataDir, options = {}) {
       const wsPromoConsumed = Number(u.promo_consumed_micros || 0)
       const wsUpstreamCost = Number(u.upstream_cost_micros || 0)
       const wsNetMargin = wsPaidConsumed - wsUpstreamCost
-
-      totalCashRechargedMicros += recharged
-      totalPromoGrantedMicros += promoGranted
-      totalConsumedMicros += retailConsumed
-      paidConsumedMicros += wsPaidConsumed
-      promoConsumedMicros += wsPromoConsumed
-      remainingLiabilityMicros += buckets.total
-      paidRemainingLiabilityMicros += (buckets.monthly + buckets.topup)
-      promoRemainingMicros += buckets.promo
-      totalUpstreamCostMicros += wsUpstreamCost
 
       const totalInflow = Math.max(buckets.total, recharged + promoGranted)
       const lowThreshold = totalInflow > 0 ? Math.max(200_000, Math.round(totalInflow * 0.15)) : 200_000
@@ -2766,6 +2775,8 @@ export function createStudioDatabases(dataDir, options = {}) {
         id: ws.id,
         name: ws.name,
         kind: ws.kind,
+        allowPersonalByok: Boolean(ws.allow_personal_byok),
+        allowTenantByok: Boolean(ws.allow_tenant_byok),
         planTier: ws.plan_tier,
         status: ws.status,
         ownerDisplay: ws.owner_display || '未命名用户',
@@ -2791,6 +2802,44 @@ export function createStudioDatabases(dataDir, options = {}) {
         lastActiveAt: u.last_call_at || ws.updated_at,
       }
     })
+  }
+
+  function queryBusinessCustomers({ search = '', offset = 0, limit = 20 } = {}) {
+    const q = String(search).trim().slice(0, 160)
+    const where = q ? `WHERE instr(lower(w.name), lower(?)) OR instr(lower(w.id), lower(?))
+      OR instr(lower(u.display_name), lower(?)) OR instr(lower(u.username), lower(?))
+      OR instr(lower(u.email), lower(?)) OR instr(u.phone, ?)` : ''
+    const args = q ? Array(6).fill(q) : []
+    const size = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)))
+    const start = Math.max(0, Math.floor(Number(offset) || 0))
+    const rows = coreDb.prepare(`SELECT ${customerFields} ${customerSource} ${where} ${customerSort} LIMIT ? OFFSET ?`)
+      .all(...args, size + 1, start)
+    return { customers: businessCustomers(rows.slice(0, size), true), more: rows.length > size }
+  }
+
+  function getFounderBusinessCockpit({ limit } = {}) {
+    const customers = businessCustomers(coreDb.prepare(`SELECT ${customerFields} ${customerSource} ${customerSort}`).all())
+    let totalCashRechargedMicros = 0
+    let totalPromoGrantedMicros = 0
+    let totalConsumedMicros = 0
+    let paidConsumedMicros = 0
+    let promoConsumedMicros = 0
+    let remainingLiabilityMicros = 0
+    let paidRemainingLiabilityMicros = 0
+    let promoRemainingMicros = 0
+    let totalUpstreamCostMicros = 0
+
+    for (const c of customers) {
+      totalCashRechargedMicros += c.totalRechargedMicros
+      totalPromoGrantedMicros += c.totalPromoGrantedMicros
+      totalConsumedMicros += c.totalConsumedMicros
+      paidConsumedMicros += c.paidConsumedMicros
+      promoConsumedMicros += c.promoConsumedMicros
+      remainingLiabilityMicros += c.creditBalanceMicros
+      paidRemainingLiabilityMicros += c.monthlyCreditsMicros + c.topupCreditsMicros
+      promoRemainingMicros += c.promoCreditsMicros
+      totalUpstreamCostMicros += c.upstreamCostMicros
+    }
 
     // Include any platform calls without a workspace_id (e.g. Web single-team mode)
     const unattachedPlatform = coreDb.prepare(`
@@ -2817,6 +2866,7 @@ export function createStudioDatabases(dataDir, options = {}) {
       FROM generation_jobs
     `).get(new Date(Date.now() - 24 * 3600_000).toISOString())
 
+    const followups = customers.filter(c => c.needsRenewalFollowup)
     return {
       ledgerSummary: {
         totalCustomers: customers.length,
@@ -2833,8 +2883,10 @@ export function createStudioDatabases(dataDir, options = {}) {
         realizedGrossProfitMicros,
         grossMarginPct,
       },
-      customers,
-      renewalRadar: customers.filter((c) => c.needsRenewalFollowup),
+      customers: customers.slice(0, limit),
+      more: limit != null && customers.length > limit,
+      renewalCount: followups.length,
+      renewalRadar: followups.slice(0, limit),
       queueSummary: {
         queuedJobs: Number(jobCounts?.queuedJobs || 0),
         runningJobs: Number(jobCounts?.runningJobs || 0),
@@ -3076,7 +3128,9 @@ export function createStudioDatabases(dataDir, options = {}) {
     recordUpstreamGatewayOutcome,
     recordRequestTrace,
     queryRequestTraces,
+    traceStats24h,
     getFounderBusinessCockpit,
+    queryBusinessCustomers,
     listUserTemplates,
     saveUserTemplate,
     deleteUserTemplate,

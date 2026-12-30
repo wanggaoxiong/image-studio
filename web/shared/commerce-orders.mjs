@@ -1,11 +1,20 @@
 import { emptyCommerce, recipe, tasks } from './commerce.mjs'
 export const orderId = (c) => c.orderId || 'original'
 export const orderName = (c) => c.orderName || '首批套图'
+export const activeOrders = (c) => (c ? [c, ...(c.orders || [])].filter((o) => !o.archived).length : 0)
+export const orderCapacityReached = (c) => activeOrders(c) >= 10 || c?.orders?.length >= 99
+// Project-wide collections must never be nested into a task when changing the active order.
+export function splitOrders(c) {
+  const { orders = [], recycle, deliveryHistory, ...active } = c
+  const shared = { ...(recycle && { recycle }), ...(deliveryHistory && { deliveryHistory }) }
+  return { active, orders, shared }
+}
 export function switchOrder(c, id, name) {
-  const { orders = [], ...active } = c
+  const { active, orders, shared } = splitOrders(c)
   if (id === orderId(c)) return c
   const saved = orders.find((o) => orderId(o) === id)
-  if (!saved && (!name?.trim() || orders.length >= 9)) throw Error('请填写任务单名称，每个项目最多 10 单')
+  if (!saved && (!name?.trim() || orderCapacityReached(c)))
+    throw Error('请填写任务单名称，每个项目最多 10 单进行中、含归档共 100 单')
   const next = saved || {
     ...emptyCommerce(),
     orderName: name.trim(),
@@ -16,7 +25,7 @@ export function switchOrder(c, id, name) {
     rules: c.rules,
     scheme: c.scheme,
   }
-  return { ...next, orders: [active, ...orders.filter((o) => o !== saved)] }
+  return { ...next, ...shared, orders: [active, ...orders.filter((o) => o !== saved)] }
 }
 export function freezeRun(c, list) {
   return {

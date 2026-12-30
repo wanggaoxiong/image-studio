@@ -64,6 +64,14 @@ export default function CommerceRules() {
           return (
             <section className="td-card" key={key}>
               <h3>{channel.name}</h3>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!!target.strictVisual}
+                  onChange={(e) => patch(key, { strictVisual: e.target.checked })}
+                />
+                强制严格校验主图白底与主体占比（默认仅提醒，启用后不符合项无法交付）
+              </label>
               <div className="td-form-grid-3">
                 <label className="td-field">
                   方图边长（px）

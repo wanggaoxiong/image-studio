@@ -1,7 +1,40 @@
+import { fileRef } from './commerce-versions.mjs'
 // Delivery snapshots store the actual encoded file fingerprints, never another copy of image data.
 const statuses = ['exported', 'sent', 'accepted', 'returned']
 export const deliveryLabels = { exported: '已生成', sent: '已发送', accepted: '已验收', returned: '已退回' }
 const steps = { exported: ['sent'], sent: ['accepted', 'returned'], accepted: [], returned: [] }
+// Heuristics on the re-encoded pixels, not another approval decision.
+export function mainVisualChecks(data, width, height) {
+  let left = width,
+    right = 0,
+    top = height,
+    bottom = 0,
+    ink = 0,
+    nonwhite = 0,
+    darkest = 255
+  for (let i = 0; i < width * height; i++) {
+    const x = i % width,
+      y = Math.floor(i / width)
+    const min = Math.min(data[i * 4], data[i * 4 + 1], data[i * 4 + 2])
+    if (min !== 255 && (x < 4 || y < 4 || x >= width - 4 || y >= height - 4)) {
+      nonwhite++
+      darkest = Math.min(darkest, min)
+    }
+    if (min < 245) {
+      left = Math.min(left, x)
+      right = Math.max(right, x)
+      top = Math.min(top, y)
+      bottom = Math.max(bottom, y)
+      ink++
+    }
+  }
+  const warnings = []
+  if (nonwhite) warnings.push(`主图外沿 4 px 有 ${nonwhite} 个非纯白像素，最低通道值 ${darkest}/255`)
+  if (ink < width * height * 0.001 || Math.max(right - left + 1, bottom - top + 1) < width * 0.85)
+    warnings.push('主体占比估计不足 85% 或与底色过近，请检查商品与背景')
+  return warnings
+}
+
 export const nextSteps = (s) => steps[s] || []
 export function advanceDelivery(snapshot, status, at = new Date().toISOString()) {
   if (!nextSteps(snapshot.status).includes(status)) throw Error('交付状态不能跳级或回退')
@@ -23,7 +56,15 @@ export function baseline(snapshots = []) {
   return last
 }
 export function matchesDelivery(a, b) {
-  return !!a && a.hash === b.hash && a.role === b.role && a.check === b.check && a.attempt === b.attempt
+  return (
+    !!a &&
+    a.hash === b.hash &&
+    a.role === b.role &&
+    a.check === b.check &&
+    a.attempt === b.attempt &&
+    (a.versionId || a.attempt) === (b.versionId || b.attempt) &&
+    (!a.itemId || a.itemId === b.itemId)
+  )
 }
 export function validateDeliveries(list) {
   const text = (s, n) => typeof s === 'string' && s.length <= n
@@ -31,6 +72,7 @@ export function validateDeliveries(list) {
   return list.every(
     (d, i) =>
       d?.number === i + 1 &&
+      (d.archive === undefined || fileRef(d.archive, 64)) &&
       typeof d.delta === 'boolean' &&
       (d.skus === undefined ||
         (Array.isArray(d.skus) &&
@@ -59,8 +101,14 @@ export function validateDeliveries(list) {
           text(f.hash, 64) &&
           /^[a-f0-9]{64}$/.test(f.hash) &&
           text(f.attempt, 80) &&
+          (f.versionId === undefined || text(f.versionId, 80)) &&
+          (f.itemId === undefined || (typeof f.itemId === 'string' && /^[\w-]{1,80}$/.test(f.itemId))) &&
           text(f.role, 40) &&
           text(f.check, 200) &&
+          (f.visualWarnings === undefined ||
+            (Array.isArray(f.visualWarnings) &&
+              f.visualWarnings.length <= 2 &&
+              f.visualWarnings.every((w) => text(w, 200)))) &&
           Number.isSafeInteger(f.bytes) &&
           f.bytes > 0,
       ) &&

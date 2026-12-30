@@ -197,11 +197,13 @@ export function renderReadOnlyShareHtml(shareRecord, originUrl = '', brandNameIn
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ reason: 'public_page_report' }),
-          }).then(function() {
+          }).then(function(response) {
+            if (!response.ok) throw Error();
             reportBtn.textContent = '已提交反馈';
-            flashToast('✓ 已提交违规反馈，平台风控将立即核查');
+            flashToast('✓ 已提交违规反馈，等待平台复核');
           }).catch(function() {
             reportBtn.disabled = false;
+            flashToast('反馈未提交，请稍后重试');
           });
         });
       }

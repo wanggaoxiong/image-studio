@@ -1,3 +1,4 @@
+import { captureVersions, fileRef, pastVersions, versionKey } from './commerce-versions.mjs'
 import { plans, applicable, requirement, designs } from './commerce-plans.mjs'
 import { validateDeliveries } from './commerce-delivery.mjs'
 // These are Studio delivery presets, not a claim that a marketplace accepts an item.
@@ -40,13 +41,20 @@ export function cleanRules(input) {
       !Number.isInteger(row.limit) ||
       row.limit < 1 ||
       row.limit > channel.limit ||
+      (row.strictVisual !== undefined && typeof row.strictVisual !== 'boolean') ||
       typeof row.note !== 'string' ||
       row.note.length > 120
     )
       invalid()
     const format = row.format ?? 'jpeg'
     if (!(k === 'shopify' ? ['jpeg', 'png', 'webp'] : ['jpeg']).includes(format)) invalid()
-    targets[k] = { edge: row.edge, limit: row.limit, format, note: row.note.trim() }
+    targets[k] = {
+      edge: row.edge,
+      limit: row.limit,
+      format,
+      note: row.note.trim(),
+      ...(row.strictVisual ? { strictVisual: true } : {}),
+    }
   }
   return { revision: input.revision, targets }
 }
@@ -178,7 +186,13 @@ export function validateCommerce(c, nested = false) {
   )
     fail()
   if (c.orders !== undefined) {
-    if (nested || !Array.isArray(c.orders) || c.orders.length > 9) fail()
+    if (
+      nested ||
+      !Array.isArray(c.orders) ||
+      c.orders.length > 99 ||
+      [c, ...c.orders].filter((o) => !o?.archived).length > 10
+    )
+      fail()
     const orderIds = new Set([c.orderId || 'original'])
     for (const o of c.orders) {
       validateCommerce(o, true)
@@ -252,6 +266,8 @@ export function validateCommerce(c, nested = false) {
     for (const photo of p.photos) {
       if (
         !validId(photo?.id) ||
+        (photo.editorResultId !== undefined && (!validText(photo.editorResultId, 200) || !photo.editorResultId)) ||
+        (photo.original !== undefined && !fileRef(photo.original, 20)) ||
         photoIds.has(photo.id) ||
         typeof photo.view !== 'string' ||
         !Object.hasOwn(views, photo.view) ||
@@ -271,61 +287,150 @@ export function validateCommerce(c, nested = false) {
         ))
     )
       fail()
-    for (const [k, current] of Object.entries(p.results)) {
-      if (!Object.hasOwn(shots, k) || !current) fail()
-      const versions = current.previous == null ? [current] : [current, current.previous]
-      for (const r of versions) {
+    for (const [k, current] of Object.entries(p.results)) validateResult(k, current, p, fail)
+  }
+  if (nested && (c.recycle !== undefined || c.deliveryHistory !== undefined)) fail()
+  if (c.recycle !== undefined || c.deliveryHistory !== undefined) validateRecycle(c, fail)
+}
+function validateRecycle(c, fail) {
+  const { recycle = [], deliveryHistory = [] } = c
+  if (
+    !Array.isArray(recycle) ||
+    recycle.length > 5000 ||
+    !Array.isArray(deliveryHistory) ||
+    deliveryHistory.length > 1000
+  )
+    fail()
+  const active = new Set([c, ...(c.orders || [])].map((o) => o.orderId || 'original'))
+  const books = new Set(),
+    ids = new Set(),
+    orders = new Set(active)
+  for (const b of deliveryHistory) {
+    if (
+      !validId(b?.orderId) ||
+      active.has(b.orderId) ||
+      books.has(b.orderId) ||
+      !validText(b.orderName, 48) ||
+      !validateDeliveries(b.deliveries)
+    )
+      fail()
+    books.add(b.orderId)
+  }
+  const position = (e, max) => Number.isInteger(e.index) && e.index >= 0 && e.index < max
+  const pending = (r) => ['running', 'uncertain'].includes(r.state)
+  for (const e of recycle) {
+    if (
+      !validId(e?.id) ||
+      ids.has(e.id) ||
+      !validId(e.oid) ||
+      !validText(e.order, 48) ||
+      !Number.isSafeInteger(e.at) ||
+      e.at < 0 ||
+      e.at > 8640000000000000
+    )
+      fail()
+    ids.add(e.id)
+    if (e.placeholder !== undefined && (e.type !== 'order' || !validId(e.placeholder))) fail()
+    if (e.type === 'order' || e.type === 'item' || e.type === 'archive') {
+      if (e.k !== undefined || e.base !== undefined) fail()
+      const order = e.type === 'order' ? e.data : { ...emptyCommerce(), items: [e.data] }
+      validateCommerce(order, true)
+      if (e.type === 'order') {
         if (
-          !validId(r.attempt) ||
-          !validText(r.recipe, 4096) ||
-          !['running', 'review', 'approved', 'failed', 'uncertain', 'rejected'].includes(r.state)
+          orders.has(e.oid) ||
+          (order.orderId || 'original') !== e.oid ||
+          !position(e, 100) ||
+          order.deliveries !== undefined ||
+          order.run !== undefined
         )
           fail()
-        const completed = ['approved', 'review', 'rejected'].includes(r.state)
-        if (r !== current && (!completed || r.previous != null)) fail()
-        if (completed ? !image(r.src) : r.src != null) fail()
-        if (r.state === 'uncertain' && !aiMode(p, k)) fail()
-        if (r.notes != null && (!Array.isArray(r.notes) || r.notes.some((n) => !validText(n, 200)))) fail()
-        if (r.processing != null && !['composite', 'edit', 'wear', 'local'].includes(r.processing)) fail()
-        if (r.modelEdge != null && (!Number.isInteger(r.modelEdge) || r.modelEdge <= 0 || r.modelEdge > 32768)) fail()
-        if (r.verified != null && typeof r.verified !== 'boolean') fail()
-        if (r.reused != null && typeof r.reused !== 'boolean') fail()
-        if (
-          r.rework !== undefined &&
-          (!Array.isArray(r.rework) ||
-            r.rework.length > 50 ||
-            r.rework.some(
-              (entry) => !validText(entry?.reason, 250) || !validId(entry.attempt) || !validText(entry.at, 40),
-            ))
-        )
-          fail()
-        if (r.batchId !== undefined && !validId(r.batchId)) fail()
-        const a = r.advice
-        if (
-          a !== undefined &&
-          (!completed ||
-            typeof a?.verdict !== 'string' ||
-            !Object.hasOwn(verdicts, a.verdict) ||
-            !validText(a.summary, 240) ||
-            !validText(a.evidence, 500) ||
-            !validText(a.brief, 200) ||
-            (a.criteria !== undefined &&
-              (!a.criteria ||
-                Object.keys(a.criteria).length !== 3 ||
-                Object.keys(reviewCriteria).some(
-                  (key) => typeof a.criteria[key] !== 'string' || !Object.hasOwn(verdicts, a.criteria[key]),
-                ))) ||
-            !validText(a.key, 16384) ||
-            !validText(a.at, 40))
-        )
-          fail()
-        if (r.cloud !== undefined && typeof r.cloud !== 'boolean') fail()
-        if (r.model != null && !validText(r.model, 512)) fail()
-        if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
-        if (r.reviewKey != null && !validText(r.reviewKey, 16384)) fail()
-        if (r.error != null && !validText(r.error, 500)) fail()
+        orders.add(e.oid)
+      } else if (e.pid !== e.data.id || !position(e, 50)) fail()
+      if (order.items.some((p) => Object.values(p.results).some(pending))) fail()
+    } else {
+      if (!validId(e.pid) || !validText(e.sku, 60) || typeof e.k !== 'string' || !Object.hasOwn(shots, e.k)) fail()
+      if (e.type === 'slot') {
+        if (!position(e, Object.keys(shots).length) || typeof e.inherited !== 'boolean' || e.base !== undefined) fail()
+      } else if (
+        e.type !== 'result' ||
+        !e.data ||
+        e.data.previous ||
+        e.data.older ||
+        (e.base !== undefined && !validId(e.base))
+      )
+        fail()
+      if (e.data !== undefined) {
+        validateResult(e.k, e.data, null, fail)
+        if (pending(e.data)) fail()
       }
     }
+  }
+  if (recycle.some((e) => !orders.has(e.oid))) fail()
+}
+function validateResult(k, current, p, fail) {
+  if (!Object.hasOwn(shots, k) || !current) fail()
+  if (
+    current.older !== undefined &&
+    (!current.previous || !Array.isArray(current.older) || current.older.length > 198 || current.older.some((v) => !v))
+  )
+    fail()
+  const versions = [current, ...pastVersions(current)]
+  if (new Set(versions.map(versionKey)).size !== versions.length) fail()
+  for (const r of versions) {
+    if (
+      !validId(r.attempt) ||
+      !validText(r.recipe, 4096) ||
+      !['running', 'review', 'approved', 'failed', 'uncertain', 'rejected'].includes(r.state)
+    )
+      fail()
+    const completed = ['approved', 'review', 'rejected'].includes(r.state)
+    if (r !== current && (!completed || r.previous != null || r.older != null)) fail()
+    if (
+      (r.versionId !== undefined && !validId(r.versionId)) ||
+      (r.parentVersionId !== undefined && !validId(r.parentVersionId)) ||
+      (r.prompt !== undefined && !validText(r.prompt, 20000))
+    )
+      fail()
+    if (r.refIds !== undefined && (!Array.isArray(r.refIds) || r.refIds.length > 8 || !r.refIds.every(validId))) fail()
+    if (completed ? !image(r.src) : r.src != null) fail()
+    if (r.state === 'uncertain' && (!p || !aiMode(p, k))) fail()
+    if (r.notes != null && (!Array.isArray(r.notes) || r.notes.some((n) => !validText(n, 200)))) fail()
+    if (r.processing != null && !['composite', 'edit', 'wear', 'local'].includes(r.processing)) fail()
+    if (r.modelEdge != null && (!Number.isInteger(r.modelEdge) || r.modelEdge <= 0 || r.modelEdge > 32768)) fail()
+    if (r.verified != null && typeof r.verified !== 'boolean') fail()
+    if (r.reused != null && typeof r.reused !== 'boolean') fail()
+    if (
+      r.rework !== undefined &&
+      (!Array.isArray(r.rework) ||
+        r.rework.length > 50 ||
+        r.rework.some((entry) => !validText(entry?.reason, 250) || !validId(entry.attempt) || !validText(entry.at, 40)))
+    )
+      fail()
+    if (r.batchId !== undefined && !validId(r.batchId)) fail()
+    const a = r.advice
+    if (
+      a !== undefined &&
+      (!completed ||
+        typeof a?.verdict !== 'string' ||
+        !Object.hasOwn(verdicts, a.verdict) ||
+        !validText(a.summary, 240) ||
+        !validText(a.evidence, 500) ||
+        !validText(a.brief, 200) ||
+        (a.criteria !== undefined &&
+          (!a.criteria ||
+            Object.keys(a.criteria).length !== 3 ||
+            Object.keys(reviewCriteria).some(
+              (key) => typeof a.criteria[key] !== 'string' || !Object.hasOwn(verdicts, a.criteria[key]),
+            ))) ||
+        !validText(a.key, 16384) ||
+        !validText(a.at, 40))
+    )
+      fail()
+    if (r.cloud !== undefined && typeof r.cloud !== 'boolean') fail()
+    if (r.model != null && !validText(r.model, 512)) fail()
+    if (r.approvedAt != null && !validText(r.approvedAt, 48)) fail()
+    if (r.reviewKey != null && !validText(r.reviewKey, 16384)) fail()
+    if (r.error != null && !validText(r.error, 500)) fail()
   }
 }
 export function skuProblem(items, p) {
@@ -515,6 +620,7 @@ export function deliverySpecs(p, k, platforms, rules = defaultRules()) {
       format: aiMode(p, k) ? 'jpeg' : format || 'jpeg',
       role,
       review: note ? `${review} · ${note}` : review,
+      ...(k === 'main' && rules.targets[key].strictVisual ? { strictVisual: true } : {}),
     }
   })
 }
@@ -563,14 +669,15 @@ export function beginAttempt(c, id, k, attempt, batchId) {
   const p = c.items.find((item) => item.id === id),
     old = p.results[k]
   if (['running', 'uncertain'].includes(old?.state)) throw Error('请先核对原任务，不能重复提交')
-  const previous = old?.src ? { ...old, previous: undefined } : old?.previous
+  const history = captureVersions(old)
   return updateResult(c, id, k, {
     attempt,
     ...(batchId ? { batchId } : {}),
     ...(old?.rework ? { rework: old.rework } : {}),
     state: 'running',
     recipe: recipe(p, k, c.style),
-    previous,
+    ...history,
+    ...(history.previous ? { parentVersionId: versionKey(history.previous) } : {}),
   })
 }
 export function recoverCommerce(c) {

@@ -35,10 +35,12 @@ test('1.6.5: opt-in, idempotent subscription with grace, export, cancellation an
   assert.equal(subscription(db, 'one', 10 * day).status, 'grace')
   const expired = subscription(db, 'one', 17 * day)
   assert.equal(expired.status, 'read_only')
-  for (const route of ['/api/jobs', '/api/images/generate', '/api/web-projects', '/api/shares']) {
+  for (const route of ['/api/jobs', '/api/images/generate', '/api/web-projects', '/api/shares', '/api/project-files']) {
     assert.throws(() => enforcePeriod(expired, 'POST', route), { status: 403 })
   }
   enforcePeriod(expired, 'GET', '/api/web-projects/a')
+  enforcePeriod(expired, 'GET', '/api/project-files')
+  enforcePeriod(expired, 'POST', '/api/web-projects/search')
   enforcePeriod(expired, 'POST', '/api/jobs/a/stop')
   assert.equal(renew(db, { ...period, orderId: 'test-02' }, 'admin', 18 * day).endsAt, 28 * day)
   assert.equal(db.prepare('SELECT credit_balance_micros n FROM workspaces').get().n, 200)

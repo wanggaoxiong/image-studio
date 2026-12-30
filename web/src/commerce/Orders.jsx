@@ -1,6 +1,6 @@
 import { useConfirm } from '../components/StudioDialog.jsx'
 import React, { useState } from 'react'
-import { orderName, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
+import { orderName, orderId, switchOrder, activeOrders, orderCapacityReached } from '../../shared/commerce-orders.mjs'
 export default function Orders({ c, busy, readOnly, changeOrder, locked }) {
   const decide = useConfirm()
   const [name, rename] = useState('')
@@ -40,7 +40,7 @@ export default function Orders({ c, busy, readOnly, changeOrder, locked }) {
                 改名
               </button>
               <button
-                disabled={!name.trim() || busy || c.orders?.length >= 9}
+                disabled={!name.trim() || busy || orderCapacityReached(c)}
                 onClick={() => {
                   changeOrder(switchOrder(c, null, name))
                   rename('')
@@ -49,7 +49,7 @@ export default function Orders({ c, busy, readOnly, changeOrder, locked }) {
                 按方案新建
               </button>
               <button
-                disabled={busy || locked}
+                disabled={busy || locked || (c.archived && activeOrders(c) >= 10)}
                 onClick={async () => {
                   if (
                     await decide({
@@ -63,7 +63,9 @@ export default function Orders({ c, busy, readOnly, changeOrder, locked }) {
                 {c.archived ? '恢复编辑' : '归档'}
               </button>
             </div>
-            <small>新单只沿用方案和渠道，不复制素材、审核或费用。</small>
+            <small>
+              进行中 {activeOrders(c)}/10 · 含归档 {(c.orders?.length || 0) + 1}/100。新单只沿用方案和渠道。
+            </small>
           </>
         )}
       </div>

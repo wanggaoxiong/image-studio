@@ -39,7 +39,7 @@ function Operations() {
     {error && <button className="secondary-btn" onClick={refresh}>重试</button>}</div></main>
   if (auth.studioMode !== 'saas') return <p>运营后台仅用于 SaaS 部署。</p>
   if (!auth.authenticated || auth.requiresPasswordChange) return <div className="project-workspace">
-    <WebAuthGate studioMode="saas" initialized={auth.initialized} otpChannels={auth.otpChannels}
+    <WebAuthGate operations studioMode="saas" initialized={auth.initialized} otpChannels={auth.otpChannels}
       forcePasswordChange={auth.requiresPasswordChange} onAuthenticated={refresh} onLogout={logout} />
   </div>
   if (!auth.product?.platform) return <main className="web-auth-gate"><div className="workflow-dialog web-auth-card">

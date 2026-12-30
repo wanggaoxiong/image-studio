@@ -3,14 +3,13 @@ import React from 'react'
 import { advanceDelivery, deliveryLabels, nextSteps } from '../../shared/commerce-delivery.mjs'
 import { shots } from '../../shared/commerce.mjs'
 import { saveBlob } from '../imageDelivery.js'
-export default function Deliveries({ book, canRun, busy, save }) {
+export default function Deliveries({ book, canRun, busy, save, download }) {
   const decide = useConfirm()
   return (
     <div className="cm-records">
       <h2>交付记录</h2>
       <p>
-        按实际编码文件记录校验值。请自行保管原
-        ZIP；已生成不等于已发送或平台审核通过。补交排除同一版本、内容和要求均未改变的文件。
+        交付记录按实际文件保存校验值。仅留存原包的记录可再次下载；已生成不等于已发送或平台审核通过。补交排除同一版本、内容和要求均未改变的文件。
       </p>
       {!book.length && <p className="cm-card">尚无交付记录。先核对母图，再导出定稿 ZIP。</p>}
       {book
@@ -27,6 +26,9 @@ export default function Deliveries({ book, canRun, busy, save }) {
               <b>{deliveryLabels[d.status]}</b>
             </div>
             {d.skus && <p>指定 SKU：{d.skus.join('、')}</p>}
+            {d.files.some((f) => f.visualWarnings?.length) && (
+              <p>视觉提醒 · {d.files.filter((f) => f.visualWarnings?.length).length} 份，已按人工定稿交付</p>
+            )}
             <p>
               渠道规则 r{d.revision} ·{' '}
               {d.events.map((e) => `${deliveryLabels[e.status]} ${new Date(e.at).toLocaleString()}`).join(' → ')}
@@ -42,10 +44,23 @@ export default function Deliveries({ book, canRun, busy, save }) {
               {d.files.map((f) => (
                 <p key={f.path}>
                   {f.path} · {f.bytes} B · SHA-256 {f.hash.slice(0, 12)}…
+                  {f.visualWarnings?.map((w) => (
+                    <span key={w}>
+                      <br />
+                      视觉提醒：{w}
+                    </span>
+                  ))}
                 </p>
               ))}
             </details>
             <div className="cm-actions">
+              {d.archive ? (
+                <button disabled={busy} onClick={() => download(d)}>
+                  下载留存原包 V{d.number}
+                </button>
+              ) : (
+                <small>仅有清单 · 未留存原包</small>
+              )}
               <button
                 onClick={() =>
                   saveBlob(

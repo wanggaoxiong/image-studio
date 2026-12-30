@@ -29,8 +29,15 @@ try{
   await page.screenshot({path:path.join(output,'studio-toolbar-compact.png'),scale:'css'})
   const trigger=page.getByRole('button',{name:'项目菜单',exact:true});await trigger.focus();await page.keyboard.press('ArrowDown');await until(async()=>await page.locator('.toolbar-popover').count()===1)
   await page.keyboard.press('ArrowDown');await page.keyboard.press('Escape');assert.equal(await page.locator('.toolbar-popover').count(),0);assert.equal(await trigger.evaluate(x=>x===document.activeElement),true)
+  const account=page.getByRole('button',{name:'系统与治理菜单'})
+  for(const key of ['Enter','Space','ArrowUp']){
+    await account.focus();await page.keyboard.press(key)
+    await page.locator('.toolbar-popover :focus').waitFor()
+    await page.keyboard.press('Escape')
+    assert.ok(await account.evaluate(node=>node===document.activeElement))
+  }
   await projectMenu(page);await page.getByRole('button',{name:'保存项目',exact:true}).click();await settled()
-  await connectionMenu(page);await page.screenshot({path:path.join(output,'studio-connection-menu.png'),scale:'css'});await page.locator('.compact-brand').click();assert.equal(await page.locator('.toolbar-popover').count(),0)
+  await connectionMenu(page);await page.screenshot({path:path.join(output,'studio-connection-menu.png'),scale:'css'});await page.locator('.studio-appbar').click({position:{x:3,y:4}});assert.equal(await page.locator('.toolbar-popover').count(),0)
   await page.getByRole('button',{name:'更多操作',exact:true}).click();await page.getByRole('button',{name:'版本 / 最近删除',exact:true}).click();await page.getByRole('dialog',{name:'版本与最近删除'}).waitFor();await page.keyboard.press('Escape')
   const png=await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=300;const context=canvas.getContext('2d');context.fillStyle='#396f8d';context.fillRect(30,30,140,240);return canvas.toDataURL()})
   await page.getByRole('button',{name:/^文生图：/}).click();await page.route('**/api/images/generate',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({images:[{dataUrl:png}]})}));await page.getByRole('button',{name:'开始文生图',exact:true}).click();await page.locator('.completion-notice').waitFor();await settled()

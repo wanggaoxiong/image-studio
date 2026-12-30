@@ -1,0 +1,379 @@
+.al-shell {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  position: relative;
+  overflow: hidden;
+}
+.al-shell * {
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.al-shell :is(h2, h3, p) {
+  margin: 0;
+}
+.al-shell h2 {
+  font-size: 19px;
+}
+.al-shell h3 {
+  font-size: 14px;
+}
+.al-shell :is(p, small) {
+  color: var(--muted);
+  font-size: 12px;
+}
+.al-shell small {
+  display: block;
+  font-weight: 400;
+}
+.al-shell :is(button, select, input) {
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  border-radius: 8px;
+  padding: 7px 10px;
+  max-width: 100%;
+}
+.al-shell :is(button, summary, select) {
+  cursor: pointer;
+}
+.al-shell button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.al-shell button:not(:disabled):hover {
+  border-color: var(--accent);
+}
+.al-shell button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.al-shell button.al-primary {
+  background: var(--accent);
+  color: var(--brand-on-accent, #fff);
+  border-color: var(--accent);
+}
+.al-shell header,
+.al-shell nav,
+.al-row {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.al-shell header,
+.al-shell footer {
+  padding: 13px 20px;
+  justify-content: space-between;
+  background: var(--panel);
+  border-block: 1px solid var(--line);
+}
+.al-shell header b {
+  font-size: 16px;
+}
+.al-shell nav {
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  gap: 2px;
+}
+.al-shell nav button {
+  border: 0;
+  background: none;
+  padding: 7px 15px;
+}
+.al-shell nav button[aria-pressed='true'] {
+  background: var(--panel);
+  box-shadow: 0 2px 4px #121d3512;
+}
+.al-body {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 292px;
+  min-height: 0;
+}
+.al-shell :is(aside, main, .al-inspector) {
+  padding: 20px;
+  display: flex;
+  gap: 13px;
+  flex-direction: column;
+  overflow: auto;
+  min-height: 0;
+}
+.al-shell :is(aside, .al-inspector) {
+  background: var(--panel);
+  border-inline: 1px solid var(--line);
+}
+.al-shell aside {
+  gap: 4px;
+  padding: 16px 12px;
+}
+.al-shell aside button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-color: transparent;
+  gap: 8px;
+}
+.al-shell aside h3 {
+  margin: 10px;
+}
+.al-shell aside summary {
+  padding: 9px;
+  color: var(--accent-deep);
+}
+.al-shell aside .al-row button:first-child {
+  flex: 1;
+}
+.al-shell .al-row h2,
+.al-shell .al-row h3,
+.al-spacer,
+.al-row input {
+  flex: 1;
+}
+.al-shell h2 small {
+  display: inline;
+}
+.al-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr));
+  gap: 14px;
+}
+.al-grid h3 {
+  grid-column: 1/-1;
+}
+.al-grid article {
+  position: relative;
+}
+.al-shell button.al-tile {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  text-align: left;
+  border-radius: 11px;
+  overflow: hidden;
+}
+.al-tile img {
+  display: block;
+  object-fit: contain;
+  width: 100%;
+  aspect-ratio: 1;
+  background: var(--panel);
+}
+.al-tile span {
+  display: block;
+  padding: 10px;
+}
+.al-grid input[type='checkbox'] {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+.al-grid.list {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+.al-grid.list .al-tile {
+  display: flex;
+  align-items: center;
+  padding-left: 34px;
+}
+.al-grid.list img {
+  width: 80px;
+}
+.al-inspector input {
+  width: 100%;
+  margin: 6px 0;
+}
+.al-shell .al-image {
+  padding: 0;
+}
+.al-image img {
+  width: 100%;
+  aspect-ratio: 1.35;
+  display: block;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.al-shell button.al-hit {
+  display: block;
+  text-align: left;
+  width: 100%;
+  margin: 5px 0;
+}
+.al-shell :is(main, aside, .al-inspector) > * {
+  flex-shrink: 0;
+}
+.al-box {
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.al-box img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+}
+.al-box div {
+  flex: 1;
+}
+.al-box details {
+  margin-top: 8px;
+}
+.al-wide {
+  width: min(1060px, 100%);
+  margin: auto;
+  height: 100%;
+}
+.al-zoom {
+  position: absolute;
+  inset: 0;
+  background: var(--panel-2);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  justify-items: center;
+  padding: 16px;
+  gap: 12px;
+}
+.al-zoom img {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+}
+@media (max-width: 1100px) {
+  .al-body {
+    grid-template-columns: 152px minmax(0, 1fr) 232px;
+  }
+  .al-shell :is(main, aside, .al-inspector) {
+    padding: 10px;
+  }
+  .al-shell nav button {
+    padding: 7px;
+  }
+}
+.al-mobile {
+  display: none;
+}
+@media (max-width: 780px) {
+  .al-mobile {
+    display: block;
+  }
+  .al-shell aside .al-filter {
+    display: none;
+  }
+  .al-shell aside select.al-mobile {
+    flex: 1 0 42%;
+  }
+  .al-shell aside details[open] {
+    flex-basis: 100%;
+  }
+  .al-body {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .al-body :is(aside, main, .al-inspector) {
+    overflow: visible;
+    flex: none;
+  }
+  .al-shell .al-body aside {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .al-body aside h3 {
+    display: none;
+  }
+  .al-shell header {
+    padding: 9px;
+    gap: 6px;
+  }
+  .al-shell nav {
+    order: 3;
+    width: 100%;
+    justify-content: space-around;
+  }
+  .al-shell header > div:first-child {
+    max-width: 42%;
+  }
+  .al-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .al-shell :is(button, input, select) {
+    min-height: 38px;
+  }
+  .al-shell input[type='checkbox'] {
+    min-height: 0;
+  }
+  .al-shell footer {
+    padding: 8px 10px;
+  }
+  .al-inspector img {
+    max-height: 40vh;
+  }
+  .al-row input[type='search'] {
+    flex-basis: 175px;
+  }
+}
+.al-shell textarea {
+  font: inherit;
+  width: 100%;
+  display: block;
+  resize: vertical;
+  min-height: 78px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  margin: 10px 0;
+}
+.al-inspector input {
+  padding: 9px;
+}
+.al-inspector h3 + button {
+  margin: 6px 0;
+}
+.ib-proof {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  min-height: 280px;
+  padding: 16px;
+}
+.ib-proof img,
+.ib-ref {
+  max-width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
+}
+.ib-shell .al-inspector input {
+  font-size: 13px;
+}
+.ib-shell aside button span {
+  text-align: left;
+}
+.ib-shell .al-inspector textarea {
+  min-height: 70px;
+}
+.al-products { display: grid; gap: 12px; padding: 14px 0; }
+.al-product { padding-top: 12px; border-top: 1px solid var(--line); }
+.al-product img { width: 56px; height: 56px; object-fit: contain; border-radius: 8px; background: var(--panel); }
+.al-product div { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.al-product small { display: block; margin-top: 4px; }
+.al-wide summary { cursor: pointer; font-weight: 600; }

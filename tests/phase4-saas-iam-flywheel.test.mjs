@@ -217,6 +217,11 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   const jayCookie = otpVerifyJay.cookie
   const jayPersonalWsId = otpVerifyJay.json.activeWorkspace.id
 
+  const noGift = await callApi('/api/admin/settings', {
+    method: 'POST', cookie: superCookie, body: { seedTrialCreditsMicros: 0 },
+  })
+  assert.equal(noGift.json.settings.seedTrialCreditsMicros, 0)
+
   // 3. Phone SMS OTP Self-Signup (`13800138000` -> `+8613800138000`)
   const smsReq = await callApi('/api/auth/otp/request', {
     method: 'POST',
@@ -232,6 +237,9 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   })
   assert.equal(smsVerify.status, 200)
   const freelancerCookie = smsVerify.cookie
+  assert.equal(smsVerify.json.activeWorkspace.creditBalanceMicros, 0)
+  assert.equal((await callApi('/api/workspaces', { cookie: jayCookie })).json.activeWorkspace.creditBalanceMicros, 150_000)
+  await callApi('/api/admin/settings', { method: 'POST', cookie: superCookie, body: { seedTrialCreditsMicros: 150_000 } })
 
   // 4. Brute-Force Password Stuffing Protection -> 5 failures trigger HTTP 429 Lockout!
   for (let i = 0; i < 5; i += 1) {
@@ -258,6 +266,9 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
   assert.equal(tempMember.status, 200)
   assert.ok(tempMember.json.oneTimePasscode.length >= 12)
   assert.equal(tempMember.json.user.mustChangePassword, true)
+  const members = await callApi('/api/admin/users?offset=0&q=TEMP_DESIGNER', { cookie: superCookie })
+  assert.equal(members.json.more, false)
+  assert.deepEqual(members.json.users.map(u => u.username), ['temp_designer'])
 
   const tempLogin = await callApi('/api/auth/login', {
     method: 'POST',
@@ -307,6 +318,9 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
 
   // Freelancer in another workspace CANNOT read Jay's project OR spoof X-Workspace-Id!
   assert.equal((await callApi('/api/web-projects/secret-lip-serum-kv', { cookie: freelancerCookie })).status, 404)
+  assert.equal((await callApi('/api/web-projects/search', {method:'POST',cookie:freelancerCookie,
+    body:{projectId:'secret-lip-serum-kv',query:'serum'}})).status,404)
+  assert.equal((await callApi('/api/project-files?kind=package&project=secret-lip-serum-kv', {cookie:freelancerCookie})).status,404)
   assert.equal((await callApi('/api/web-projects', { cookie: freelancerCookie, workspaceId: jayPersonalWsId })).status, 403)
 
   // 7. Platform Pool Wallet Deduction (with 1.5x Retail Multiplier) + Automatic Refund on Upstream Failure!
@@ -343,6 +357,12 @@ test('Phase 4A SaaS Mode: Email/SMS OTP self-signup, Brute-Force 429, 1-Click In
     body: { prompt: 'Exceeds seed wallet', size: '1536x1024', quality: 'high', n: 4 },
   })
   assert.equal(genOverWallet.status, 402)
+
+  const extra = await callApi('/api/workspaces', {
+    method: 'POST', cookie: jayCookie, body: { name: 'Extra personal space', kind: 'personal' },
+  })
+  assert.equal(extra.status, 200)
+  assert.equal(extra.json.workspace.creditBalanceMicros, 0)
 
   // 8. Multi-Workspace Agency Flow + Single-Use Invite Link + Corporate Shared Encrypted BYOK (Zero Plaintext to Creator!)
   const createAgencyWs = await callApi('/api/workspaces', {

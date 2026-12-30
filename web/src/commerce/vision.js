@@ -14,7 +14,7 @@ import {
 } from '../../shared/commerce.mjs'
 import { referenceLabels, viewGoal, effectiveBrief, effectivePurpose } from '../../shared/commerce-prompts.mjs'
 
-async function preview(src, dark, budget) {
+export async function preview(src, dark, budget) {
   const { canvas, width, height } = await readImage(src)
   const thumb = document.createElement('canvas')
   for (const edge of [1024, 832, 640, 480]) {
@@ -72,11 +72,12 @@ export async function analyze(c, p, k, mode = 'review', goal = p.direction?.goal
   const images = await previews(mode === 'review' ? [...refs, p.results[k]] : refs, k === 'alpha')
   return serviceRequest('/api/commerce/director', { mode, description, images })
 }
-export async function storyboard(c, p, goal, intent) {
+export async function storyboard(c, p, goal, intent, brand) {
   const refs = p.photos
   const description = JSON.stringify({
     目标: goal,
     受众与需求: intent,
+    项目品牌规范: brand || undefined,
     登记品类: categories[p.category],
     名称: p.name,
     颜色: p.color,

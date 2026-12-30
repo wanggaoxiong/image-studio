@@ -75,9 +75,9 @@ export function renew(db, { workspaceId, orderId, days, graceDays = 7 }, actor, 
   } catch (error) { db.exec('ROLLBACK TO studio_renew; RELEASE studio_renew'); throw error }
 }
 export function enforcePeriod(period, method, route) {
-  if (period.status !== 'read_only' || method === 'GET') return
+  if (period.status !== 'read_only' || method === 'GET' || (method === 'POST' && route === '/api/web-projects/search')) return
   if (route === '/api/jobs' || route === '/api/commerce/batches' || route.startsWith('/api/images/') || route.startsWith('/api/web-projects') ||
-    ['/api/user/templates', '/api/shares', '/api/shares/lock', '/api/audio/transcribe', '/api/layers/plan'].includes(route)) {
+    ['/api/project-files', '/api/user/templates', '/api/shares', '/api/shares/lock', '/api/audio/transcribe', '/api/layers/plan'].includes(route)) {
     deny('云端创作订阅已到期，仍可读取和导出原有作品。请联系管理员续期。', 403)
   }
 }

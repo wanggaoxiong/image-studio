@@ -72,12 +72,25 @@ export function getSessionByokSummary() {
 
 let sessionMeta = { studioMode: 'desktop', preferAsyncJobs: false }
 
+// Classify browser transport failures only. HTTP responses still carry the upstream diagnosis.
+async function studioFetch(url, options) {
+  try { return await fetch(url, options) }
+  catch (cause) {
+    if (cause?.name !== 'TypeError' || !/failed to fetch|fetch failed|networkerror|load failed|network request failed/i.test(cause.message)) throw cause
+    sessionPromise = null
+    const host = globalThis.location?.host
+    const target = host ? `（${host}）` : ''
+    const notice = url.startsWith('/api/config') ? '请保留填写内容，恢复连接后再核对配置。尚未收到服务端确认。' : '请检查网络与服务状态。已提交任务请先找回，不要重复提交。'
+    throw Object.assign(new Error(`浏览器未能连接 Image Studio 服务${target}。${notice}`), {code:'STUDIO_UNREACHABLE',cause})
+  }
+}
+
 export function getSessionToken() {
   sessionPromise ||= (async () => {
     const headers = {}
     const accessToken = readAccessToken()
     if (accessToken) headers['X-Studio-Access-Token'] = accessToken
-    const response = await fetch('/api/session', { credentials: 'same-origin', headers })
+    const response = await studioFetch('/api/session', { credentials: 'same-origin', headers })
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
       if (response.status === 401 && payload?.requiresAccessToken) {
@@ -146,7 +159,7 @@ export async function apiFetch(url, options = {}) {
       // Leave non-JSON bodies untouched.
     }
   }
-  const response = await fetch(url, nextOptions)
+  const response = await studioFetch(url, nextOptions)
   if (response.status === 401) sessionPromise = null
   return response
 }

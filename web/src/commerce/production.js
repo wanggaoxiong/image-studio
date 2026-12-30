@@ -1,3 +1,4 @@
+import { captureVersions, versionKey } from '../../shared/commerce-versions.mjs'
 import { referencePhotos, shotPrompt } from '../../shared/commerce-prompts.mjs'
 export { referencePhotos, shotPrompt }
 import { freezeRun } from '../../shared/commerce-orders.mjs'
@@ -34,18 +35,18 @@ export function planCost(list, context) {
   if (!quote) return null
   return quote.label || `${requests.length} 次模型调用 · 供应商另计费`
 }
-export function modelProblem(list, { service, model }) {
+export function modelProblem(list, { service, model, saas }) {
   const id = model.capabilityModel || model.model
   const caps = getModelCapabilities(id, service?.customModels)
   if (list.some((t) => t.ai === 'edit') && (service?.localModelId || !caps.features?.edit))
-    return 'AI 直出或穿搭需要支持参考图编辑的模型，请切换模型或改用原图合成'
+    return saas ? '暂不支持参考图编辑，请改用原图合成' : 'AI 直出或穿搭需要支持参考图编辑的模型，请切换模型或改用原图合成'
   if (list.some((t) => t.k === 'alpha' && t.ai) && !caps.transparent)
-    return '当前模型不支持透明背景，请切换模型，或改用本地透明底图'
+    return saas ? '暂不支持生成透明背景，请改用本地透明底图' : '当前模型不支持透明背景，请切换模型，或改用本地透明底图'
   if (
     list.some((t) => t.ai && t.edge === 2048) &&
     (service?.localModelId || validateSize(id, '2048x2048', service?.customModels))
   )
-    return '当前模型预设不支持 2K 方图，请改为 1K 或切换模型'
+    return saas ? '暂不支持 2K 方图，请改为 1K' : '当前模型预设不支持 2K 方图，请改为 1K 或切换模型'
   return ''
 }
 // Only read the original plate. A missing/expired result must never fall back to POST.
@@ -75,8 +76,16 @@ export async function recompose(c, p, k, projectId) {
     createdAt: new Date().toISOString(),
     recipe: recipe(p, k, c.style),
     state: 'review',
-    previous: { ...original, previous: undefined },
+    ...captureVersions(original),
+    versionId: crypto.randomUUID(),
+    parentVersionId: versionKey(original),
+    prompt: original.prompt,
+    refIds: original.refIds,
   })
+}
+function evidence(p, k, style, context) {
+  const refs = isEdit(p, k) ? referencePhotos(p, context, k) : []
+  return { prompt: shotPrompt(p, k, style, refs), refIds: refs.map((f) => f.id) }
 }
 async function send(p, k, style, context, attempt, batch, onStage) {
   const { service, pricing, projectId, model } = context
@@ -133,6 +142,7 @@ export async function runProduction(initial, list, context, { save, stage, stopp
     if (!recover) c = beginAttempt(c, id, k, attempt, list.length > 1 ? c.run.id : attempt)
     const pending = c.items.find((row) => row.id === id).results[k]
     if (ai && !recover) {
+      Object.assign(pending, evidence(p, k, c.style, context))
       c = updateResult(c, id, k, { ...pending, model: context.model.model })
       try {
         await save(c)
@@ -222,9 +232,11 @@ export async function hostBatch(initial, list, context, save, submit) {
     const attempt = crypto.randomUUID()
     const { expectedMaxTotalMicros } = requestQuote(pricing, requestParams(context, edge))
     c = beginAttempt(c, id, k, attempt, batchId)
-    const current = c.items.find((p) => p.id === id).results[k]
+    const p = c.items.find((row) => row.id === id),
+      current = p.results[k]
     c = updateResult(c, id, k, {
       ...current,
+      ...evidence(p, k, c.style, context),
       state: 'uncertain',
       cloud: true,
       model: model.model,

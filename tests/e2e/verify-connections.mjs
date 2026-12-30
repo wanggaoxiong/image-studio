@@ -10,7 +10,7 @@ const userData=await mkdtemp(path.join(os.tmpdir(),'image-new-connection-e2e-'))
 let app,page;const errors=[]
 const until=async fn=>{for(let n=0;n<240;n++){if(await fn())return;await new Promise(resolve=>setTimeout(resolve,50))}throw new Error('Condition timed out')}
 const save=async()=>{await saveProject(page);await until(async()=>(await page.locator('.project-save-status').getAttribute('title'))==='已保存到本机');const projects=await page.evaluate(()=>window.desktopBridge.projects.list());const id=await currentProjectId(page);return page.evaluate(id=>window.desktopBridge.projects.load(id),id)}
-const settings=async model=>{await connectionSettings(page);await page.getByLabel('模型 / Azure 部署名称',{exact:true}).fill(model);await page.getByRole('button',{name:'保存并设为当前',exact:true}).click();await until(async()=>await page.locator('.settings-modal').count()===0);await until(async()=>(await page.locator('.output-model-summary').innerText()).includes(model==='gpt-image-2.5-sunburst'?'Sunburst':model))}
+const settings=async model=>{await connectionSettings(page);await page.getByLabel('模型 / Azure 部署名称',{exact:true}).fill(model);await page.getByRole('button',{name:'保存并设为当前',exact:true}).click();await until(async()=>await page.locator('.settings-modal').count()===0);await until(async()=>(await page.locator('.output-model-summary').textContent()).includes(model==='gpt-image-2.5-sunburst'?'Sunburst':model))}
 try{
   app=await pw._electron.launch(electronOptions(userData))
   page=await app.firstWindow();page.setDefaultTimeout(10000);page.on('pageerror',e=>errors.push(e.message))
@@ -42,12 +42,12 @@ try{
   await page.getByLabel('环境名称',{exact:true}).fill('第二连接')
   await page.getByLabel('模型 / Azure 部署名称',{exact:true}).fill('gpt-image-2')
   await page.getByRole('button',{name:'另存为新环境',exact:true}).click()
-  await until(async()=>(await page.locator('.output-model-summary').innerText()).includes('gpt-image-2'))
+  await until(async()=>(await page.locator('.output-model-summary').textContent()).includes('gpt-image-2'))
   assert.equal(await page.locator('.project-connection-info').count(),0)
   await connectionSettings(page)
   await page.locator('.settings-profile-item').filter({hasText:'内置默认环境'}).click()
   await page.getByRole('button',{name:'使用所选环境',exact:true}).click()
-  await until(async()=>(await page.locator('.output-model-summary').innerText()).includes('Sunburst'))
+  await until(async()=>(await page.locator('.output-model-summary').textContent()).includes('Sunburst'))
   assert.equal(await page.locator('.project-connection-info').count(),0)
   assert.equal(await page.getByRole('button',{name:'开始文生图',exact:true}).isEnabled(),true)
   assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,userData,calls,checks:['save, save-as-new and activate require no duplicate confirmation','unsupported values preserved','manual correction unblocks requests','old project mismatch nonblocking','historical connection snapshots unchanged']},null,2))

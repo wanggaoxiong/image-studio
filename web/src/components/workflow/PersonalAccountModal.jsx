@@ -24,12 +24,13 @@ const BUCKET_LABELS = {
  * - Multi-device sync indicator + 1-click Activation Code Redemption + optional Personal BYOK
  */
 export default function PersonalAccountModal({
+  initialTab = 'overview',
   workspace,
   user,
   onUpdated,
   onClose,
 }) {
-  const [subTab, setSubTab] = useState('overview')
+  const [subTab, setSubTab] = useState(initialTab)
   const [ledger, setLedger] = useState(null)
   const [redeemCode, setRedeemCode] = useState('')
   const [byok, setByok] = useState(null)
@@ -180,11 +181,11 @@ export default function PersonalAccountModal({
           <button type="button" className="td-close-btn" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
-        <div className="mode-switch-bar" role="tablist" aria-label="个人算力分页" style={{ marginBottom: 12 }}>
+        <div className="mode-switch-bar" role="tablist" aria-label="个人算力分页" style={{ marginBottom: 12, gridTemplateColumns: 'repeat(3,minmax(0,1fr))' }}>
           {[
-            ['overview', '算力总览与充值'],
-            ['recharges', `充值与获赠 (${ledger?.creditTransactions?.length || 0})`],
-            ['usage', `模型消费明细 (${ledger?.usageRecords?.length || 0})`],
+            ['overview', '总览与充值'],
+            ['usage', '消费明细'],
+            ['recharges', '充值与获赠'],
           ].map(([id, label]) => (
             <button
               key={id}

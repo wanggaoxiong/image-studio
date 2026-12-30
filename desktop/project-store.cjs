@@ -10,6 +10,8 @@ function createProjectStore(userData) {
   const shared = existsSync(path.join(__dirname,'../web/shared/project-schema.mjs')) ? path.join(__dirname,'../web/shared') : path.join(process.resourcesPath,'shared')
   const schema = import(pathToFileURL(path.join(shared,'project-schema.mjs')).href)
   const templates = import(pathToFileURL(path.join(shared,'template-library.mjs')).href)
+  const files = import(pathToFileURL(path.join(__dirname,'lib/project-files.mjs')).href)
+  const assets = import(pathToFileURL(path.join(shared,'asset-library.mjs')).href)
   const libraryStore=createHistoryStore(userData,{filename:'image-new.library.json',assetDirectory:'library-assets'})
   const stores = new Map()
   let queue = Promise.resolve()
@@ -25,10 +27,9 @@ function createProjectStore(userData) {
     if(!stores.has(id))stores.set(id,createHistoryStore(dir,{filename:'project.json',assetDirectory:'assets'}))
     return stores.get(id)
   }
-  const metadata = record => ({
+  const metadata = async record => ({
     id:record.id,name:record.name,revision:record.revision,updatedAt:record.updatedAt,deletedAt:record.deletedAt || null,
-    assetCount:(record.workspace?.batchFiles?.length || 0)+[record.workspace?.commerce,...(record.workspace?.commerce?.orders||[])].flatMap(c=>c?.items||[]).reduce((n,p)=>n+p.photos.length,0),
-    resultCount:(record.workspace?.history?.length || 0)+[record.workspace?.commerce,...(record.workspace?.commerce?.orders||[])].flatMap(c=>c?.items||[]).reduce((n,p)=>n+Object.values(p.results).filter(r=>r.src).length,0),
+    ...(await assets).projectCounts(record.workspace),
   })
   async function bytesIn(dir){let bytes=0;for(const entry of await readdir(dir,{withFileTypes:true})){const file=path.join(dir,entry.name);if(entry.isSymbolicLink())continue;if(entry.isDirectory())bytes+=await bytesIn(file);else if(entry.isFile())bytes+=(await stat(file)).size}return bytes}
   async function list(includeBytes=false) {
@@ -42,7 +43,7 @@ function createProjectStore(userData) {
       try{
         await safeDirectory(id)
         for(const candidate of [filename,`${filename}.bak`]){try{const parsed=JSON.parse(await readFile(candidate,'utf8'));if(parsed.entries?.[0]?.id===id){record=parsed.entries[0];break}}catch{/* Loading reports errors; do not conceal corrupt projects. */}}
-        if(record){const item=metadata(record);if(includeBytes){try{item.bytes=await bytesIn(directory(id))}catch{item.bytes=null}}items.push(item)}
+        if(record){const item=await metadata(record);if(includeBytes){try{item.bytes=await bytesIn(directory(id))}catch{item.bytes=null}}items.push(item)}
         else{const info=await stat(filename).catch(()=>null);items.push({id,name:'项目读取异常（可尝试备份恢复）',updatedAt:info?.mtime.toISOString() || '',broken:true})}
       }catch(error){items.push({id,name:'项目目录异常',updatedAt:'',broken:true,error:error.message})}
     }
@@ -58,6 +59,16 @@ function createProjectStore(userData) {
   return {
     list:options=>enqueue(()=>list(Boolean(options?.includeBytes))),
     load:id=>enqueue(()=>load(id)),
+    search:(id,query)=>enqueue(async()=>{
+      const project=await raw(id)
+      if(project.deletedAt || typeof query!=='string' || !query.trim() || query.length>160)return []
+      return (await assets).projectHits(project.workspace,query)
+    }),
+    file:(id,kind,hash,bytes)=>enqueue(async()=>{
+      const project=await raw(id)
+      if((await library()).deletedProjectIds.includes(id))throw Error('项目已删除。')
+      return (await files).desktopFile(await safeDirectory(id),project,kind,hash,bytes)
+    }),
     catalog:()=>enqueue(async()=>{
       const projects=await list(),records=[]
       for(const item of projects)if(!item.broken && !item.purgePending)records.push(await raw(item.id))
@@ -85,7 +96,7 @@ function createProjectStore(userData) {
         if(!record.deletedAt)throw new Error('请先将项目移入最近删除。')
         if(input.confirmName!==record.name)throw new Error('项目名称确认不匹配，未彻底删除。')
         // Tombstone is durable BEFORE removing files. Stale queued saves cannot resurrect it.
-        if(!pending)state=await writeLibrary({...state,deletedProjectIds:[...new Set([...state.deletedProjectIds,record.id])],pendingPurges:[...state.pendingPurges,{...metadata(record),purgePending:true}]})
+        if(!pending)state=await writeLibrary({...state,deletedProjectIds:[...new Set([...state.deletedProjectIds,record.id])],pendingPurges:[...state.pendingPurges,{...await metadata(record),purgePending:true}]})
         // If interrupted halfway through rm, metadata in the library keeps cleanup retryable.
         await rm(await safeDirectory(record.id),{recursive:true,force:true});stores.delete(record.id)
         await writeLibrary({...state,pendingPurges:state.pendingPurges.filter(item=>item.id!==record.id)})

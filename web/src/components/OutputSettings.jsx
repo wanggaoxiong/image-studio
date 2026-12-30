@@ -22,7 +22,7 @@ const sizeLabels = {
 }
 
 export default function OutputSettings({
-  model, size, onSizeChange, quality, onQualityChange, resultCount, onResultCountChange,
+  model, showModelInfo = true, size, onSizeChange, quality, onQualityChange, resultCount, onResultCountChange,
   multiResult, background, onBackgroundChange, customDraft, onCustomDraftChange,
   onFitOriginal, canFitOriginal, perItemSize, resolvedSize, disabled,
 }) {
@@ -31,21 +31,22 @@ export default function OutputSettings({
   const error = validateSize(model, resolvedSize)
   return (
     <section className="output-settings" aria-label="输出参数">
-      {caps.known && <details className="output-model-summary">
-        <summary>{caps.label} · 查看能力</summary>
+      {showModelInfo && caps.known && <details className="output-model-summary">
+        <summary>查看模型能力</summary>
+        <span>{caps.label}</span>
         <span>{caps.id} · {caps.qualities.map(q => qualityLabels[q]).join(' / ')}</span>
         <span>{[caps.customSize && '自定义尺寸', caps.transparent && '透明 PNG', caps.features?.edit && '图像编辑',
           caps.features?.mask && '蒙版精修', caps.features?.multiImageEdit && '多图参考'].filter(Boolean).join(' · ')}</span>
         {caps.id.startsWith('gpt-image-2.6') && <span>按 2.6 兼容预设展示，实际支持范围以当前部署为准。扩展参数在连接设置中单独配置。</span>}
       </details>}
-      {!caps.known && <p className="output-warning">模型能力未识别。若使用自定义部署名，请在连接设置中选择对应的实际模型。</p>}
+      {showModelInfo && !caps.known && <p className="output-warning">模型能力未识别。若使用自定义部署名，请在连接设置中选择对应的实际模型。</p>}
       <fieldset disabled={disabled} className="output-fieldset">
         <div className="control-grid compact-pill-controls output-2x2-grid">
           <label className="field compact-field control-card">
             <span>尺寸</span>
             <select aria-label="输出尺寸" value={size} onChange={(event) => onSizeChange(event.target.value)}>
-              {!caps.sizes.includes(size) && size!=='__custom__' && <option value={size}>{size}（当前模型不支持）</option>}
-              {size==='__custom__' && !caps.customSize && <option value="__custom__">自定义宽高（当前模型不支持）</option>}
+              {!caps.sizes.includes(size) && size!=='__custom__' && <option value={size}>{size}（{showModelInfo ? '当前模型不支持' : '暂不支持'}）</option>}
+              {size==='__custom__' && !caps.customSize && <option value="__custom__">自定义宽高（{showModelInfo ? '当前模型不支持' : '暂不支持'}）</option>}
               {caps.sizes.map((value) => <option key={value} value={value}>{sizeLabels[value] || value.replace('x', ' × ')}</option>)}
               {caps.customSize && <option value="__custom__">自定义宽高</option>}
             </select>
@@ -53,7 +54,7 @@ export default function OutputSettings({
           <label className="field compact-field control-card">
             <span>质量</span>
             <select aria-label="输出质量" value={quality} onChange={(event) => onQualityChange(event.target.value)}>
-              {!caps.qualities.includes(quality) && <option value={quality}>{quality}（当前模型不支持）</option>}
+              {!caps.qualities.includes(quality) && <option value={quality}>{quality}（{showModelInfo ? '当前模型不支持' : '暂不支持'}）</option>}
               {caps.qualities.map((value) => <option key={value} value={value}>{qualityLabels[value]}</option>)}
             </select>
           </label>

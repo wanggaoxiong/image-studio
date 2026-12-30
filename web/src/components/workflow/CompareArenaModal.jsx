@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { RateCardModal } from './TodayStatusStrip.jsx'
 import { apiFetch } from '../../api.js'
-import { formatCreditsFromMicros, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
+import { formatCreditsFromMicros, formatUsdFromMicros, imagePriceFactors, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
 import { resolveComparisonOptions } from '../../../shared/model-capabilities.mjs'
-import { estimateGeneration, requestQuote } from '../../generationReceipt.mjs'
+import { estimateGeneration, quoteReady, requestQuote } from '../../generationReceipt.mjs'
 
 const GATEWAY_DRAWING_MODELS = [
   { model: 'gpt-image-2.5-flare', label: 'GPT-Image 2.5 Flare', badge: '高速低耗' },
@@ -35,6 +35,8 @@ export default function CompareArenaModal({
   onAdoptWinner,
   onClose,
 }) {
+  const platform = pricing?.billingSource === 'platform' && !pricing.localModelId
+  const localEngine = Boolean(pricing?.localModelId)
   const [rateOverrides, setRateOverrides] = useState({})
   const [canEditRates, setCanEditRates] = useState(false)
   const [showUsdPricing, setShowUsdPricing] = useState(false)
@@ -53,6 +55,8 @@ export default function CompareArenaModal({
       }).catch(() => {})
     }
     fetchLatestRates()
+    // Refresh the workspace retail snapshot too, not just the operator's rate editor.
+    if (pricing && !localEngine) onGenerationSettled?.()
     apiFetch('/api/providers').then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (d?.customModels) setCustomModels(d.customModels)
     }).catch(() => {})
@@ -149,7 +153,7 @@ export default function CompareArenaModal({
     ...resolveComparisonOptions(t.capabilityModel || t.model, { size, quality, background }, customModels),
   })
   const requests = chosenTargets.map(slotRequest)
-  const preflight = estimateGeneration(pricing, requests, rateOverrides)
+  const preflight = quoteReady(pricing) ? estimateGeneration(pricing, requests, rateOverrides) : null
   const completed = results.filter(r => r.status === 'succeeded' && r.image?.dataUrl)
   const charged = completed.reduce((sum, r) => sum + (r.cost?.chargedMicros || 0), 0)
 
@@ -188,6 +192,7 @@ export default function CompareArenaModal({
   }
 
   async function runArena() {
+    if (localEngine) return
     if (!preflight) {
       onGenerationSettled?.()
       setError('尚未获取报价，请核对算力后再提交。')
@@ -285,11 +290,14 @@ export default function CompareArenaModal({
           <div className="arena-model-matrix" role="group" aria-label="可调度画图模型列表">
             {candidateTargets.map((item) => {
               const checked = selectedIds.includes(item.id)
-              const estUnit = singleImageEstimateMicros({
-                ...slotRequest(item),
+              const request = slotRequest(item)
+              const inputs = {
+                ...request,
                 rateOverrides: pricing?.retailRates || rateOverrides,
                 customPricingMicros: pricing?.defaultRetailMicros,
-              })
+              }
+              const { base, qBps, rBps } = imagePriceFactors(inputs)
+              const estUnit = platform && preflight ? requestQuote(pricing, request).expectedMaxTotalMicros : singleImageEstimateMicros(inputs)
               return (
                 <button
                   key={item.id}
@@ -306,15 +314,24 @@ export default function CompareArenaModal({
                   <div className="arena-model-card-meta">
                     <small>{item.subLabel}</small>
                     <span className="arena-price-tag">
-                      {!preflight ? '等待报价' : pricing?.billingSource === 'byok' ? '自备密钥'
+                      {localEngine ? '本机引擎不可横评' : !preflight ? '等待报价' : pricing?.billingSource === 'byok' ? '自备密钥'
                         : showUsdPricing ? `${formatUsdFromMicros(estUnit)}/张` : `${formatCreditsFromMicros(estUnit, '算力点')}/张`}
                     </span>
                   </div>
+                  {platform && preflight && (
+                    <small className="arena-quote-detail">
+                      {request.size.replace('x', '×')} · {request.quality} · {formatCreditsFromMicros(base, '点')} × {qBps / 10000} × {rBps / 10000}
+                    </small>
+                  )}
                 </button>
               )
             })}
           </div>
 
+          {platform && preflight && <small className="arena-quote-detail">
+            单价按基础点数 × 质量倍率 × 尺寸倍率计算。每个模型出 1 张，按实际交付扣点，失败不扣。参数不支持时以卡片所示规格为准。
+          </small>}
+          {localEngine && <div role="alert">本机引擎不支持多模型对比，请先切换到云端模型。</div>}
           <div className="arena-prompt-box">
             <textarea
               rows={2}
@@ -355,12 +372,12 @@ export default function CompareArenaModal({
 
               <div className="arena-run-cluster">
                 <span className="arena-estimate-pill">
-                  共 {chosenTargets.length} 路 · {!preflight ? '等待报价' : preflight.label || `预估 ${showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}`}
+                  共 {chosenTargets.length} 路 · {chosenTargets.length < 2 ? '请选择至少两个模型' : !preflight ? '等待报价' : preflight.label || `预估 ${showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}`}
                 </span>
                 <button
                   type="button"
                   className={results.length > 0 ? 'secondary-btn' : 'primary-btn'}
-                  disabled={running || chosenTargets.length < 2}
+                  disabled={running || localEngine || !preflight || chosenTargets.length < 2}
                   onClick={runArena}
                 >
                   {running ? '并行生成中…' : `开始 ${chosenTargets.length} 模型横评`}
@@ -401,7 +418,7 @@ export default function CompareArenaModal({
                       <span>{(item.latencyMs / 1000).toFixed(1)}s</span>
                       {item.cost && (
                         <span>
-                          {item.cost.billingSource === 'byok' ? '不扣平台算力' : showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
+                          {item.cost.billingSource === 'byok' ? '不扣平台算力' : item.cost.billingSource === 'platform' ? `实扣 ${formatCreditsFromMicros(item.cost.chargedMicros)}` : showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
                           {showUsdPricing && item.cost.costSource === 'verified_usage' ? ' 实测' : ''}
                         </span>
                       )}

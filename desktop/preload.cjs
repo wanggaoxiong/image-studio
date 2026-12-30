@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('desktopBridge', {
     setBusy:value=>ipcRenderer.invoke('projects:busy',value),
     list: options => ipcRenderer.invoke('projects:list',options),
     load: (id) => ipcRenderer.invoke('projects:load', id),
+    search: (id,query) => ipcRenderer.invoke('projects:search',id,query),
+    file: (id,kind,hash,bytes) => ipcRenderer.invoke('projects:file',id,kind,hash,bytes),
     save: (record) => ipcRenderer.invoke('projects:save', record),
     onBeforeClose: (callback) => {
       const listener = async () => {

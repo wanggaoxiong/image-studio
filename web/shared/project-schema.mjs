@@ -1,6 +1,9 @@
+import {validateBoards} from './industry-boards.mjs'
+import {validateLibrary} from './asset-library.mjs'
 import { validateCommerce, recoverCommerce } from './commerce.mjs'
+import { validateWorkflowPresets } from './industry-workflows.mjs'
 export const PROJECT_FIELDS = [
-  'commerce', 'trash', 'recipes', 'delivery', 'exportPreferences', 'workflow', 'industryScene', 'selectedPromptReference', 'processingScope', 'subjectRegionMap',
+  'boards', 'assetLibrary', 'commerce', 'workflowPresets', 'trash', 'recipes', 'delivery', 'exportPreferences', 'workflow', 'industryScene', 'selectedPromptReference', 'processingScope', 'subjectRegionMap',
   'subjectRuns', 'prompt', 'promptMode', 'size', 'customSizeDraft', 'quality', 'resultCount',
   'background', 'activeWorkspaceTab', 'batchFiles', 'selectedMap', 'referenceMap', 'maskMap',
   'feedbackMap', 'layersMap', 'spatialPinsMap', 'activeImageId', 'activeResultId', 'activeOriginalInputId', 'history',
@@ -51,7 +54,10 @@ export function sanitizeWorkspace(input = {}) {
   for(const run of Object.values(input.subjectRuns || {})) for(const outcome of Object.values(run.outcomes || {})) {
     if(outcome.attempts!==undefined && (!Array.isArray(outcome.attempts) || outcome.attempts.some(attempt=>!attempt || typeof attempt.id!=='string')))throw new Error('项目尝试记录格式无效。')
   }
+  if (input.boards !== undefined) validateBoards(input.boards)
+  if (input.assetLibrary !== undefined) validateLibrary(input.assetLibrary)
   if (input.commerce !== undefined) validateCommerce(input.commerce)
+  if (input.workflowPresets !== undefined) validateWorkflowPresets(input.workflowPresets)
   const result = { schemaVersion: 1 }
   for (const field of PROJECT_FIELDS) if (input[field] !== undefined) result[field] = safeClone(input[field])
   // Mobile <=1.5.2 kept text layers inline. Explicitly cleared Pro layers must stay empty.

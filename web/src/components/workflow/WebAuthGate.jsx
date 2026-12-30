@@ -4,6 +4,7 @@ import { resolveEffectiveBrandAssets } from '../../../shared/brand-logo.mjs'
 
 export default function WebAuthGate({
   initialized = true,
+  operations = false,
   studioMode = 'web',
   otpChannels = null,
   forcePasswordChange = false,
@@ -26,7 +27,7 @@ export default function WebAuthGate({
   const logoSrc = resolvedBrand.logoUrl
 
   // Auth tabs: when uninitialized, default to 'password' so Founder explicitly sets Owner credentials (or switches to OTP in SaaS mode)
-  const [authTab, setAuthTab] = useState(() => (!initialized ? 'password' : (isSaas && otpEnabled ? 'otp' : 'password')))
+  const [authTab, setAuthTab] = useState(() => (initialized && !operations && isSaas && otpEnabled ? 'otp' : 'password'))
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -332,6 +333,7 @@ export default function WebAuthGate({
           <img src={logoSrc} alt="" className="web-auth-logo" aria-hidden="true" />
           <h2>{initialized ? brandTitle : '创建超级管理员'}</h2>
           {!initialized && <p>首次启动初始化</p>}
+          {initialized && operations && <p>运营后台 · 请使用初始化时的管理员账号。新注册的个人账号没有运营权限。</p>}
         </header>
 
         {inviteInfo && (
@@ -399,6 +401,7 @@ export default function WebAuthGate({
 
         {(initialized || isSaas) && otpEnabled && authTab === 'otp' && (
           <form onSubmit={handleVerifyOtp}>
+            {otpChannels?.sandboxMode && <small role="status">测试环境 · 验证码可在本页填入，不能用于验证真实邮箱或手机归属。</small>}
             <label>
               {otpLabelText}
               <div className="otp-input-row">

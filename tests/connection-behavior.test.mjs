@@ -11,6 +11,11 @@ test('connection switching preserves incompatible settings and reports each acti
   assert.equal(outputCompatibilityErrors('gpt-image-2.5-sunburst',settings).length,0)
   assert.equal(outputCompatibilityErrors('gpt-image-2',settings).length,2)
   assert.equal(outputCompatibilityErrors('gpt-image-1.5',settings).length,2)
+  for (const model of ['gpt-image-2', 'gpt-image-1.5']) {
+    const guidance = outputCompatibilityErrors(model,settings).join(' ')
+    assert.doesNotMatch(guidance,/模型|切换连接/)
+    assert.match(guidance,/请选择/)
+  }
   assert.deepEqual(settings,copy)
 })
 test('supported output parameters need no confirmation even on a different model',()=>{

@@ -180,9 +180,9 @@ export function RateCardModal({ onClose, onSaved }) {
   )
 }
 
-// Quiet Top-Bar Micro-Pill:
+// Share one usage breakdown between the generation dock and the account menu.
 // - Strictly Credits-only (`算力点`) for all non-Founder roles! Only Platform Founder / Local Desktop (`summary.canViewUsd === true`) sees USD when no SaaS wallet is active.
-export function TodayStatusBadge({ summary, canEditRateCard = false, onOpenRateCard, onOpenBilling }) {
+export function TodayStatusBadge({ summary, closeMenu, canEditRateCard = false, onOpenRateCard, onOpenBilling }) {
   const hasSaaSWallet = summary?.workspaceBalanceMicros !== undefined
   const showUsd = Boolean(summary?.canViewUsd)
   const balanceMicros = Number(summary?.workspaceBalanceMicros || 0)
@@ -199,61 +199,62 @@ export function TodayStatusBadge({ summary, canEditRateCard = false, onOpenRateC
 
   const fmtMetric = (micros) => (showUsd ? formatUsdFromMicros(micros) : formatCreditsFromMicros(micros))
 
-  const pillLabel = hasSaaSWallet
-    ? (lowBalance
-        ? `⚡ 余 ${formatCreditsFromMicros(balanceMicros)} · 续充`
-        : `⚡ ${formatCreditsFromMicros(balanceMicros)}`)
+  const label = hasSaaSWallet
+    ? `${lowBalance ? '余额偏低 · 余' : '可用'} ${formatCreditsFromMicros(balanceMicros, '点')}`
     : `今日 ${imageCount} 张 · ${fmtMetric(todayMicros)}`
-
-  return (
-    <ToolbarMenu
-      ariaLabel={hasSaaSWallet ? '算力余额与消费明细' : '今日用量与单价设置'}
-      align="right"
-      className={`today-topbar-pill ${nearBudget ? 'near-limit' : ''}`}
-      popoverClassName="today-popover-panel"
-      label={pillLabel}
-    >
-      {(close) => (
-        <>
-          <span className="popover-heading">{hasSaaSWallet ? '算力账户与今日消耗' : '今日算力消耗'}</span>
-          {hasSaaSWallet ? (
-            <div className="connection-history-note" style={{ margin: '2px 6px 6px' }}>
-              <strong>可用余额：⚡ {formatCreditsFromMicros(balanceMicros)}</strong>
-              <small>
-                赠送 {formatCreditsFromMicros(summary?.promoCreditsMicros || 0, '点')}
-                {' · '}月度 {formatCreditsFromMicros(summary?.monthlyCreditsMicros || 0, '点')}
-                {' · '}永久 {formatCreditsFromMicros(summary?.topupCreditsMicros || 0, '点')}
-              </small>
-              <small>
-                今日已出图 {imageCount} 张（消耗 {formatCreditsFromMicros(todayMicros)}）
-                {summary?.reservedMicros > 0 && ` · 处理中预留 ${formatCreditsFromMicros(summary.reservedMicros)}`}
-              </small>
-            </div>
-          ) : (
-            <div className="connection-history-note" style={{ margin: '2px 6px 6px' }}>
-              <strong>今日已生成 {imageCount} 张 · {fmtMetric(todayMicros)}</strong>
-              <small>
-                完成请求 {summary?.completedCount || 0} 次 · 单笔峰值 {fmtMetric(summary?.maxSinglePeakMicros || 0)}
-              </small>
-              <small>
-                当月累计 {fmtMetric(summary?.monthMicros || 0)}
-                {dailyBudget > 0 ? ` · 日预算已用 ${Math.round(budgetRatio * 100)}%` : ''}
-              </small>
-            </div>
-          )}
-          {(onOpenBilling || canEditRateCard) && <div className="popover-divider" />}
-          {onOpenBilling && (
-            <button type="button" onClick={() => { close(); onOpenBilling() }}>
-              查看充值与消费账单明细…
-            </button>
-          )}
-          {canEditRateCard && onOpenRateCard && (
-            <button type="button" onClick={() => { close(); onOpenRateCard() }}>
-              模型算力定价设置…
-            </button>
-          )}
-        </>
+  const title = hasSaaSWallet ? '算力余额与消费明细' : '今日用量与单价设置'
+  const className = `usage-link${nearBudget ? ' near-limit' : ''}`
+  const breakdown = close => (
+    <>
+      <span className="popover-heading">{hasSaaSWallet ? '算力账户与今日消耗' : '今日算力消耗'}</span>
+      {hasSaaSWallet ? (
+        <div className="connection-history-note" style={{ margin: '2px 6px 6px' }}>
+          <strong>可用余额：⚡ {formatCreditsFromMicros(balanceMicros)}</strong>
+          <small>
+            赠送 {formatCreditsFromMicros(summary?.promoCreditsMicros || 0, '点')}
+            {' · '}月度 {formatCreditsFromMicros(summary?.monthlyCreditsMicros || 0, '点')}
+            {' · '}永久 {formatCreditsFromMicros(summary?.topupCreditsMicros || 0, '点')}
+          </small>
+          <small>
+            今日已出图 {imageCount} 张（消耗 {formatCreditsFromMicros(todayMicros)}）
+            {summary?.reservedMicros > 0 && ` · 处理中预留 ${formatCreditsFromMicros(summary.reservedMicros)}`}
+          </small>
+        </div>
+      ) : (
+        <div className="connection-history-note" style={{ margin: '2px 6px 6px' }}>
+          <strong>今日已生成 {imageCount} 张 · {fmtMetric(todayMicros)}</strong>
+          <small>
+            完成请求 {summary?.completedCount || 0} 次 · 单笔峰值 {fmtMetric(summary?.maxSinglePeakMicros || 0)}
+          </small>
+          <small>
+            当月累计 {fmtMetric(summary?.monthMicros || 0)}
+            {dailyBudget > 0 ? ` · 日预算已用 ${Math.round(budgetRatio * 100)}%` : ''}
+          </small>
+        </div>
       )}
+      {(onOpenBilling || canEditRateCard) && <div className="popover-divider" />}
+      {onOpenBilling && (
+        <button type="button" onClick={() => { close(); onOpenBilling() }}>
+          查看充值与消费账单明细…
+        </button>
+      )}
+      {canEditRateCard && onOpenRateCard && (
+        <button type="button" onClick={() => { close(); onOpenRateCard() }}>
+          模型算力定价设置…
+        </button>
+      )}
+    </>
+  )
+  if (closeMenu) return (
+    <details className="account-usage">
+      <summary className={className}>{label}</summary>
+      {breakdown(closeMenu)}
+    </details>
+  )
+  return (
+    <ToolbarMenu ariaLabel={title} title={title} align="left" className={className} popoverClassName="today-popover-panel"
+      label={<span>{label}</span>}>
+      {breakdown}
     </ToolbarMenu>
   )
 }

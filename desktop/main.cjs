@@ -236,6 +236,11 @@ ipcMain.handle('projects:busy', async (event,value) => {assertSender(event);work
 ipcMain.handle('library:read', async event => {assertSender(event);return projects.library()})
 ipcMain.handle('library:update', async (event,command) => {assertSender(event);return projects.updateLibrary(command)})
 ipcMain.handle('projects:load', async (event, id) => { assertSender(event); return projects.load(id) })
+ipcMain.handle('projects:search', async (event, id, query) => { assertSender(event); return projects.search(id,query) })
+ipcMain.handle('projects:file', async (event, id, kind, hash, bytes) => {
+  assertSender(event)
+  return projects.file(id,kind,hash,bytes)
+})
 ipcMain.handle('projects:save', async (event, record) => { assertSender(event); return projects.save(record) })
 ipcMain.handle('projects:ready', async (event) => { assertSender(event); rendererReady = true })
 ipcMain.handle('projects:close-ready', async (event, ok) => {

@@ -45,7 +45,7 @@ function manual(p, goal, intent, core) {
       })),
   }
 }
-export default function Storyboard({ order: c, item: p, status, configure, disabled, guard, save }) {
+export default function Storyboard({ brand, order: c, item: p, status, configure, disabled, guard, save }) {
   const decide = useConfirm()
   const [goal, setGoal] = useState(p.direction?.goal || goals[0]),
     [intent, setIntent] = useState(p.direction?.intent || ''),
@@ -80,14 +80,14 @@ export default function Storyboard({ order: c, item: p, status, configure, disab
         title: '识别并策划整套',
         subtitle: status.model,
         submit: '开始策划',
-        message: `发送本款全部 ${p.photos.length} 张参考图缩略图、商品资料、目标和渠道要求给视觉模型？调用 1 次，可能单独计费，不会生图。`,
+        message: `发送本款全部 ${p.photos.length} 张参考图缩略图、商品资料、目标和渠道要求${brand ? '及项目品牌规范：' + brand : ''}给视觉模型？调用 1 次，可能单独计费，不会生图。`,
       }))
     )
       return
     guard(async () => {
       setLoading(true)
       try {
-        propose({ ...(await storyboard(c, p, goal, intent)), source: 'vision' })
+        propose({ ...(await storyboard(c, p, goal, intent, brand)), source: 'vision' })
       } finally {
         setLoading(false)
       }
@@ -126,7 +126,7 @@ export default function Storyboard({ order: c, item: p, status, configure, disab
   return (
     <details className="cm-board">
       <summary>
-        <strong>AI 视觉总监</strong>
+        <strong>{status?.restricted ? '分镜模板' : 'AI 视觉总监'}</strong>
         <span>
           {p.direction
             ? `${p.direction.source === 'vision' ? 'AI' : '手动'}分镜 · ${p.direction.goal.split(' · ')[0]}`
@@ -176,9 +176,11 @@ export default function Storyboard({ order: c, item: p, status, configure, disab
           />
         </label>
         <div className="cm-actions">
-          <button className="cm-primary" disabled={disabled || !status?.available} onClick={plan}>
-            {loading ? '正在分析商品…' : '识别并策划整套'}
-          </button>
+          {!status?.restricted && (
+            <button className="cm-primary" disabled={disabled || !status?.available} onClick={plan}>
+              {loading ? '正在分析商品…' : '识别并策划整套'}
+            </button>
+          )}
           <button disabled={disabled} onClick={() => propose(manual(p, goal, intent, coreShoePlan(c, p)))}>
             使用手动模板
           </button>
@@ -186,33 +188,29 @@ export default function Storyboard({ order: c, item: p, status, configure, disab
             {status?.available
               ? `本款 ${p.photos.length} 张参考图 · 1 次视觉调用，另计费`
               : !status
-                ? '检查视觉配置…'
+                ? '正在检查策划服务…'
                 : status.restricted
-                  ? '当前账号未开放视觉服务'
-                  : status.error
-                    ? '无法读取视觉配置'
-                    : '未配置独立视觉服务 · 手动模板不外发图片'}
+                  ? '手动模板不会外发图片，可逐张调整分镜。'
+                  : 'AI 策划暂不可用 · 手动模板不外发图片'}
           </small>
         </div>
-        <div className="cm-vision-connection">
-          <div>
-            <b>{status?.available ? status.model || '已配置视觉模型' : '多模态识别'}</b>
-            <small>
-              {status?.reviewModel
-                ? `审核 · ${status.reviewModel}`
-                : status?.available
-                  ? '识别、策划与审核共用'
-                  : '独立于生图模型'}
-            </small>
-          </div>
-          {configure ? (
+        {configure && (
+          <div className="cm-vision-connection">
+            <div>
+              <b>{status?.available ? status.model || '已配置视觉模型' : '多模态识别'}</b>
+              <small>
+                {status?.error ? '无法读取视觉配置' : status?.reviewModel
+                  ? `审核 · ${status.reviewModel}`
+                  : status?.available
+                    ? '识别、策划与审核共用'
+                    : '独立于生图模型'}
+              </small>
+            </div>
             <button disabled={disabled} onClick={configure}>
               多模态识别设置
             </button>
-          ) : (
-            <small>请联系平台管理员</small>
-          )}
-        </div>
+          </div>
+        )}
         {board && (
           <>
             <div className="cm-strategy">

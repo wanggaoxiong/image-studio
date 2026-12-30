@@ -1,3 +1,4 @@
+import {collectFile,storeFile,loadFile,assertProjectFileAccess} from './lib/project-files.mjs'
 import { visionSettings } from './lib/vision-config.mjs'
 import { adviseCommerce } from './lib/commerce-director.mjs'
 import { dispatchCommerceBatch } from './lib/commerce-batch.mjs'
@@ -42,6 +43,7 @@ const { endpointIdentity } = await import(new URL('connection-groups.mjs', share
 const { PROVIDERS, listModels, normalizeCustomModelDefinition, sanitizeExtraParams } = await import(new URL('provider-registry.mjs', sharedDir).href)
 const { estimateTaskCost } = await import(new URL('finops-estimator.mjs', sharedDir).href)
 const { defaultRules, cleanRules } = await import(new URL('commerce.mjs', sharedDir).href)
+const { projectHits } = await import(new URL('asset-library.mjs', sharedDir).href)
 const { sanitizeWorkspace } = await import(new URL('project-schema.mjs', sharedDir).href)
 const { compileLayeredSceneSpec } = await import(new URL('layered-canvas.mjs', sharedDir).href)
 const { resolveEffectiveBrandAssets, resolveBrandFaviconSvgString } = await import(new URL('brand-logo.mjs', sharedDir).href)
@@ -1113,7 +1115,7 @@ function detectClientDevice(userAgent = '', explicitDevice = '') {
     : 'desktop'
 }
 
-async function collectVmCapacityTelemetry() {
+async function collectVmCapacityTelemetry(traces24h) {
   const cpuCores = Math.max(1, os.cpus()?.length || 1)
   const [load1m = 0, load5m = 0, load15m = 0] = os.loadavg ? os.loadavg() : [0, 0, 0]
   const cpuLoadPct = Math.min(100, Math.round((load1m / cpuCores) * 100))
@@ -1140,7 +1142,6 @@ async function collectVmCapacityTelemetry() {
     } catch {}
   }
 
-  const traces24h = studioDb.queryRequestTraces({ limit: 5 }).stats24h || {}
   const rate429 = Number(traces24h.rateLimit429Count || 0)
   const queueDepth = pendingJobWaiters.length
   const saturationPct = Math.round((activeRunningJobs / Math.max(1, maxConcurrentJobs)) * 100)
@@ -2278,17 +2279,46 @@ async function handleRequest(request, response) {
       sendJson(response,202,result); return
     }
 
+    if (isAuthMode && requestPathname==='/api/project-files' && ['POST','GET'].includes(request.method)) {
+      const kind=parsedUrl.searchParams.get('kind'), pid=parsedUrl.searchParams.get('project')
+      const writing=request.method==='POST'
+      if(writing) authRbac.assertPermission(webAuth,'project:write')
+      const wsId=isSaasMode?webAuth.activeWorkspace?.id:''
+      if(isSaasMode&&!wsId)throw Object.assign(Error('请选择工作空间'),{status:403})
+      const load=()=>{
+        const project=authRbac.loadWebProject(webAuth.user.id,pid,wsId)
+        assertProjectFileAccess(project,isSaasMode?webAuth.activeWorkspace.memberRole:webAuth.user.role,kind,writing)
+        return project
+      }
+      const project=load()
+      if(writing){
+        const bytes=await collectFile(request,kind)
+        sendJson(response,200,storeFile(studioDb.coreDb,load(),kind,bytes));return
+      }
+      const bytes=loadFile(studioDb.coreDb,project,kind,parsedUrl.searchParams.get('hash'))
+      response.writeHead(200,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'application/octet-stream','Content-Disposition':'attachment','Content-Length':bytes.length})
+      response.end(bytes);return
+    }
+
     // 10. Tenant-Isolated & Blob-Externalized Web Projects (`/api/web-projects*`)
     if (requestPathname.startsWith('/api/web-projects')) {
       const uid = webAuth?.user?.id || 'local'
       const wsId = isSaasMode ? (webAuth?.activeWorkspace?.id || '') : ''
+      if (isSaasMode && !wsId) throw Object.assign(Error('请选择工作空间'), {status:403})
       const blobNs = wsId || uid || 'local'
       const role = isSaasMode ? webAuth?.activeWorkspace?.memberRole : webAuth?.user?.role
-      const access = {role, audit:(entityId,meta)=>studioDb.recordBusinessEvent({traceId,actorId:uid,actorRole:role,
+      const access = {role, actor:webAuth?.user?.username, audit:(entityId,meta)=>studioDb.recordBusinessEvent({traceId,actorId:uid,actorRole:role,
         eventName:`commerce_${meta.type}`,entityId,meta})}
       if (request.method === 'GET' && requestPathname === '/api/web-projects') {
         const includeBytes = parsedUrl.searchParams.get('includeBytes') === '1'
         sendJson(response, 200, { projects: authRbac.listWebProjects(uid, includeBytes, wsId) }); return
+      }
+      if (request.method === 'POST' && requestPathname === '/api/web-projects/search') {
+        const {projectId, query} = await parseJsonBody(request)
+        if (typeof query !== 'string' || query.length > 160 || !query.trim()) throw Object.assign(Error('请输入有效的检索词'), {status:400})
+        const loaded = authRbac.loadWebProject(uid, projectId, wsId)
+        if (loaded.deletedAt) throw Object.assign(Error('项目已删除'), {status:404})
+        sendJson(response,200,{hits:projectHits(loaded.workspace,query.trim())}); return
       }
       if (request.method === 'GET' && requestPathname.startsWith('/api/web-projects/')) {
         const projectId = decodeURIComponent(requestPathname.slice('/api/web-projects/'.length))
@@ -2674,9 +2704,9 @@ async function handleRequest(request, response) {
       const jobs = studioDb.listPersistentJobs({
         userId: webAuth?.user?.id || 'local', workspaceId: isSaasMode ? webAuth?.activeWorkspace?.id || '' : '',
         projectId: parsedUrl.searchParams.get('projectId') || '', key: parsedUrl.searchParams.get('key') || '',
-        offset: parsedUrl.searchParams.get('offset'),
+        offset: parsedUrl.searchParams.get('offset'), status: parsedUrl.searchParams.get('status'), includeNext: true,
       })
-      sendJson(response, 200, { jobs })
+      sendJson(response, 200, { jobs: jobs.slice(0, 30), more: jobs.length > 30 })
       return
     }
     const stopJob = requestPathname.match(/^\/api\/jobs\/([^/]+)\/stop$/)
@@ -3079,7 +3109,9 @@ async function handleRequest(request, response) {
       if (requestPathname === '/api/admin/users' || requestPathname.startsWith('/api/admin/users/')) {
         if (isAuthMode) authRbac.assertPermission(webAuth, 'users:manage', { requirePlatformSuperadmin: isSaasMode })
         if (request.method === 'GET' && requestPathname === '/api/admin/users') {
-          sendJson(response, 200, { users: authRbac.listUsers() }); return
+          const paged = parsedUrl.searchParams.has('offset')
+          const users = authRbac.listUsers({ paged, search: parsedUrl.searchParams.get('q') || '', offset: parsedUrl.searchParams.get('offset') })
+          sendJson(response, 200, paged ? { users: users.slice(0, 20), more: users.length > 20 } : { users }); return
         }
         if (request.method === 'POST' && requestPathname === '/api/admin/users') {
           const body = await parseJsonBody(request)
@@ -3263,12 +3295,20 @@ async function handleRequest(request, response) {
         return
       }
 
+      if (requestPathname === '/api/admin/customers' && request.method === 'GET') {
+        sendJson(response, 200, studioDb.queryBusinessCustomers({
+          search: parsedUrl.searchParams.get('q') || '', offset: parsedUrl.searchParams.get('offset'),
+        }))
+        return
+      }
+
       if (requestPathname === '/api/admin/cockpit' && request.method === 'GET') {
-        const business = studioDb.getFounderBusinessCockpit()
-        const vmCapacity = await collectVmCapacityTelemetry()
+        const summary = parsedUrl.searchParams.get('summary') === '1'
+        const business = studioDb.getFounderBusinessCockpit(summary ? { limit: 20 } : {})
+        const traces = summary ? { stats24h: studioDb.traceStats24h() } : studioDb.queryRequestTraces({ limit: 30 })
+        const vmCapacity = await collectVmCapacityTelemetry(traces.stats24h)
         const runtimeConfig = await getRuntimeConfig()
         const upstreams = studioDb.listUpstreamGateways()
-        const traces = studioDb.queryRequestTraces({ limit: 30 })
         const tel24h = studioDb.queryFourLayerTelemetry({ windowHours: 24 })
         const matrix = computePricingMatrix()
         sendJson(response, 200, {
@@ -3404,7 +3444,11 @@ async function handleRequest(request, response) {
         const search = parsedUrl.searchParams.get('q') || ''
         const workspaceId = parsedUrl.searchParams.get('workspaceId') || ''
         const limit = Number(parsedUrl.searchParams.get('limit') || 60)
-        sendJson(response, 200, studioDb.queryRequestTraces({ category, search, workspaceId, limit }))
+        const beforeAt = parsedUrl.searchParams.get('beforeAt')
+        const beforeId = parsedUrl.searchParams.get('beforeId')
+        const days = Number(parsedUrl.searchParams.get('days'))
+        const includeStats = parsedUrl.searchParams.get('stats') !== '0'
+        sendJson(response, 200, studioDb.queryRequestTraces({ category, search, workspaceId, limit, beforeAt, beforeId, days, includeStats }))
         return
       }
 
@@ -3430,7 +3474,8 @@ async function handleRequest(request, response) {
       }
 
       if (requestPathname === '/api/admin/moderation/shares' && request.method === 'GET') {
-        sendJson(response, 200, { shares: studioDb.listFlaggedShares() }); return
+        const shares = studioDb.listFlaggedShares({ limit: 51, offset: parsedUrl.searchParams.get('offset') })
+        sendJson(response, 200, { shares: shares.slice(0, 50), more: shares.length > 50 }); return
       }
 
       if (requestPathname === '/api/admin/moderation/quarantine' && request.method === 'POST') {
@@ -3508,6 +3553,9 @@ async function handleRequest(request, response) {
           const items = ghRes.ok ? await ghRes.json() : []
           sendJson(response, 200, {
             ok: ghRes.ok,
+            error: ghRes.ok ? undefined : ghRes.status === 404 ? '未找到仓库或没有读取权限，请核对仓库名称及可见性。'
+              : [403, 429].includes(ghRes.status) ? `GitHub 拒绝访问或已限流（${ghRes.status}），请核对权限或稍后重试。`
+              : `GitHub 发布检查失败（HTTP ${ghRes.status}）`,
             repository: versionInfo.repository,
             releases: (Array.isArray(items) ? items : []).filter(rel => !rel.draft).map((rel) => ({
               tag: rel.tag_name,
@@ -3520,7 +3568,7 @@ async function handleRequest(request, response) {
             })),
           })
         } catch (err) {
-          sendJson(response, 200, { ok: false, releases: [], error: err.message })
+          sendJson(response, 200, { ok: false, releases: [], error: '无法连接 GitHub 发布服务，请检查服务端网络后再试。' })
         }
         return
       }

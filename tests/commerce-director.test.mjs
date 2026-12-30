@@ -154,3 +154,24 @@ test('Multi-view comparison: the last image is the candidate; a wrong angle over
   }
   assert.deepEqual(await adviseCommerce({ ...input, mode: 'storyboard', images: Array(8).fill(image) }, env), answer)
 })
+test('Asset intelligence: only validated tags and search conditions; zero images for search', async (t) => {
+  const payloads = []
+  let answer = { tags: ['绿色', '侧面', '绿色'], approved: true }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    payloads.push(JSON.parse(options.body))
+    return reply(answer)
+  })
+  assert.deepEqual(await adviseCommerce({ mode: 'tags', images: [image], description: '识别' }, env), {
+    tags: ['绿色', '侧面'],
+  })
+  const search = { mode: 'search', images: [], description: '找出已经定稿的绿色图片' }
+  answer = { tags: ['绿色'], filter: 'approved', unsafe: 'anything' }
+  assert.deepEqual(await adviseCommerce(search, env), { tags: ['绿色'], filter: 'approved' })
+  assert.deepEqual(payloads[1].messages[1].content, [{ type: 'text', text: search.description }])
+  await assert.rejects(adviseCommerce({ ...search, images: [image] }, env), { status: 400 })
+  answer.filter = 'trash'
+  await assert.rejects(adviseCommerce(search, env), { status: 422 })
+  answer = { tags: ['x'.repeat(41)] }
+  await assert.rejects(adviseCommerce({ mode: 'tags', images: [image], description: '识别' }, env), { status: 422 })
+  assert.equal(payloads.length, 4)
+})
