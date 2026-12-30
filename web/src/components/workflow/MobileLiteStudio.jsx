@@ -1,3 +1,4 @@
+import { isVisibleWork } from '../../../shared/creator-history.mjs'
 import { artworkLayers, mobileWorkspace, toggleApproval } from '../../artwork.mjs'
 import { resultSource } from '../../workflow.mjs'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
@@ -52,7 +53,8 @@ export default function MobileLiteStudio({
 }) {
   const brandName = brandLogo?.brandName?.trim() || 'Image Studio'
   const [history, setHistory] = useState(() => Array.isArray(initialWorkspace?.history) ? initialWorkspace.history : [])
-  const [activeIdx, setActiveIdx] = useState(() => Math.max(0, history.findIndex(x => x.id === initialWorkspace.activeResultId)))
+  const visibleWorks = useMemo(() => history.filter(isVisibleWork), [history])
+  const [activeIdx, setActiveIdx] = useState(() => Math.max(0, visibleWorks.findIndex(x => x.id === initialWorkspace.activeResultId)))
   const [layersMap, setLayersMap] = useState(() => initialWorkspace.layersMap || {})
   const [batchFiles, setBatchFiles] = useState(() => initialWorkspace.batchFiles || [])
   const [sourcePhoto, setSourcePhoto] = useState(() => {
@@ -85,7 +87,7 @@ export default function MobileLiteStudio({
   const maskCanvasRef = useRef(null)
   const drawingRef = useRef(false)
 
-  const activeEntry = history[activeIdx] || null
+  const activeEntry = visibleWorks[activeIdx] || null
   const activeLayers = artworkLayers(activeEntry, layersMap)
   const draft = useMemo(() => mobileWorkspace(initialWorkspace, {
     history, activeEntry, prompt, size: sizeOption, sceneId, layersMap, sourcePhoto, batchFiles,
@@ -396,11 +398,11 @@ export default function MobileLiteStudio({
               <button type="button" disabled={!!activeEntry?.archived} className="mobile-share-chip" onClick={() => setShareOpen(true)}>
                 分享审稿
               </button>
-              {(history.length > 1 || (activeIdx < 0 && history.length > 0)) && !touchMaskMode && (
+              {(visibleWorks.length > 1 || (activeIdx < 0 && visibleWorks.length > 0)) && !touchMaskMode && (
                 <div className="mobile-ver-stepper">
-                  <button type="button" aria-label="上一张结果" onClick={() => setActiveIdx((i) => (i - 1 + history.length) % history.length)}>◀</button>
-                  <span>{activeIdx + 1}/{history.length}</span>
-                  <button type="button" aria-label="下一张结果" onClick={() => setActiveIdx((i) => (i + 1) % history.length)}>▶</button>
+                  <button type="button" aria-label="上一张结果" onClick={() => setActiveIdx((i) => (i - 1 + visibleWorks.length) % visibleWorks.length)}>◀</button>
+                  <span>{activeIdx + 1}/{visibleWorks.length}</span>
+                  <button type="button" aria-label="下一张结果" onClick={() => setActiveIdx((i) => (i + 1) % visibleWorks.length)}>▶</button>
                 </div>
               )}
             </div>

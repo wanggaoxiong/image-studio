@@ -1982,11 +1982,13 @@ export function createStudioDatabases(dataDir, options = {}) {
   }
 
   // List only lightweight metadata. Never transfer result blobs until specifically requested.
-  function listPersistentJobs({ userId, workspaceId = '', projectId = '', key = '', offset = 0 }) {
+  function listPersistentJobs({ userId, workspaceId = '', projectId = '', key = '', offset = 0, status = '', includeNext = false }) {
     const filter = key ? 'idempotency_key = ?' : 'project_id = ?'
+    const params = !key && ['failed', 'succeeded'].includes(status) ? [status] : []
+    const stateFilter = params.length ? 'AND status = ?' : !key && status === 'active' ? `AND status IN ('running','queued')` : ''
     return coreDb.prepare(`SELECT id, project_id, idempotency_key, mode, status, stage, error_code, created_at, finished_at
-      FROM generation_jobs WHERE user_id = ? AND workspace_id = ? AND ${filter}
-      ORDER BY created_at DESC, id DESC LIMIT 30 OFFSET ?`).all(userId, workspaceId, key || projectId,
+      FROM generation_jobs WHERE user_id = ? AND workspace_id = ? AND ${filter} ${stateFilter}
+      ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(userId, workspaceId, key || projectId, ...params, includeNext ? 31 : 30,
         Math.max(0, Math.floor(Number(offset) || 0))).map(row => ({
           jobId: row.id, projectId: row.project_id, idempotencyKey: row.idempotency_key, mode: row.mode,
           status: row.status, stage: row.stage, errorCode: row.error_code, createdAt: row.created_at, finishedAt: row.finished_at,
@@ -2640,7 +2642,7 @@ export function createStudioDatabases(dataDir, options = {}) {
     } catch { /* non-blocking telemetry */ }
   }
 
-  function queryRequestTraces({ category = '', search = '', workspaceId = '', limit = 60 } = {}) {
+  function queryRequestTraces({ category = '', search = '', workspaceId = '', limit = 60, beforeAt = '', beforeId = '', days = 0, includeStats = true } = {}) {
     const safeLimit = Math.max(5, Math.min(200, Math.round(Number(limit) || 60)))
     const clauses = ['1 = 1']
     const args = []
@@ -2660,7 +2662,15 @@ export function createStudioDatabases(dataDir, options = {}) {
       const pat = `%${q}%`
       args.push(pat, pat, pat, pat, pat, pat)
     }
-    args.push(safeLimit)
+    if ([1, 7, 30].includes(days)) {
+      clauses.push('AND created_at >= ?')
+      args.push(new Date(Date.now() - days * 86400_000).toISOString())
+    }
+    if (beforeAt && beforeId) {
+      clauses.push('AND (created_at, trace_id) < (?, ?)')
+      args.push(beforeAt, beforeId)
+    }
+    args.push(safeLimit + 1)
 
     const items = telemetryDb.prepare(`
       SELECT trace_id AS traceId, workspace_id AS workspaceId, workspace_name AS workspaceName,
@@ -2673,12 +2683,19 @@ export function createStudioDatabases(dataDir, options = {}) {
              client_device AS clientDevice, created_at AS createdAt
       FROM telemetry_request_traces
       WHERE ${clauses.join(' ')}
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, trace_id DESC
       LIMIT ?
     `).all(...args)
+    const more = items.length > safeLimit
+    if (more) items.pop()
+    const next = more ? { beforeAt: items.at(-1).createdAt, beforeId: items.at(-1).traceId } : null
 
+    return includeStats ? { items, stats24h: traceStats24h(), next } : { items, next }
+  }
+
+  function traceStats24h() {
     const since24h = new Date(Date.now() - 24 * 3600_000).toISOString()
-    const stats24h = telemetryDb.prepare(`
+    return telemetryDb.prepare(`
       SELECT
         COUNT(*) AS totalTraces,
         COUNT(*) FILTER (WHERE status_category = 'ok') AS okCount,
@@ -2693,8 +2710,6 @@ export function createStudioDatabases(dataDir, options = {}) {
       FROM telemetry_request_traces
       WHERE created_at >= ?
     `).get(since24h)
-
-    return { items, stats24h }
   }
 
   // --- Solo-Founder Single-Book Business Cockpit & Renewal Radar ---

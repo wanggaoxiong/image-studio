@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react'
 import WorkflowModal from './WorkflowModal.jsx'
 import { RateCardModal } from './TodayStatusStrip.jsx'
 import { apiFetch } from '../../api.js'
-import { formatCreditsFromMicros, formatUsdFromMicros, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
+import { formatCreditsFromMicros, formatUsdFromMicros, imagePriceFactors, singleImageEstimateMicros } from '../../../shared/finops-estimator.mjs'
 import { resolveComparisonOptions } from '../../../shared/model-capabilities.mjs'
-import { estimateGeneration, requestQuote } from '../../generationReceipt.mjs'
+import { estimateGeneration, quoteReady, requestQuote } from '../../generationReceipt.mjs'
 
 const GATEWAY_DRAWING_MODELS = [
   { model: 'gpt-image-2.5-flare', label: 'GPT-Image 2.5 Flare', badge: '高速低耗' },
@@ -20,6 +20,7 @@ const RUBRIC_DIMS = [
 ]
 
 export default function CompareArenaModal({
+  savedDraft, onDraft, remotePending = false,
   projectId = '',
   profiles = [],
   activeProfileId = '',
@@ -35,6 +36,8 @@ export default function CompareArenaModal({
   onAdoptWinner,
   onClose,
 }) {
+  const platform = pricing?.billingSource === 'platform' && !pricing.localModelId
+  const localEngine = Boolean(pricing?.localModelId)
   const [rateOverrides, setRateOverrides] = useState({})
   const [canEditRates, setCanEditRates] = useState(false)
   const [showUsdPricing, setShowUsdPricing] = useState(false)
@@ -53,6 +56,8 @@ export default function CompareArenaModal({
       }).catch(() => {})
     }
     fetchLatestRates()
+    // Refresh the workspace retail snapshot too, not just the operator's rate editor.
+    if (pricing && !localEngine) onGenerationSettled?.()
     apiFetch('/api/providers').then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (d?.customModels) setCustomModels(d.customModels)
     }).catch(() => {})
@@ -111,18 +116,23 @@ export default function CompareArenaModal({
     return items
   }, [activeProfileId, customModels, profiles, showUsdPricing])
 
-  const [selectedIds, setSelectedIds] = useState(() => candidateTargets.slice(0, Math.min(2, candidateTargets.length)).map((t) => t.id))
+  const [selectedIds, setSelectedIds] = useState(() => savedDraft?.selectedIds || candidateTargets.slice(0, 2).map(t => t.id))
   useEffect(() => {
     setSelectedIds((prev) => {
       const valid = prev.filter((id) => candidateTargets.some((t) => t.id === id))
-      if (valid.length >= 2) return valid
+      if (valid.length || !prev.length) return valid.length === prev.length ? prev : valid
       return candidateTargets.slice(0, Math.min(2, candidateTargets.length)).map((t) => t.id)
     })
   }, [candidateTargets])
 
-  const [prompt, setPrompt] = useState(initialPrompt)
+  const [prompt, setPrompt] = useState(savedDraft?.prompt ?? initialPrompt)
   const [useInputImage, setUseInputImage] = useState(Boolean(activeImage?.preview))
-  const [blindMode, setBlindMode] = useState(true)
+  const [blindMode, setBlindMode] = useState(savedDraft?.blindMode ?? true)
+  function close() {
+    // Carry only text and model choices through a deferred editor remount.
+    onDraft?.(remotePending ? { projectId, prompt, selectedIds, blindMode } : null)
+    onClose?.()
+  }
   const [revealed, setRevealed] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
@@ -149,9 +159,14 @@ export default function CompareArenaModal({
     ...resolveComparisonOptions(t.capabilityModel || t.model, { size, quality, background }, customModels),
   })
   const requests = chosenTargets.map(slotRequest)
-  const preflight = estimateGeneration(pricing, requests, rateOverrides)
+  const preflight = quoteReady(pricing) ? estimateGeneration(pricing, requests, rateOverrides) : null
+  const revision = platform && preflight ? pricing.ratesRevision : null
+  const [seenRevision, setSeenRevision] = useState(revision)
+  useEffect(() => { if (seenRevision == null && revision != null) setSeenRevision(revision) }, [revision, seenRevision])
+  const quoteChanged = revision != null && seenRevision != null && revision !== seenRevision
   const completed = results.filter(r => r.status === 'succeeded' && r.image?.dataUrl)
-  const charged = completed.reduce((sum, r) => sum + (r.cost?.chargedMicros || 0), 0)
+  const billed = completed.filter(r => r.cost?.billingSource === 'platform')
+  const charged = billed.every(r => Number.isSafeInteger(r.cost.chargedMicros)) ? billed.reduce((sum, r) => sum + r.cost.chargedMicros, 0) : null
 
   function setDimScore(slotId, dimKey, val) {
     setScoresMap((curr) => {
@@ -188,6 +203,7 @@ export default function CompareArenaModal({
   }
 
   async function runArena() {
+    if (localEngine || remotePending || running || quoteChanged) return
     if (!preflight) {
       onGenerationSettled?.()
       setError('尚未获取报价，请核对算力后再提交。')
@@ -264,7 +280,7 @@ export default function CompareArenaModal({
   }
 
   return (
-    <WorkflowModal label="多模型并行对比评测台" busy={running} onClose={onClose}>
+    <WorkflowModal label="多模型并行对比评测台" busy={running} onClose={close}>
       <section className="workflow-dialog arena-v2-dialog">
         <header className="td-modal-header">
           <div>
@@ -277,19 +293,26 @@ export default function CompareArenaModal({
                 单价
               </button>
             )}
-            <button type="button" className="td-close-btn" aria-label="关闭" disabled={running} onClick={onClose}>×</button>
+            <button type="button" className="td-close-btn" aria-label="关闭" disabled={running} onClick={close}>×</button>
           </div>
         </header>
 
         <div className="arena-v2-setup">
+          {remotePending && <div className="td-alert" role="alert">其他窗口已保存新版。关闭后核对项目，重新打开横评可继续本次草稿。</div>}
+          {quoteChanged && <div className="td-alert" role="alert">单价已更新，请核对各模型的最新报价。 <button type="button" onClick={() => setSeenRevision(revision)}>确认最新报价</button></div>}
+          {!preflight && !localEngine && <button type="button" onClick={onGenerationSettled}>重新获取报价</button>}
+          {!candidateTargets.length && !localEngine && <p role="status">还没有可对比的模型，请先检查连接设置。</p>}
           <div className="arena-model-matrix" role="group" aria-label="可调度画图模型列表">
             {candidateTargets.map((item) => {
               const checked = selectedIds.includes(item.id)
-              const estUnit = singleImageEstimateMicros({
-                ...slotRequest(item),
+              const request = slotRequest(item)
+              const inputs = {
+                ...request,
                 rateOverrides: pricing?.retailRates || rateOverrides,
                 customPricingMicros: pricing?.defaultRetailMicros,
-              })
+              }
+              const { base, qBps, rBps } = imagePriceFactors(inputs)
+              const estUnit = platform && preflight ? requestQuote(pricing, request).expectedMaxTotalMicros : singleImageEstimateMicros(inputs)
               return (
                 <button
                   key={item.id}
@@ -306,15 +329,25 @@ export default function CompareArenaModal({
                   <div className="arena-model-card-meta">
                     <small>{item.subLabel}</small>
                     <span className="arena-price-tag">
-                      {!preflight ? '等待报价' : pricing?.billingSource === 'byok' ? '自备密钥'
+                      {localEngine ? '本机引擎不可横评' : !preflight ? '等待报价' : pricing?.billingSource === 'byok' ? '自备密钥'
                         : showUsdPricing ? `${formatUsdFromMicros(estUnit)}/张` : `${formatCreditsFromMicros(estUnit, '算力点')}/张`}
                     </span>
                   </div>
+                  {platform && preflight && (
+                    <small className="arena-quote-detail">
+                      {request.size.replace('x', '×')} · {request.quality}{(request.size !== size || request.quality !== quality || request.background !== background) && ` · 已适配${request.background !== background ? '不透明背景' : ''}`} · {formatCreditsFromMicros(base, '点')} × {qBps / 10000} × {rBps / 10000}
+                    </small>
+                  )}
                 </button>
               )
             })}
           </div>
 
+          {platform && preflight && <small className="arena-quote-detail">
+            单价按基础点数 × 质量倍率 × 尺寸倍率计算。每个模型出 1 张，按实际交付扣点，失败不扣。参数不支持时以卡片所示规格为准。
+          </small>}
+          {!localEngine && pricing?.billingSource === 'byok' && <small className="arena-quote-detail">使用自备密钥，不扣平台算力点。供应商可能按实际用量收费。</small>}
+          {localEngine && <div role="alert">本机引擎不支持多模型对比，请先切换到云端模型。</div>}
           <div className="arena-prompt-box">
             <textarea
               rows={2}
@@ -355,12 +388,12 @@ export default function CompareArenaModal({
 
               <div className="arena-run-cluster">
                 <span className="arena-estimate-pill">
-                  共 {chosenTargets.length} 路 · {!preflight ? '等待报价' : preflight.label || `预估 ${showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}`}
+                  共 {chosenTargets.length} 路 · {chosenTargets.length < 2 ? '请选择至少两个模型' : !preflight ? '等待报价' : preflight.label || `预估 ${showUsdPricing ? preflight.totalFormatted : formatCreditsFromMicros(preflight.totalMicros)}`}
                 </span>
                 <button
                   type="button"
                   className={results.length > 0 ? 'secondary-btn' : 'primary-btn'}
-                  disabled={running || chosenTargets.length < 2}
+                  disabled={quoteChanged || remotePending || running || localEngine || !preflight || chosenTargets.length < 2}
                   onClick={runArena}
                 >
                   {running ? '并行生成中…' : `开始 ${chosenTargets.length} 模型横评`}
@@ -375,7 +408,7 @@ export default function CompareArenaModal({
         {completed.length > 0 && (
           <div className="td-alert ok" role="status" style={{ marginBottom: 8 }}>
             {completed.length < results.length ? '部分完成' : '✓ 对比完成'} · 已交付 {completed.length}/{results.length} 张
-            {completed.some(r => r.cost?.billingSource === 'platform') && ` · 实扣 ${formatCreditsFromMicros(charged, '点')}`}
+            {billed.length > 0 && (charged == null ? ' · 扣点待核对' : ` · 实扣 ${formatCreditsFromMicros(charged, '点')}`)}
             {' · '}可在版本历史查看成功项。
           </div>
         )}
@@ -401,7 +434,7 @@ export default function CompareArenaModal({
                       <span>{(item.latencyMs / 1000).toFixed(1)}s</span>
                       {item.cost && (
                         <span>
-                          {item.cost.billingSource === 'byok' ? '不扣平台算力' : showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
+                          {item.cost.billingSource === 'byok' ? '不扣平台算力' : item.cost.billingSource === 'platform' ? (Number.isSafeInteger(item.cost.chargedMicros) ? `实扣 ${formatCreditsFromMicros(item.cost.chargedMicros)}` : '扣点待核对') : showUsdPricing ? formatUsdFromMicros(item.cost.micros) : formatCreditsFromMicros(item.cost.micros)}
                           {showUsdPricing && item.cost.costSource === 'verified_usage' ? ' 实测' : ''}
                         </span>
                       )}
@@ -493,7 +526,7 @@ export default function CompareArenaModal({
                                 size: item.size,
                               })
                             }
-                            onClose?.()
+                            close()
                           }}
                         >
                           选为主图回工作台

@@ -2606,9 +2606,9 @@ async function handleRequest(request, response) {
       const jobs = studioDb.listPersistentJobs({
         userId: webAuth?.user?.id || 'local', workspaceId: isSaasMode ? webAuth?.activeWorkspace?.id || '' : '',
         projectId: parsedUrl.searchParams.get('projectId') || '', key: parsedUrl.searchParams.get('key') || '',
-        offset: parsedUrl.searchParams.get('offset'),
+        offset: parsedUrl.searchParams.get('offset'), status: parsedUrl.searchParams.get('status'), includeNext: true,
       })
-      sendJson(response, 200, { jobs })
+      sendJson(response, 200, { jobs: jobs.slice(0, 30), more: jobs.length > 30 })
       return
     }
     const stopJob = requestPathname.match(/^\/api\/jobs\/([^/]+)\/stop$/)
@@ -2859,6 +2859,7 @@ async function handleRequest(request, response) {
             model: prof.model,
             size: chosenSize,
             quality: chosenQuality,
+            background: plans[index].background,
             status: 'succeeded',
             latencyMs: Date.now() - startMs,
             image: outcome.images[0],
@@ -3318,7 +3319,11 @@ async function handleRequest(request, response) {
         const search = parsedUrl.searchParams.get('q') || ''
         const workspaceId = parsedUrl.searchParams.get('workspaceId') || ''
         const limit = Number(parsedUrl.searchParams.get('limit') || 60)
-        sendJson(response, 200, studioDb.queryRequestTraces({ category, search, workspaceId, limit }))
+        const beforeAt = parsedUrl.searchParams.get('beforeAt')
+        const beforeId = parsedUrl.searchParams.get('beforeId')
+        const days = Number(parsedUrl.searchParams.get('days'))
+        const includeStats = parsedUrl.searchParams.get('stats') !== '0'
+        sendJson(response, 200, studioDb.queryRequestTraces({ category, search, workspaceId, limit, beforeAt, beforeId, days, includeStats }))
         return
       }
 
@@ -3422,6 +3427,11 @@ async function handleRequest(request, response) {
           const items = ghRes.ok ? await ghRes.json() : []
           sendJson(response, 200, {
             ok: ghRes.ok,
+            error: ghRes.ok ? undefined : ghRes.status === 429 || ghRes.headers.get('x-ratelimit-remaining') === '0'
+              ? 'GitHub 请求次数已达上限，请稍后重试。'
+              : [401, 403, 404].includes(ghRes.status)
+                ? '无法访问发布仓库，请检查仓库地址和读取权限。'
+                : `GitHub 发布服务暂不可用（HTTP ${ghRes.status}）。`,
             repository: versionInfo.repository,
             releases: (Array.isArray(items) ? items : []).filter(rel => !rel.draft).map((rel) => ({
               tag: rel.tag_name,
@@ -3434,7 +3444,7 @@ async function handleRequest(request, response) {
             })),
           })
         } catch (err) {
-          sendJson(response, 200, { ok: false, releases: [], error: err.message })
+          sendJson(response, 200, { ok: false, releases: [], error: '无法连接 GitHub 发布服务，请检查服务器网络后重试。' })
         }
         return
       }

@@ -55,7 +55,7 @@ export function resolveModelBasePriceMicros(modelKey, customPricingMicros = null
   return MODEL_BASE_PRICE_MICROS[key] ?? 35_000
 }
 
-export function singleImageEstimateMicros({ model, capabilityModel, size = '1024x1024', quality = 'auto', customPricingMicros = null, rateOverrides = null }) {
+export function imagePriceFactors({ model, capabilityModel, size = '1024x1024', quality = 'auto', customPricingMicros = null, rateOverrides = null }) {
   const mKey = String(model || '').trim()
   const cKey = String(capabilityModel || model || '').trim()
   const overrideHit = rateOverrides && typeof rateOverrides === 'object'
@@ -64,6 +64,11 @@ export function singleImageEstimateMicros({ model, capabilityModel, size = '1024
   const base = resolveModelBasePriceMicros(overrideHit, customPricingMicros, rateOverrides)
   const qBps = QUALITY_MULTIPLIER_BPS[String(quality || 'auto').trim()] ?? 10000
   const rBps = resolutionTierBps(size)
+  return { base, qBps, rBps }
+}
+
+export function singleImageEstimateMicros(request) {
+  const { base, qBps, rBps } = imagePriceFactors(request)
   return Math.round((base * qBps * rBps) / (10000 * 10000))
 }
 

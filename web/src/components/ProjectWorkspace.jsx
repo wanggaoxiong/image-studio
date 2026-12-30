@@ -49,6 +49,9 @@ function readInitialTheme() {
   try { return localStorage.getItem('image-studio-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
 }
 export default function ProjectWorkspace() {
+  const [arenaDraft, setArenaDraft] = useState(null)
+  const [remotePending, setRemotePending] = useState(false)
+  const [jobFocus, setJobFocus] = useState(null)
   const [jobsOpen, setJobsOpen] = useState(false)
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [headerTarget,setHeaderTarget]=useState(null)
@@ -358,6 +361,8 @@ export default function ProjectWorkspace() {
     return task
   }, [activeStore, isViewerOnly, isWebTeamMode])
   const apply = useCallback((record, isRestored) => {
+    setRemotePending(false)
+    setArenaDraft(draft => draft?.projectId === record.id ? draft : null)
     const workspace = recoverWorkspace(record.workspace)
     latest.current = { ...record, workspace, sequence: 0, savedSequence: record.revision ? 0 : -1 }
     imageCache.current.clear()
@@ -543,9 +548,15 @@ export default function ProjectWorkspace() {
       if (workspace === current.workspace) return false
       if (current !== latest.current) throw new Error('项目已变更，请重新找回。')
       changed(workspace)
+      const pending = latest.current
+      try { await save() }
+      catch (cause) {
+        // Never autosave an invisible, failed recovery over the current editor.
+        if (latest.current === pending) latest.current = current
+        throw cause
+      }
       setProject(prev => ({ ...prev, workspace }))
       setEditorEpoch(n => n + 1)
-      await save()
       return true
     } finally { operationLock.current = false }
   }
@@ -718,7 +729,7 @@ export default function ProjectWorkspace() {
   }, [bootWorkspace])
 
   const purgeServiceWorkerAndReload = useCallback(async () => {
-    try { await save() } catch {}
+    try { await save() } catch { return }
     try {
       if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
         await new Promise((resolve) => {
@@ -729,6 +740,7 @@ export default function ProjectWorkspace() {
         })
       }
     } catch {}
+    if (busyRef.current || operationLock.current || latest.current?.sequence !== latest.current?.savedSequence || document.querySelector('[role="dialog"],dialog[open]')) return
     window.location.reload()
   }, [save])
 
@@ -787,8 +799,8 @@ export default function ProjectWorkspace() {
       ) {
         const activeTag = typeof document !== 'undefined' ? document.activeElement?.tagName : ''
         const isTyping = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)
-        const hasOpenModal = typeof document !== 'undefined' && Boolean(document.querySelector('.workflow-modal'))
-        const isCompletelyIdle = !busyRef.current && !operationLock.current && !isTyping && !hasOpenModal
+        const hasOpenModal = typeof document !== 'undefined' && Boolean(document.querySelector('[role="dialog"],dialog[open]'))
+        const isCompletelyIdle = !busyRef.current && !operationLock.current && !isTyping && !hasOpenModal && latest.current?.sequence === latest.current?.savedSequence
         if (isCompletelyIdle) {
           purgeServiceWorkerAndReload()
         } else {
@@ -847,66 +859,75 @@ export default function ProjectWorkspace() {
   const handleWebLogout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {})
     setProject(null)
+    setArenaDraft(null)
     setProjects([])
     setReady(false)
     setAuthInfo((curr) => (curr ? { ...curr, authenticated: false, user: null, activeWorkspace: null, product: null, brandSettings: null } : curr))
   }
 
-  // Cross-device updates must not replace a local edit made while a remote load was pending.
+  // apply() remounts the editor. Never discard dialog-local drafts (e.g. the arena
+  // prompt) on a background save, including when a dialog opens during a read.
   useEffect(() => {
-    if (!isWebTeamMode || !project?.id) return
-    let disposed = false
-    const checkRevision = async () => {
+    if (!project?.id) return
+    let disposed = false, observer, deferredRevision = 0, retry
+    const myId = typeof tabIdRef.current === 'function' ? (tabIdRef.current = tabIdRef.current()) : tabIdRef.current
+    const ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('image-studio-project-sync') : null
+    syncChannelRef.current = ch
+    const modalOpen = () => document.querySelector('[role="dialog"],dialog[open]')
+    function defer(revision) {
+      if (!modalOpen()) return false
+      if (revision) setRemotePending(true)
+      deferredRevision = Math.max(deferredRevision, revision)
+      if (!observer) {
+        observer = new MutationObserver(() => {
+          if (modalOpen()) return
+          observer.disconnect()
+          observer = null
+          setRemotePending(false)
+          const pending = deferredRevision
+          deferredRevision = 0
+          retry = setTimeout(() => checkRevision(pending), 0)
+        })
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
+      }
+      return true
+    }
+    async function checkRevision(revision = 0) {
       const cur = latest.current
-      if (!cur?.revision || document.hidden || operationLock.current || busyRef.current || document.querySelector('[role="dialog"]')) return
+      if (disposed || !cur?.revision || cur.id !== project.id || (revision && revision <= cur.revision)) return
+      const blocked = () => disposed || latest.current !== cur || defer(revision) || operationLock.current || busyRef.current
+      if (revision && blocked()) return
       try {
-        const remote = (await activeStore().list()).find(x => x.id === cur.id)
-        if (disposed || !remote || remote.deletedAt || remote.revision <= cur.revision || latest.current !== cur) return
+        const store = activeStore()
+        if (!revision) {
+          const remote = (await store.list()).find(x => x.id === cur.id)
+          if (!remote || remote.deletedAt || remote.revision <= cur.revision) return
+          revision = remote.revision
+          if (blocked()) return
+        }
         if (cur.savedSequence !== cur.sequence) { setError('项目已被更新，本机修改尚未合并。'); return }
-        const fresh = await activeStore().load(cur.id)
-        if (!disposed && !busyRef.current && !operationLock.current && latest.current === cur &&
-            !fresh.deletedAt && fresh.revision > cur.revision && cur.savedSequence === cur.sequence) apply(fresh, false)
+        const fresh = await store.load(cur.id)
+        if (!blocked() && !fresh.deletedAt && fresh.revision > cur.revision && cur.savedSequence === cur.sequence) apply(fresh, false)
       } catch { /* The next foreground or reconnect check will retry the read. */ }
     }
-    window.addEventListener('focus', checkRevision)
-    window.addEventListener('online', checkRevision)
-    document.addEventListener('visibilitychange', checkRevision)
+    if (ch) ch.onmessage = ({data}) => {
+      if (data?.tabId !== myId && data?.projectId === project.id && Number.isSafeInteger(data.revision)) checkRevision(data.revision)
+    }
+    const onWake = () => { if (isWebTeamMode && !document.hidden) checkRevision() }
+    window.addEventListener('focus', onWake)
+    window.addEventListener('online', onWake)
+    document.addEventListener('visibilitychange', onWake)
     return () => {
       disposed = true
-      window.removeEventListener('focus', checkRevision)
-      window.removeEventListener('online', checkRevision)
-      document.removeEventListener('visibilitychange', checkRevision)
+      observer?.disconnect()
+      clearTimeout(retry)
+      syncChannelRef.current = null
+      ch?.close()
+      window.removeEventListener('focus', onWake)
+      window.removeEventListener('online', onWake)
+      document.removeEventListener('visibilitychange', onWake)
     }
   }, [isWebTeamMode, project?.id, activeStore, apply])
-
-  // Cross-tab BroadcastChannel sync: idle tabs silently adopt fresh revisions so they never hit stale revision errors!
-  useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return
-    const myId = typeof tabIdRef.current === 'function' ? (tabIdRef.current = tabIdRef.current()) : tabIdRef.current
-    const ch = new BroadcastChannel('image-studio-project-sync')
-    syncChannelRef.current = ch
-    ch.onmessage = async (ev) => {
-      const msg = ev.data
-      if (!msg || msg.tabId === myId || !msg.projectId) return
-      if (busyRef.current || operationLock.current) return
-      const cur = latest.current
-      if (!cur || cur.id !== msg.projectId || msg.revision <= cur.revision) return
-      // Only auto-reload silently when this tab has no unsaved local changes
-      const hasUnsaved = cur.sequence > 0 && cur.savedSequence !== cur.sequence
-      if (!hasUnsaved) {
-        try {
-          const fresh = await activeStore().load(msg.projectId)
-          if (!fresh.deletedAt && latest.current === cur && !busyRef.current && !operationLock.current && fresh.revision > cur.revision) {
-            apply(fresh, false)
-          }
-        } catch {}
-      }
-    }
-    return () => {
-      syncChannelRef.current = null
-      ch.close()
-    }
-  }, [activeStore, apply])
 
   async function reloadLatestFromDisk() {
     if (!latest.current?.id || busyRef.current) return
@@ -1226,7 +1247,8 @@ export default function ProjectWorkspace() {
       )}
       {interrupted>0 && recoveryDetails && <div className="project-recovery-details"><strong>上次任务未收到完整结果</strong><p>成功结果已保留，不会自动重新发起请求。请在主体清单或队列查看中断项，确认后手动继续。云端可能仍已处理或计费。</p><button onClick={()=>setRecoveryDetails(false)}>收起说明</button></div>}
       {renaming && <WorkflowModal label="重命名项目" onClose={()=>setRenaming(false)}><section className="workflow-dialog rename-dialog"><header><h2>重命名项目</h2><button onClick={()=>setRenaming(false)}>取消重命名</button></header><form onSubmit={event=>{event.preventDefault();renameCurrent()}}><label>项目名称<input aria-label="项目名称" autoFocus maxLength={80} value={renameDraft} onChange={event=>setRenameDraft(event.target.value)}/></label><button className="primary-btn" disabled={!renameDraft.trim()} type="submit">保存名称</button></form></section></WorkflowModal>}
-      {jobsOpen && project && <CloudJobs local={!isWebTeamMode} key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
+      {jobsOpen && project && <CloudJobs local={!isWebTeamMode} workspace={latest.current?.workspace} readOnly={isViewerOnly}
+        onView={lite ? null : id => { setJobFocus({ id, projectId: project.id }); setJobsOpen(false) }} key={project.id} projectId={project.id} busy={busy} onRestore={restoreCloudJob}
         onSettled={refreshTodaySummary} onClose={() => setJobsOpen(false)} />}
       {project ? <div className={switching ? 'project-content switching' : 'project-content'}>
         {lite ? (
@@ -1250,7 +1272,7 @@ export default function ProjectWorkspace() {
             }
           />
         ) : (
-          <App
+          <App arenaDraft={arenaDraft?.projectId === project.id ? arenaDraft : null} onArenaDraft={setArenaDraft} jobFocus={jobFocus} onJobViewed={setJobFocus} remotePending={remotePending}
             product={product}
             headerTarget={headerTarget}
             pricing={isWebTeamMode || todaySummary?.localModelId ? todaySummary || {} : null}

@@ -50,7 +50,8 @@ export default function ServiceCenter({ onClose, onProduct }) {
     try {
       if (action === 'update') {
         const data = await serviceRequest('/api/admin/releases?force=1')
-        if (!data.ok) throw new Error('无法检查更新')
+        if (!data.ok) throw new Error(data.error || '无法检查更新')
+        if (!data.releases?.length) return setMessage('暂无可见的发布版本。')
         const [release] = availableReleases(data.releases, info.version, channel)
         if (!release) return setMessage('当前渠道未发现更高版本')
         if (window.confirm(`当前 v${info.version}，当前渠道可更新至 ${release.tag}。打开官方发布页手动更新？`)) {

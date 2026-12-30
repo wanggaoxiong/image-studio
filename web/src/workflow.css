@@ -619,7 +619,21 @@
 }
 
 
-.cloud-jobs.workflow-dialog { width:min(560px,94vw); overflow-y:auto; max-height:85dvh; }
+.cloud-jobs .job-results { overflow:auto; min-height:96px; }
+.cloud-jobs article > div { min-width:0; flex:1; overflow-wrap:anywhere; font-size:13px; }
+.cloud-jobs .job-thumb { width:64px; height:64px; flex:none; display:grid; place-items:center; padding:0; border-radius:8px; font-size:12px; color:var(--muted); background:var(--panel-2); }
+.cloud-jobs .job-thumb img { width:62px; height:62px; object-fit:contain; border-radius:7px; }
+.cloud-jobs .job-original { width:100%; max-height:42dvh; object-fit:contain; }
+.cloud-jobs p { font-size:13px; margin:0; }
+.arena-quote-detail { color: var(--muted); font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; }
 .cloud-jobs article { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-top:1px solid color-mix(in srgb,currentColor 14%,transparent); }
 .cloud-jobs small { display:block; opacity:.72; margin-top:4px; }
 .cloud-jobs button { flex-shrink:0; }
+.cloud-jobs.workflow-dialog { width:min(720px,94vw); display:flex; flex-direction:column; overflow-y:auto; max-height:85dvh; }
+.cloud-jobs .job-results { overscroll-behavior:contain; }
+.cloud-jobs article strong { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+@media (max-width: 560px) {
+  .cloud-jobs article { flex-wrap:wrap; gap:6px; }
+  .cloud-jobs article > div { flex-basis:calc(100% - 72px); }
+  .cloud-jobs article > div + button { margin-left:auto; }
+}

@@ -45,7 +45,13 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
   const [overview, setOverview] = useState(null)
   const [cockpit, setCockpit] = useState(null)
   const [tracesData, setTracesData] = useState({ items: [], stats24h: {} })
-  const [traceFilter, setTraceFilter] = useState({ category: '', q: '' })
+  const [traceFilter, setTraceFilter] = useState({ category: '', q: '', days: '7' })
+  const [tracePages, setTracePages] = useState([])
+  const [traceStatus, setTraceStatus] = useState('')
+  const filterTraces = patch => {
+    setTracePages([])
+    setTraceFilter(prev => ({ ...prev, ...patch }))
+  }
   const [releases, setReleases] = useState([])
   const [channel, setChannel] = useState('stable')
   const [releaseStatus, setReleaseStatus] = useState('')
@@ -132,7 +138,6 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       if (cpRes.ok) {
         const cp = await cpRes.json()
         setCockpit(cp)
-        if (cp.traces) setTracesData(cp.traces)
         if (cp.pricingMatrix) {
           const wDraft = {}
           const cDraft = {}
@@ -173,16 +178,24 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
     return () => clearInterval(pollTimer.current)
   }, [loadCockpitAndOverview])
 
-  const loadTraces = useCallback(async (filter = traceFilter) => {
-    const qs = new URLSearchParams()
-    if (filter.category) qs.set('category', filter.category)
-    if (filter.q.trim()) qs.set('q', filter.q.trim())
-    qs.set('limit', '80')
-    const res = await apiFetch(`/api/admin/traces?${qs.toString()}`).catch(() => null)
-    if (res?.ok) {
-      setTracesData(await res.json())
-    }
-  }, [traceFilter])
+  useEffect(() => {
+    if (tab !== 'sre') return
+    const controller = new AbortController()
+    const { signal } = controller
+    setTraceStatus('正在查询…')
+    const timer = setTimeout(async () => {
+      const query = new URLSearchParams({ ...traceFilter, ...tracePages.at(-1), limit: '30', stats: '0' })
+      try {
+        const response = await apiFetch(`/api/admin/traces?${query}`, { signal })
+        if (!response.ok) throw Error()
+        const data = await response.json()
+        if (!signal.aborted) { setTracesData(data); setTraceStatus('') }
+      } catch {
+        if (!signal.aborted) setTraceStatus('查询失败，请刷新后重试。')
+      }
+    }, 200)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [tab, traceFilter, tracePages, cockpit])
 
   const loadOtpSettings = useCallback(async () => {
     const res = await apiFetch('/api/admin/otp-settings').catch(() => null)
@@ -223,17 +236,17 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
       apiFetch('/api/admin/users').then((r) => r.json()).then((d) => setUsers(d.users || [])).catch(() => {})
     }
     if (tab === 'sre') {
-      loadTraces(traceFilter)
       apiFetch('/api/admin/moderation/shares').then((r) => r.json()).then((d) => setFlaggedShares(d.shares || [])).catch(() => {})
     }
-  }, [loadOtpSettings, loadTraces, tab, traceFilter])
+  }, [loadOtpSettings, tab])
 
   async function checkVersions() {
     setReleaseStatus('正在检查…')
     try {
       const data = await (await apiFetch('/api/admin/releases?force=1')).json()
-      if (!data.ok) throw Error('无法检查版本，请稍后重试')
-      setReleases(data.releases); setReleaseStatus('已检查')
+      if (!data.ok) throw Error(data.error || '无法检查版本，请核对更新服务和仓库权限。')
+      setReleases(data.releases || [])
+      setReleaseStatus(data.releases?.length ? '已检查' : '暂无可见的发布版本。草稿和仅有标签的版本不会显示。')
     } catch (e) { setReleases([]); setReleaseStatus(e.message) }
   }
 
@@ -854,7 +867,7 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
   const renewalRadar = cockpit?.business?.renewalRadar || []
   const vmCap = cockpit?.vmCapacity || null
   const upstreams = cockpit?.upstreams || []
-  const stats24h = tracesData?.stats24h || {}
+  const stats24h = cockpit?.traces?.stats24h || {}
   const totalGen24h = Math.max(0, Number(stats24h.totalTraces || 0) - Number(stats24h.voiceCount || 0))
   const okGen24h = Math.max(0, Number(stats24h.okCount || 0) - Number(stats24h.voiceOkCount || 0))
   const genSuccessPct = totalGen24h > 0 ? Math.round((okGen24h / totalGen24h) * 100) : 100
@@ -1506,10 +1519,14 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                     <p className="workflow-muted">依托 Azure Foundry 原生内容安全过滤，同时完整记录每笔请求的提示词摘要、模型节点、耗时与拦截原因备查。</p>
                   </div>
                   <div className="workflow-toolbar">
+                    <select aria-label="Trace 时间范围" value={traceFilter.days} onChange={e => filterTraces({ days: e.target.value })}>
+                      <option value="1">近 24 小时</option><option value="7">近 7 天</option>
+                      <option value="30">近 30 天</option><option value="0">全部时间</option>
+                    </select>
                     <select
                       aria-label="Trace 状态筛选"
                       value={traceFilter.category}
-                      onChange={(e) => setTraceFilter((f) => ({ ...f, category: e.target.value }))}
+                      onChange={(e) => filterTraces({ category: e.target.value })}
                     >
                       <option value="">全部请求状态</option>
                       <option value="rate_limit_429">仅看 429 并发限流</option>
@@ -1520,13 +1537,18 @@ export default function OwnerAdminConsole({ standalonePage = false, onClose, onL
                     <input
                       placeholder="搜 TraceID / 客户 / 提示词…"
                       value={traceFilter.q}
-                      onChange={(e) => setTraceFilter((f) => ({ ...f, q: e.target.value }))}
+                      onChange={(e) => filterTraces({ q: e.target.value })}
                       style={{ width: 190 }}
                     />
                   </div>
                 </div>
 
-                {(tracesData?.items || []).length === 0 ? (
+                <div className="workflow-toolbar">
+                  <button disabled={!!traceStatus || !tracePages.length} onClick={() => setTracePages(tracePages.slice(0,-1))}>上一页</button>
+                  <span>第 {tracePages.length + 1} 页</span>
+                  <button disabled={!!traceStatus || !tracesData?.next} onClick={() => setTracePages([...tracePages, tracesData.next])}>下一页</button>
+                </div>
+                {traceStatus ? <p role="status">{traceStatus}</p> : !tracesData?.items?.length ? (
                   <p className="workflow-muted">当前筛选条件下暂无请求 Trace 记录。</p>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>

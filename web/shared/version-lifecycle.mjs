@@ -1,7 +1,7 @@
 // Version Lineage DAG & 4-State Lifecycle Manager:
 // 1) working (Active Exploration DAG)
 // 2) starred (Approved Milestone — permanently exempt from clear/archive/GC)
-// 3) archived (Cold Slimmed — retains <40KB preview + full prompt/recipe/lineage, frees heavy PNG payload)
+// 3) archived (Reversible, no deletion of source material)
 // 4) trash (Soft-deleted with recovery & orphan GC age window)
 
 export function getEntryLifecycleState(entry) {
@@ -87,38 +87,26 @@ export function buildVersionLineageTrees(entries = []) {
     })
 }
 
-/**
- * Slims intermediate non-starred, non-head versions into Cold Archive state.
- * Preserves recipe, prompt, parameters, layers, lineage, and compact thumbnailUrl while releasing heavy PNG strings.
- */
-export function archiveIntermediateVersions(entries = [], thumbnailLookup = {}) {
-  const trees = buildVersionLineageTrees(entries)
-  const headIds = new Set(trees.map((t) => t.head.id))
+// A presentation head is not necessarily the only working leaf. Preserve every tip,
+// including siblings in the same batch, plus the selected version and milestones.
+export function archiveIntermediateVersions(entries = [], _unusedThumbnails = {}, protectedIds = []) {
+  const parents = new Set(entries.filter(e => !e.deletedAt).map(e => e.parentResultId).filter(Boolean))
+  const keep = new Set(protectedIds)
+  const archivedAt = new Date().toISOString()
   let archivedCount = 0
-
-  const nextEntries = entries.map((entry) => {
-    const state = getEntryLifecycleState(entry)
-    // Never archive Starred versions or the active head of a version tree!
-    if (state === 'starred' || headIds.has(entry.id) || state === 'archived') {
-      return entry
-    }
-    const thumb = thumbnailLookup[entry.id] || entry.thumbnailUrl || entry.afterUrl
-    archivedCount += 1
-    return {
-      ...entry,
-      archived: true,
-      lifecycleState: 'archived',
-      archivedAt: new Date().toISOString(),
-      thumbnailUrl: thumb,
-      afterUrl: thumb,
-      unformattedUrl: undefined,
-      beforeUrl: undefined,
-      requestMaskUrl: undefined,
-      inputImages: undefined,
-    }
+  const nextEntries = entries.map(entry => {
+    if (!parents.has(entry.id) || keep.has(entry.id) || entry.finalSnapshot ||
+        getEntryLifecycleState(entry) !== 'working') return entry
+    archivedCount++
+    return { ...entry, archived:true, lifecycleState:'archived', archivedAt, reversibleArchive:true }
   })
-
-  return { entries: nextEntries, archivedCount }
+  return {entries:nextEntries,archivedCount}
+}
+export function unarchiveVersion(entry) {
+  // Never promote old thumbnail-only records as high-resolution originals.
+  if (!entry?.archived || !entry.reversibleArchive) return entry
+  const {archivedAt, reversibleArchive, ...rest}=entry
+  return {...rest,archived:false,lifecycleState:'working'}
 }
 
 /**
@@ -129,7 +117,7 @@ export function splitClearableHistory(entries = []) {
   const movedToTrash = []
   const now = new Date().toISOString()
   for (const item of entries) {
-    if (getEntryLifecycleState(item) === 'starred') {
+    if (getEntryLifecycleState(item) === 'starred' || item.finalSnapshot) {
       starredKeep.push(item)
     } else {
       movedToTrash.push({ ...item, deletedAt: now })

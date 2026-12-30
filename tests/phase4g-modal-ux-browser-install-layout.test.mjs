@@ -70,11 +70,11 @@ test('Browser-Aware Install Hub: accurately distinguishes iOS Safari, iOS Edge, 
 })
 
 test('Phase 4G Static UX Gates: backdrop click-to-close, pinned nowrap modal headers, Current-Browser default tab, Credits-only Arena for non-founders, and compact layout', async () => {
-  const [modalSrc, arenaSrc, downloadSrc, appSrc, stylesCss, workflowCss] = await Promise.all([
+  const [modalSrc, arenaSrc, downloadSrc, historySrc, stylesCss, workflowCss] = await Promise.all([
     readFile(path.join(root, 'web/src/components/workflow/WorkflowModal.jsx'), 'utf8'),
     readFile(path.join(root, 'web/src/components/workflow/CompareArenaModal.jsx'), 'utf8'),
     readFile(path.join(root, 'web/src/components/workflow/AppDownloadModal.jsx'), 'utf8'),
-    readFile(path.join(root, 'web/src/App.jsx'), 'utf8'),
+    readFile(path.join(root, 'web/src/components/workflow/CreatorHistory.jsx'), 'utf8'),
     readFile(path.join(root, 'web/src/styles.css'), 'utf8'),
     readFile(path.join(root, 'web/src/workflow.css'), 'utf8'),
   ])
@@ -95,6 +95,6 @@ test('Phase 4G Static UX Gates: backdrop click-to-close, pinned nowrap modal hea
   assert.match(arenaSrc, /formatCreditsFromMicros/)
 
   // 5. History pagination only renders when `historyPageCount > 1`, and outer shell locks `100dvh` on mobile
-  assert.match(appSrc, /historyPageCount > 1 &&/)
+  assert.match(historySrc, /historyPageCount > 1 &&/)
   assert.match(stylesCss, /html, body, #app, \.project-workspace[\s\S]*?height: 100dvh !important/)
 })

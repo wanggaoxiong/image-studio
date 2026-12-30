@@ -22,7 +22,7 @@ const sizeLabels = {
 }
 
 export default function OutputSettings({
-  model, size, onSizeChange, quality, onQualityChange, resultCount, onResultCountChange,
+  showModelWarning = true, canConfigure = true, model, size, onSizeChange, quality, onQualityChange, resultCount, onResultCountChange,
   multiResult, background, onBackgroundChange, customDraft, onCustomDraftChange,
   onFitOriginal, canFitOriginal, perItemSize, resolvedSize, disabled,
 }) {
@@ -38,7 +38,7 @@ export default function OutputSettings({
           caps.features?.mask && '蒙版精修', caps.features?.multiImageEdit && '多图参考'].filter(Boolean).join(' · ')}</span>
         {caps.id.startsWith('gpt-image-2.6') && <span>按 2.6 兼容预设展示，实际支持范围以当前部署为准。扩展参数在连接设置中单独配置。</span>}
       </details>}
-      {!caps.known && <p className="output-warning">模型能力未识别。若使用自定义部署名，请在连接设置中选择对应的实际模型。</p>}
+      {showModelWarning && !caps.known && <p className="output-warning">模型能力未识别。{canConfigure ? '请在连接设置中为自定义部署名选择实际模型。' : '请联系管理员核对部署名称与实际模型。'}</p>}
       <fieldset disabled={disabled} className="output-fieldset">
         <div className="control-grid compact-pill-controls output-2x2-grid">
           <label className="field compact-field control-card">

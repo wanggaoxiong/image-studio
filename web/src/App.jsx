@@ -15,6 +15,8 @@ import SubjectRegionEditor from './components/workflow/SubjectRegionEditor.jsx'
 import {subjectPrompt} from '../shared/subject-regions.mjs'
 import InspectionViewer from './components/workflow/InspectionViewer.jsx'
 import ExportDialog from './components/workflow/ExportDialog.jsx'
+import CreatorHistory from './components/workflow/CreatorHistory.jsx'
+import { emptyFilter, historyKey, isVisibleWork } from '../shared/creator-history.mjs'
 import VersionPanel from './components/workflow/VersionPanel.jsx'
 import PromptComposer from './components/workflow/PromptComposer.jsx'
 import QueuePanel from './components/workflow/QueuePanel.jsx'
@@ -43,7 +45,7 @@ import {
   IN_SCENE_TEXT_MATERIALS,
   parseSmartImprintInput,
 } from '../shared/layered-canvas.mjs'
-import { archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory } from '../shared/version-lifecycle.mjs'
+import { unarchiveVersion, archiveIntermediateVersions, getEntryLifecycleState, splitClearableHistory } from '../shared/version-lifecycle.mjs'
 import { runSubjectTasks } from './subjectTasks.mjs'
 
 const baseSizeOptions = BASE_SIZES
@@ -675,85 +677,7 @@ function hydrateHistoryEntries(entries) {
   }))
 }
 
-function getHistoryGroupKey(item) {
-  return item?.taskGroupId || item?.batchId || item?.id || ''
-}
-
-function groupHistoryEntries(entries) {
-  const groups = new Map()
-  entries.forEach((item) => {
-    const key = getHistoryGroupKey(item)
-    const existing = groups.get(key)
-    if (existing) {
-      existing.entries.push(item)
-      return
-    }
-    groups.set(key, {
-      id: key,
-      createdAt: item.createdAt,
-      workflow: item.workflow,
-      sourceId: item.sourceId || '',
-      entries: [item],
-    })
-  })
-
-  return Array.from(groups.values())
-    .map((group) => ({
-      ...group,
-      entries: latestSubjectResults(group.entries).sort((left, right) => (left.batchIndex || 0) - (right.batchIndex || 0)),
-    }))
-    .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))
-}
-
 function limitHistoryEntries(entries) { return entries } // Pagination limits UI only; never silently discard versions.
-
-function getHistoryPreviewSlotCount(entryCount) {
-  if (entryCount <= 1) {
-    return 1
-  }
-  if (entryCount <= 4) {
-    return 4
-  }
-  if (entryCount <= 9) {
-    return 9
-  }
-  return 16
-}
-
-function buildHistoryPreviewCells(entries) {
-  const slotCount = getHistoryPreviewSlotCount(entries.length)
-  const visibleEntries = entries.slice(0, slotCount)
-  const cells = visibleEntries.map((entry) => ({
-    id: entry.id,
-    entry,
-    overflow: null,
-    placeholder: false,
-  }))
-
-  while (cells.length < slotCount) {
-    cells.push({
-      id: `placeholder-${cells.length + 1}`,
-      entry: null,
-      overflow: null,
-      placeholder: true,
-    })
-  }
-
-  if (entries.length > slotCount) {
-    const overflowCount = entries.length - slotCount
-    cells[slotCount - 1] = {
-      id: `${visibleEntries[slotCount - 1]?.id || 'overflow'}-overflow`,
-      entry: visibleEntries[slotCount - 1] || null,
-      overflow: overflowCount,
-      placeholder: false,
-    }
-  }
-
-  return {
-    slotCount,
-    cells,
-  }
-}
 
 function getWorkflowMeta(workflow) {
   return workflowOptions.find((item) => item.value === workflow) || workflowOptions[0]
@@ -2162,7 +2086,7 @@ function connectionFromService(meta) {
     .filter((key) => typeof meta?.[key] === 'string').map((key) => [key, meta[key]]))
 }
 
-function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
+function App({ arenaDraft, onArenaDraft, jobFocus, onJobViewed, remotePending, product, headerTarget, brandLogo = null, rateOverrides = {}, pricing = null, initialWorkspace = {}, templates = [], onTemplateCommand, projectId = '', projectName = '未命名项目', readOnly = false, onGenerationSettled, onWorkspaceChange, onCheckpoint, onBusyChange }) {
   const uploaderInputId = 'workspace-image-input'
   const configImportInputId = 'config-template-import-input'
   const isWebBrowserMode = typeof window !== 'undefined' && !window.desktopBridge
@@ -2173,6 +2097,12 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     () => (sessionByokMeta && serverServiceMeta ? { ...serverServiceMeta, ...sessionByokMeta } : serverServiceMeta || sessionByokMeta),
     [serverServiceMeta, sessionByokMeta],
   )
+  const canConfigure = !readOnly && serverServiceMeta?.canEdit === true
+  const canUseSession = !readOnly && serverServiceMeta?.allowSessionByok === true
+  const setupMessage = serviceMeta?.offline ? '请在「系统 → 服务管理中心」选择本机模型。'
+    : canConfigure ? '还没有可用连接。请配置模型后再生成。'
+    : canUseSession ? '平台模型暂不可用，可临时使用自备密钥或联系管理员。'
+    : '平台模型暂不可用，请联系管理员配置。'
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [configDraft, setConfigDraft] = useState(createConfigDraft(null))
   const [settingsProfileId, setSettingsProfileId] = useState('')
@@ -2228,6 +2158,10 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const [activeResultId, setActiveResultId] = useState(() => initialWorkspace.activeResultId ?? null)
   const [activeOriginalInputId, setActiveOriginalInputId] = useState(() => initialWorkspace.activeOriginalInputId ?? null)
   const [history, setHistoryState] = useState(() => hydrateHistoryEntries(initialWorkspace.history || []))
+  const works = useMemo(() => history.filter(isVisibleWork), [history])
+  const [historyFilter, setHistoryFilter] = useState(emptyFilter)
+  const historyScroll = useRef(0)
+  const [exportSubset, setExportSubset] = useState(null)
   const historyRef = useRef(history)
   const setHistory = (update) => {
     const next = typeof update === 'function' ? update(historyRef.current) : update
@@ -2240,6 +2174,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const [approving, setApproving] = useState(false)
   const [exportBusy,setExportBusy] = useState(false)
   const [workflowDialog,setWorkflowDialog] = useState(null)
+  const arenaOpen = Boolean(product?.compare && workflowDialog === 'arena')
   const [focusedSubject,setFocusedSubject] = useState(null)
   const [queueState,setQueueState] = useState({paused:false,stopped:false})
   const queueControl = useRef(null)
@@ -2328,7 +2263,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     prevDurableRef.current = durableWorkspaceDeps
     onWorkspaceChange?.(workspaceSnapshot, { silent: !isDurableChange })
   }, [workspaceSnapshot, durableWorkspaceDeps, onWorkspaceChange])
-  useEffect(() => { onBusyChange?.(isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
+  useEffect(() => { onBusyChange?.(arenaOpen || isRunning || subjectDetectionBusy || assetBusy || exportBusy || approving) }, [arenaOpen, isRunning, subjectDetectionBusy, assetBusy, exportBusy, approving, onBusyChange])
 
   // Adaptive Web App layout: auto-collapse left sidebar in Refine/History mode or compact desktop windows,
   // auto-expand when returning to Compare mode on standard wide screens, plus Cmd/Ctrl+B manual toggle.
@@ -2423,15 +2358,15 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   }, [])
 
   useEffect(() => {
-    if (serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings) {
+    if (!canConfigure || serviceMeta?.offline || !serviceMeta?.requiresSetup || didAutoOpenSettings || workflowDialog) {
       return
     }
-    setConfigNotice('可配置云端模型，也可关闭此窗口，前往系统菜单 → 服务管理中心设置本机模型。')
+    setConfigNotice(isWebBrowserMode ? '配置服务端默认模型，或关闭此窗口稍后再设置。' : '配置云端模型，或关闭此窗口，前往「系统 → 服务管理中心」选择本机模型。')
     setSettingsProfileId(serviceMeta.activeProfileId || '')
     setConfigDraft(createConfigDraft(serviceMeta, serviceMeta.activeProfileId))
     setSettingsOpen(true)
     setDidAutoOpenSettings(true)
-  }, [didAutoOpenSettings, serviceMeta])
+  }, [canConfigure, didAutoOpenSettings, serviceMeta, workflowDialog, isWebBrowserMode])
 
   // Connection changes only change the request destination/capability validation.
   // Preserve the user's prompt, quality, background and dimensions until explicitly edited.
@@ -2515,15 +2450,15 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   }, [activeItem?.id, isMultiSubjectScope])
 
   const activeHistory = useMemo(() => {
-    const directHit = history.find((item) => item.id === activeResultId)
+    const directHit = works.find((item) => item.id === activeResultId)
     if (directHit) {
       return directHit
     }
     if (mode === 'generate') {
-      return history.find((item) => item.type === 'generate') ?? history[0] ?? null
+      return works.find((item) => item.type === 'generate') ?? works[0] ?? null
     }
-    return history.find((item) => item.sourceId === activeItem?.id) ?? history[0] ?? null
-  }, [activeItem?.id, activeResultId, history, mode])
+    return works.find((item) => item.sourceId === activeItem?.id) ?? works[0] ?? null
+  }, [activeItem?.id, activeResultId, works, mode])
 
   const activeBatchResults = useMemo(() => {
     if (!activeHistory) {
@@ -2532,17 +2467,17 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     if (!activeHistory.batchId) {
       return [activeHistory]
     }
-    const entries=history.filter(item=>item.batchId===activeHistory.batchId)
+    const entries=works.filter(item=>item.batchId===activeHistory.batchId)
     const visible=latestSubjectResults(entries)
     if(!visible.some(item=>item.id===activeHistory.id))visible.push(activeHistory)
     return visible.sort((left, right) => (left.batchIndex || 0) - (right.batchIndex || 0))
-  }, [activeHistory, history])
+  }, [activeHistory, works])
   const activeTaskGroupResults = useMemo(() => {
     if(!activeHistory?.taskGroupId)return []
-    const visible=latestSubjectResults(history.filter(item=>item.taskGroupId===activeHistory.taskGroupId))
+    const visible=latestSubjectResults(works.filter(item=>item.taskGroupId===activeHistory.taskGroupId))
     if(!visible.some(item=>item.id===activeHistory.id))visible.push(activeHistory)
     return visible.sort((a,b)=>(a.batchIndex || 0)-(b.batchIndex || 0))
-  },[activeHistory,history])
+  },[activeHistory,works])
   const isLinkedCutoutBatchCompare =
     activeHistory?.workflow === 'cutout' && activeTaskGroupResults.length > 1
   const activeDisplayResults = isLinkedCutoutBatchCompare
@@ -2597,7 +2532,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   )
   const activeBatchResult =
     activeDisplayResults[activeBatchIndex] || activeHistory || null
-  const historyGroups = useMemo(() => groupHistoryEntries(history), [history])
+  const groupCount = useMemo(() => new Set(works.map(historyKey)).size, [works])
 
   const currentMaskState = activeItem ? maskMap[activeItem.id] : null
   const currentFeedback = activeHistory
@@ -2670,18 +2605,13 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     }
   }, [activeOriginalInputId, compareOriginalItems])
 
-  useEffect(() => {
-    const nextPageCount = Math.max(1, Math.ceil(historyGroups.length / historyPageSize))
-    setHistoryPage((current) => Math.min(current, nextPageCount))
-  }, [historyGroups.length, historyPageSize])
-
   const stats = useMemo(
     () => ({
       selected:
         usesReferenceInputs && activeItem
           ? 1 + referenceItems.length
           : selectedItems.length,
-      history: historyGroups.length,
+      history: groupCount,
       masked:
         activeWorkspaceTab === 'refine' && activeHistory?.afterUrl
           ? activeCircleCount
@@ -2692,19 +2622,13 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       activeHistory?.afterUrl,
       activeItem,
       activeWorkspaceTab,
-      historyGroups.length,
+      groupCount,
       maskMap,
       referenceItems.length,
       selectedItems.length,
       usesReferenceInputs,
     ],
   )
-  const historyPageCount = Math.max(1, Math.ceil(historyGroups.length / historyPageSize))
-  const pagedHistory = useMemo(() => {
-    const start = (historyPage - 1) * historyPageSize
-    return historyGroups.slice(start, start + historyPageSize)
-  }, [historyGroups, historyPage, historyPageSize])
-
   const onFileChange = async (event) => {
     const files = Array.from(event.target.files ?? [])
     if (!files.length) {
@@ -3426,7 +3350,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
         sourceId: options.sourceId || item.id,
         type: 'edit',
         workflow: workflowValue,
-        prompt: finalPrompt,
+        prompt: finalPrompt, draftPrompt: promptText,
         createdAt: resultCreatedAt,
         beforeUrl: item.preview,
         afterUrl: outputDataUrl,
@@ -3524,7 +3448,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       const dimensions = await getImageDimensions(afterUrl)
       return {
         id: crypto.randomUUID(), attemptId, batchId, taskGroupId: batchId,
-        type: 'generate', workflow, prompt: effectivePrompt, createdAt, afterUrl, ...dimensions,
+        type: 'generate', workflow, prompt: effectivePrompt, draftPrompt: prompt, createdAt, afterUrl, ...dimensions,
         parameters: {connection:connectionFromService(serviceMeta),model:serviceMeta?.model,capabilityModel,size:resolvedSizeValue,quality,n:resultCount,background:normalizedBackground,promptMode,layeredPosterMode,industryScene},
         filename: buildHistoryFilename('text-to-image', workflow, createdAt, index + 1),
         revisedPrompt: image.revisedPrompt || '',
@@ -3656,7 +3580,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const handleRun = async (subjectIds = null, approved = null) => {
     if(runLock.current || isRunning || readOnly)return
     const regionsToRun=Array.isArray(subjectIds)?activeSubjectState.regions.filter(region=>subjectIds.includes(region.id)):selectedSubjectRegions
-    if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError('请先完成当前连接设置。'); return }
+    if (configBusy || !serviceMeta || serviceMeta.requiresSetup) { setRequestError(setupMessage); return }
     if (outputValidationError) { setRequestError(outputValidationError); return }
 
     const runCount = mode === 'generate' ? resultCount : isMultiSubjectScope ? regionsToRun.length : runnableItems.length * (workflow === 'redesign' ? resultCount : 1)
@@ -3795,7 +3719,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       return activeHistory
     }
     if (mode === 'generate') {
-      return history.find((item) => item.type === 'generate') ?? null
+      return works.find((item) => item.type === 'generate') ?? null
     }
     return null
   }
@@ -3804,7 +3728,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     const current = getCurrentDownloadItem()
     if (!current) return []
     if (current.processingScope === 'subjects' && current.taskGroupId) {
-      return latestSubjectResults(history.filter((item) => item.taskGroupId === current.taskGroupId))
+      return latestSubjectResults(works.filter((item) => item.taskGroupId === current.taskGroupId))
         .sort((left, right) => (left.batchIndex || 0) - (right.batchIndex || 0))
     }
     return [current]
@@ -3926,22 +3850,71 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     }
   }
 
-  const viewResult = (item) => {setActiveResultId(item.id);setActiveWorkspaceTab('compare')}
+  const viewResult = (item) => {
+    if (!isVisibleWork(item)) return
+    setActiveResultId(item.id)
+    setActiveWorkspaceTab('compare')
+  }
+  useEffect(() => {
+    if (!jobFocus) return
+    if (jobFocus.projectId === projectId && historyRef.current.some(item => item.id === jobFocus.id)) {
+      setActiveResultId(jobFocus.id)
+      setActiveWorkspaceTab('compare')
+      setMobilePane('stage')
+    }
+    onJobViewed(null)
+  }, [jobFocus, projectId, onJobViewed])
   const focusSubject = (id,scroll=false) => {setFocusedSubject(id);if(scroll)requestAnimationFrame(()=>document.querySelector(`[data-region-id="${id}"]`)?.scrollIntoView({block:'center',behavior:'smooth'}))}
-  const branchResult = async (item) => {
+  const branchResult = async (item, asReference = false) => {
+    if (isRunning || readOnly || assetBusy) return
+    setAssetBusy(true)
     try {
+      assertDeliverable(item)
       const dimensions=await getImageDimensions(resultSource(item)),root=getRootReference(item)
       const asset={id:crypto.randomUUID(),name:`分支-${item.filename}`,type:'image/png',preview:resultSource(item),...dimensions,parentResultId:item.id,rootOriginalUrl:root.url || item.beforeUrl || item.afterUrl,rootOriginalName:root.name || item.filename,assetRole:'derived',status:'待处理'}
-      setBatchFiles(current=>[asset,...current]);setSelectedMap({[asset.id]:true});setActiveImageId(asset.id)
+      setBatchFiles(current=>[asset,...current])
+      if (asReference) {
+        setWorkflow('redesign'); setMaskEnabled(false); setProcessingScope('whole')
+        if (activeItem) {
+          setSelectedMap({[activeItem.id]:true})
+          setReferenceMap(refs => ({...refs, [asset.id]:true}))
+        } else {
+          setActiveImageId(asset.id); setSelectedMap({[asset.id]:true})
+        }
+        setActiveWorkspaceTab('compare')
+        setGlobalStatus(activeItem ? '已添加为参考图，原主图不变。' : '当前没有主图，已将作品设为图生图输入。')
+        return
+      }
+      setSelectedMap({[asset.id]:true});setActiveImageId(asset.id)
       const suggested=getSuggestedSizeStateForImage(dimensions,capabilityModel)
       setWorkflow('retouch');setPromptMode('standard');setMaskEnabled(false);setProcessingScope('whole');setActiveWorkspaceTab('compare');setWorkflowDialog(null)
       setSize(suggested.value);setCustomSizeDraft(suggested.customDraft || createCustomSizeDraft())
-      setPrompt(item.prompt || '在当前版本基础上修改，保留未指定修改的内容。')
+      setPrompt(item.draftPrompt || item.prompt || '在当前版本基础上修改，保留未指定修改的内容。')
       if(getModelCapabilities(capabilityModel).qualities.includes(item.parameters?.quality))setQuality(item.parameters.quality)
       if(item.background!=='transparent' || supportsTransparentBackground(capabilityModel))setBackground(item.background || 'auto')
       autoSizedImageRef.current=asset.id
       setGlobalStatus('已从所选版本建立分支素材；修改提示词后手动开始，不会覆盖旧版。')
     } catch(error){setRequestError(error.message)}
+    finally { setAssetBusy(false) }
+  }
+  const reuseWork = async (item, action) => {
+    if (isRunning || readOnly || assetBusy) return
+    if (action === 'recipe') {
+      // Reuse the author's draft, not the composed provider prompt with appended instructions.
+      const { size: savedSize, quality: savedQuality, background: savedBackground } = item.parameters || {}
+      const caps = getModelCapabilities(capabilityModel)
+      if (savedSize && caps.sizes.includes(savedSize)) setSize(savedSize)
+      else if (caps.customSize && /^\d+x\d+$/.test(savedSize) && !validateSize(capabilityModel, savedSize)) {
+        setCustomSizeDraft(createCustomSizeDraft(...savedSize.split('x')))
+        setSize(customSizeOptionValue)
+      }
+      if (caps.qualities.includes(savedQuality)) setQuality(savedQuality)
+      if (['auto', 'opaque'].includes(savedBackground) || (savedBackground === 'transparent' && caps.transparent)) setBackground(savedBackground)
+      setPrompt(item.draftPrompt || item.prompt)
+      setActiveWorkspaceTab('compare')
+      setGlobalStatus('已复用提示词与兼容的输出参数，未更改连接或提交生成。')
+    } else await branchResult(item, action === 'reference')
+    setSidebarUserPinned(true); setSidebarCollapsed(false); setMobilePane('create')
   }
   const applyRecipe = (settings) => {
     if(!settings)return
@@ -3978,14 +3951,14 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     finally { setApproving(false) }
   }
   const handleArchiveIntermediates = () => {
-    if (isRunning || readOnly) return
-    const { entries: nextEntries, archivedCount } = archiveIntermediateVersions(historyRef.current)
-    if (!archivedCount) {
-      setGlobalStatus('没有需要归档的中间探索版本（星标与各组最新头版本已自动保留）')
-      return
-    }
-    setHistory(nextEntries)
-    setGlobalStatus(`已归档瘦身 ${archivedCount} 个中间过程版本`)
+    if (isRunning || readOnly || approving) return
+    const { entries, archivedCount } = archiveIntermediateVersions(historyRef.current, {}, [activeResultId, activeBatchResult?.id])
+    if (!archivedCount) return '没有可归档的中间版。当前作品、定稿和每条分支的最后一张均保留。'
+    setHistory(entries)
+    return `已归档 ${archivedCount} 张中间版，可在「已归档」中恢复。`
+  }
+  const handleUnarchive = (id) => {
+    if (!isRunning && !readOnly && !approving) setHistory(items => items.map(item => item.id === id ? unarchiveVersion(item) : item))
   }
   const handleSyncArenaBatch = async ({
     batchId,
@@ -4036,6 +4009,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
               model: item.model,
               profileName: item.profileName,
               size: item.size || '1024x1024',
+              quality: item.quality,
+              background: item.background,
               source: 'compare-arena',
               latencyMs: item.latencyMs || 0,
               costMicros: item.cost?.micros || 0,
@@ -4129,7 +4104,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
   const trashResult = (id) => {
     if(isRunning || readOnly)return
     const item=historyRef.current.find(entry=>entry.id===id)
-    if(!item || getEntryLifecycleState(item)==='starred')return
+    if(!item || item.finalSnapshot || getEntryLifecycleState(item)==='starred')return
     setTrash(current=>[{...item,deletedAt:new Date().toISOString()},...current])
     setHistory(current=>current.filter(entry=>entry.id!==id))
   }
@@ -4140,7 +4115,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     if(!historyRef.current.some(entry=>entry.id===id))setHistory(current=>[...current,{...item,deletedAt:undefined}].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)))
     setTrash(current=>current.filter(entry=>entry.id!==id))
   }
-  const handleClearHistory = async () => {
+  const handleClearHistory = () => {
+    if (isRunning || readOnly || approving) return
     setHistoryBusy(true)
     try {
       const { starredKeep, movedToTrash } = splitClearableHistory(historyRef.current)
@@ -4179,22 +4155,15 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
     setActiveOriginalInputId(compareOriginalItems[nextIndex]?.id ?? null)
   }
 
-  const handleRemoveHistoryGroup = async (groupId) => {
-    setHistoryBusy(true)
-    try {
-      const removed=historyRef.current.filter(item=>getHistoryGroupKey(item)===groupId).map(item=>({...item,deletedAt:new Date().toISOString()}))
-      setTrash(current=>[...removed,...current])
-      setHistory((current) => {
-        const nextHistory = current.filter((item) => getHistoryGroupKey(item) !== groupId)
-        if (current.some((item) => item.id === activeResultId && getHistoryGroupKey(item) === groupId)) {
-          setActiveResultId(nextHistory[0]?.id ?? null)
-        }
-        return nextHistory
-      })
-      setGlobalStatus('已移入最近删除')
-    } finally {
-      setHistoryBusy(false)
-    }
+  const removeWorks = items => {
+    if (isRunning || readOnly || approving) return
+    const selectedIds = new Set(items.map(item => item.id))
+    const { movedToTrash } = splitClearableHistory(historyRef.current.filter(item => selectedIds.has(item.id)))
+    const moved = new Set(movedToTrash.map(item => item.id))
+    const next = historyRef.current.filter(item => !moved.has(item.id))
+    setTrash(current => [...movedToTrash, ...current])
+    setHistory(next)
+    if (moved.has(activeResultId)) setActiveResultId(next.find(isVisibleWork)?.id ?? null)
   }
 
   const handleMaskChange = (imageId, nextMaskState) => {
@@ -4337,7 +4306,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       return
     }
     if (configBusy || !serviceMeta || serviceMeta.requiresSetup) {
-      setRequestError('请先完成当前连接设置。')
+      setRequestError(setupMessage)
       return
     }
     const refineErrors = outputCompatibilityErrors(capabilityModel, { size: 'auto', quality, background })
@@ -4519,7 +4488,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
       <div className="board">
         {headerTarget && createPortal(<>
           {(isRunning || hasStatusDetail) && <button aria-label={hasStatusDetail?'查看执行详情':'当前执行状态'} className={`compact-task-status ${isFailureStatus?'failed':''}`} disabled={!hasStatusDetail} onClick={()=>setStatusDetailOpen(true)} title={requestError || globalStatus}><span aria-hidden="true">{isFailureStatus?'!':'●'}</span>{isRunning?'正在处理':globalStatus}</button>}
-          <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" popoverClassName="endpoint-menu" disabled={isRunning || configBusy}>
+          <ToolbarMenu label={`${serviceMeta?.model || '选择模型'} ⌄`} className="connection-menu" popoverClassName="endpoint-menu" disabled={isRunning || configBusy || readOnly || !serviceMeta}>
             {close => (
               serviceMeta?.canEdit === false ? (
                 <>
@@ -4528,7 +4497,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                     <strong style={{ display: 'block', fontSize: 13 }}>{serviceMeta?.model || '平台高速模型池'}</strong>
                     <small>{serviceMeta?.offline ? '纯本地 · 请在系统 → 服务管理中心选择引擎' : serviceMeta?.localModelId ? '自有推理 · 文生图 · 不扣平台算力' : serviceMeta?.source === 'user-byok-vault' ? '已启用个人自备密钥 (免扣算力)' : serviceMeta?.source === 'tenant-byok-vault' ? '已启用企业共享密钥' : '平台智能高可用模型池'}</small>
                   </div>
-                  {serviceMeta?.allowSessionByok !== false && (
+                  {canUseSession && (
                     <>
                       <div className="popover-divider" />
                       <button onClick={() => { close(); openSettings() }}>切换自备密钥 (BYOK)…</button>
@@ -4762,7 +4731,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                   onDetect={detectActiveSubjects}
                   regions={activeSubjectState.regions}
                   focused={focusedSubject} onFocus={focusSubject} onEditStart={canvasUndo.begin} onEditEnd={canvasUndo.end}
-                  inventory={<SubjectInventory regions={activeSubjectState.regions} outcomes={subjectOutcomes} imageUrl={activeItem.preview} onChange={updateActiveSubjectRegions} focused={focusedSubject} onFocus={focusSubject} busy={isRunning || subjectDetectionBusy} results={history.filter(item=>item.workflow===workflow)} onView={viewResult} onDownload={item=>handleDownloadSelected({ item })} onRetry={id=>handleRun([id])} quoteFor={region=>activePricing ? estimateRun([region])?.label || '刷新报价' : ''}/>}
+                  inventory={<SubjectInventory regions={activeSubjectState.regions} outcomes={subjectOutcomes} imageUrl={activeItem.preview} onChange={updateActiveSubjectRegions} focused={focusedSubject} onFocus={focusSubject} busy={isRunning || subjectDetectionBusy} results={works.filter(item=>item.workflow===workflow)} onView={viewResult} onDownload={item=>handleDownloadSelected({ item })} onRetry={id=>handleRun([id])} quoteFor={region=>activePricing ? estimateRun([region])?.label || '刷新报价' : ''}/>}
                 />
               ) : null}
 
@@ -4782,7 +4751,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                 <div className="workflow-inline-note">当前模型不支持透明背景。如需透明抠图，请选择支持透明通道的模型。</div>
               ) : null}
               <div className="task-config-strip">
-                <OutputSettings
+                <OutputSettings showModelWarning={Boolean(serviceMeta && !serviceMeta.requiresSetup)} canConfigure={canConfigure || canUseSession}
                   model={capabilityModel} size={size} quality={quality} background={background}
                   resultCount={resultCount} resolvedSize={resolvedSizeValue} customDraft={customSizeDraft}
                   multiResult={product?.batch && supportsMultiResult && !usesReferenceInputs && !isMultiSubjectScope}
@@ -4996,7 +4965,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
 
             <section className="panel action-dock">
               <div className="action-stack">
-                <div className="output-start-errors" role="status">{serviceMeta && outputValidationError ? `请调整输出参数：${outputValidationError}` : ''}</div>
+                <div className="output-start-errors" role="status">{!readOnly && serviceMeta?.requiresSetup ? <>{setupMessage} { (canConfigure || canUseSession) && <button type="button" className="toolbar-link" onClick={openSettings} disabled={configBusy}>{canConfigure ? '连接设置' : '使用自备密钥'}</button>}</> : serviceMeta && outputValidationError ? `请调整输出参数：${outputValidationError}` : ''}</div>
                 {activeWorkspaceTab === 'refine' && (activeHistory?.afterUrl || activeItem?.preview) ? (
                   <button className="secondary-btn" disabled={isRunning} onClick={() => setActiveWorkspaceTab('compare')} type="button">
                     ← 返回对比
@@ -5039,7 +5008,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
               before={compareBeforeUrl}
               after={resultSource(activeBatchResult)}
               activeEntry={activeBatchResult}
-              historyCandidates={history.filter((h) => h.id !== activeBatchResult?.id && h.afterUrl)}
+              historyCandidates={works.filter((h) => h.id !== activeBatchResult?.id && h.afterUrl)}
               overlayLayers={artworkLayers(activeBatchResult, layersMap)}
               isStarred={Boolean(activeBatchResult && getEntryLifecycleState(activeBatchResult) === 'starred')}
               onToggleStar={!readOnly && activeBatchResult ? () => handleToggleStarResult(activeBatchResult.id) : null}
@@ -5048,9 +5017,9 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
               onClose={() => setWorkflowDialog(null)}
             />
           )}
-          {workflowDialog==='export' && <ExportDialog history={history} active={activeHistory} layersMap={layersMap} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>setWorkflowDialog(null)}/>}
-          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly || approving} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
-          {product?.compare && workflowDialog==='arena' && <CompareArenaModal projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
+          {workflowDialog==='export' && <ExportDialog history={exportSubset || works} selectedOnly={!!exportSubset} active={exportSubset?.[0] || activeHistory} layersMap={layersMap} projectName={projectName} preset={delivery} preferences={exportPreferences} onPreferencesChange={setExportPreferences} onBusyChange={setExportBusy} onClose={()=>{setExportSubset(null);setWorkflowDialog(null)}}/>}
+          {workflowDialog==='versions' && <VersionPanel history={history} trash={trash} activeId={activeResultId} busy={isRunning || readOnly || approving} onClose={()=>setWorkflowDialog(null)} onSelect={item=>{viewResult(item);setWorkflowDialog(null)}} onBranch={branchResult} onTrash={trashResult} onRestore={restoreResult} onToggleStar={handleToggleStarResult} onArchiveIntermediates={handleArchiveIntermediates} onUnarchive={handleUnarchive} onRename={(id,name)=>setHistory(current=>current.map(item=>item.id===id?{...item,versionName:name}:item))}/>}
+          {arenaOpen && <CompareArenaModal savedDraft={arenaDraft} onDraft={onArenaDraft} remotePending={remotePending} projectId={projectId} pricing={activePricing} onGenerationSettled={onGenerationSettled} profiles={serviceMeta?.profiles || []} activeProfileId={serviceMeta?.activeProfileId || ''} initialPrompt={prompt} size={resolvedSizeValue} quality={quality} background={normalizedBackground} activeImage={activeItem} activeMask={activeItem ? maskMap[activeItem.id] : null} onSyncArenaBatch={handleSyncArenaBatch} onAdoptWinner={handleAdoptArenaWinner} onClose={()=>setWorkflowDialog(null)}/>}
           {workflowDialog==='share' && <ShareDialog projectId={projectId} projectName={projectName} brandName={brandLogo?.brandName || 'Image Studio'} accentColor={brandLogo?.accentColor || '#2563EB'} workflowLabel={getWorkflowMeta(activeHistory?.workflow || workflow).label} beforeUrl={compareBeforeUrl} afterUrl={resultSource(activeBatchResult)} promptExcerpt={activeHistory?.prompt || prompt} overlayLayers={artworkLayers(activeBatchResult, layersMap)} modelLabel={serviceMeta?.model || ''} width={activeBatchResult?.width || 1024} height={activeBatchResult?.height || 1024} onClose={()=>setWorkflowDialog(null)}/>}
 
           <section className="mainstage">
@@ -5121,9 +5090,9 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                               </button>
                             )}
                             <div className="popover-divider"/>
-                            <button disabled={!history.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>
+                            <button disabled={!works.length || isRunning} onClick={()=>{close();setWorkflowDialog('export')}}>
                               <span>批量交付与规格排版…</span>
-                              <kbd>{history.length} 张</kbd>
+                              <kbd>{works.length} 张</kbd>
                             </button>
                           </>
                         )
@@ -5414,143 +5383,13 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                 )
               ) : null}
 
-              {activeWorkspaceTab === 'history' ? (
-                history.length ? (
-                  <div className="history-panel">
-                    <div className="history-toolbar compact-history-head">
-                      <div className="history-toolbar-meta">
-                        <strong>历史记录</strong>
-                        <span>共 {historyGroups.length} 条</span>
-                      </div>
-                      {historyPageCount > 1 && (
-                        <div className="history-toolbar-actions">
-                          <label className="history-page-size">
-                            <span>每页</span>
-                            <select
-                              value={historyPageSize}
-                              onChange={(event) => {
-                                setHistoryPageSize(Number(event.target.value))
-                                setHistoryPage(1)
-                              }}
-                            >
-                              {[8, 12, 16, 24].map((item) => (
-                                <option key={item} value={item}>
-                                  {item}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <div className="history-pagination">
-                            <button
-                              className="toolbar-link"
-                              disabled={historyPage <= 1}
-                              onClick={() => setHistoryPage((current) => Math.max(1, current - 1))}
-                              type="button"
-                            >
-                              上一页
-                            </button>
-                            <span>
-                              {historyPage} / {historyPageCount}
-                            </span>
-                            <button
-                              className="toolbar-link"
-                              disabled={historyPage >= historyPageCount}
-                              onClick={() =>
-                                setHistoryPage((current) => Math.min(historyPageCount, current + 1))
-                              }
-                              type="button"
-                            >
-                              下一页
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="history-grid">
-                      {pagedHistory.map((group) => {
-                        const leadItem = group.entries[0]
-                        const isActiveGroup = getHistoryGroupKey(activeHistory) === group.id
-                        const preview = buildHistoryPreviewCells(group.entries)
-                        return (
-                        <article
-                          key={group.id}
-                          className={isActiveGroup ? 'history-tile active' : 'history-tile'}
-                        >
-                          <button
-                            className="history-open-btn"
-                            onClick={() => {
-                              if(!isRunning)setWorkflow(leadItem.workflow || (leadItem.type === 'generate' ? 'generate' : 'redesign'))
-                              setActiveResultId(leadItem.id)
-                              setActiveWorkspaceTab('compare')
-                              if (!isRunning) {
-                                const source=batchFiles.find(item=>item.id===group.sourceId || item.preview===leadItem.rootOriginalUrl)
-                                if(source)setActiveImageId(source.id)
-                              }
-                            }}
-                            type="button"
-                          >
-                            {group.entries.length > 1 ? (
-                              <div className={`history-thumb-grid grid-${preview.slotCount}`}>
-                                {preview.cells.map((cell) => (
-                                  <div
-                                    key={cell.id}
-                                    className={
-                                      cell.placeholder
-                                        ? 'history-thumb-cell placeholder'
-                                        : 'history-thumb-cell'
-                                    }
-                                  >
-                                    {cell.entry?.afterUrl ? (
-                                      <>
-                                        <img alt={cell.entry.filename} src={resultSource(cell.entry)} />
-                                        {cell.overflow ? (
-                                          <span className="history-thumb-overflow">
-                                            +{cell.overflow}
-                                          </span>
-                                        ) : null}
-                                      </>
-                                    ) : null}
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="history-thumb">
-                                <img alt={leadItem.filename} src={resultSource(leadItem)} />
-                              </div>
-                            )}
-                            <div className="history-meta compact-row">
-                              <strong>
-                                {leadItem.parameters?.source === 'compare-arena'
-                                  ? '多模型对比'
-                                  : getWorkflowMeta(leadItem.workflow || 'redesign').label}
-                                {group.entries.length > 1 ? ` · ${group.entries.length} 张` : ''}
-                              </strong>
-                              <span>{formatTime(leadItem.createdAt)}</span>
-                            </div>
-                            {leadItem.requestReceipt?.partial && (
-                              <small className="workflow-muted">{describeDelivery(leadItem.requestReceipt)}</small>
-                            )}
-                          </button>
-                          <button
-                            className="toolbar-link danger history-delete-btn"
-                            disabled={historyBusy || isRunning}
-                            onClick={() => handleRemoveHistoryGroup(group.id)}
-                            type="button"
-                          >
-                            删除
-                          </button>
-                        </article>
-                      )})}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="empty large">
-                    <strong>还没有历史版本</strong>
-                    <span>处理完成的结果会集中显示在这里，点击即可切回对比查看。</span>
-                  </div>
-                )
-              ) : null}
+              {activeWorkspaceTab === 'history' && <CreatorHistory
+                works={works} activeId={activeHistory?.id} busy={isRunning || assetBusy || approving || historyBusy}
+                readOnly={readOnly} filter={historyFilter} setFilter={setHistoryFilter} scroll={historyScroll}
+                page={historyPage} setPage={setHistoryPage} pageSize={historyPageSize} setPageSize={setHistoryPageSize}
+                onOpen={viewResult} onVersions={() => setWorkflowDialog('versions')} onReuse={reuseWork}
+                onExport={items => { setExportSubset(items); setWorkflowDialog('export') }} onRemove={removeWorks}
+              />}
             </section>
           </section>
 
@@ -5614,7 +5453,7 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
             }
           }}
         >
-          <section aria-label="连接设置" className="settings-dialog panel">
+          <section role="dialog" aria-modal="true" aria-label="连接设置" className="settings-dialog panel">
             <div className="settings-hero">
               <div className="settings-hero-copy">
                 <h2>模型连接</h2>
@@ -5680,14 +5519,14 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
                           className={!sessionByokMode ? 'shape-chip active' : 'shape-chip'}
                           onClick={() => setSessionByokMode(false)}
                         >
-                          保存在当前服务端
+                          保存到服务端
                         </button>
                         <button
                           type="button"
                           className={sessionByokMode ? 'shape-chip active' : 'shape-chip'}
                           onClick={() => setSessionByokMode(true)}
                         >
-                          仅当前会话生效（不落盘）
+                          仅本标签页
                         </button>
                       </div>
                     )}
@@ -5859,8 +5698,8 @@ function App({ product, headerTarget, brandLogo = null, rateOverrides = {}, pric
             <div className="settings-note">
               <span>
                 {sessionByokMode || serverServiceMeta?.canEdit === false
-                  ? '当前为浏览器会话级自定义密钥（BYOK）：API Key 仅保存在本标签页内存，不写入服务器磁盘或项目文件，关闭页面即销毁。'
-                  : '配置仅保存在当前设备/服务端本机，不会写入安装包或导出模板。首次启动若未配置 Key，会自动弹出此面板引导填写。'}
+                  ? '密钥仅存于本标签页内存，调用时经服务端转发。刷新或关闭即失效，不修改默认连接。供应商可能收费。'
+                  : isWebBrowserMode ? '保存后重启仍生效。更改服务端默认连接会影响使用它的成员，密钥不会写入项目或导出模板。' : '保存在本机，重启仍生效。密钥不会写入安装包、项目或导出模板。'}
               </span>
             </div>
 
