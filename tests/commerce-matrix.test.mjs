@@ -64,3 +64,18 @@ test('Compact points do not round small positive charges to zero', () => {
   assert.equal(formatWholeCredits(2500, '点'), '<1 点')
   assert.equal(formatWholeCredits(98567500), '9,857 算力点')
 })
+
+test('Scope uses matching SKU IDs across pages, never opens up after unchecking or a status change', () => {
+  const items = Array.from({ length: 15 }, (_, id) => ({ id, sku: `item-${id}` }))
+  const tasks = items.map(({ id }) => ({ id, state: id ? 'todo' : 'approved', k: 'scene' }))
+  const view = (filter) => {
+    const { selection } = matrixView(items, tasks, filter, [], [], tasks.slice(1))
+    return tasks.filter((t) => !selection || selection.has(t.id))
+  }
+  assert.deepEqual(view({}), [])
+  assert.deepEqual(view({ selected: [0, 14], page: 1 }), [tasks[0], tasks[14]])
+  assert.deepEqual(view({ status: 'ready', selected: [0, 14] }), [tasks[14]])
+  assert.deepEqual(view({ status: 'failed', selected: [0, 14] }), [])
+  assert.equal(matrixView(items.slice(0, 2), tasks.slice(0, 2), {}).whole, true)
+  assert.equal(matrixView(items.slice(0, 2), tasks.slice(0, 2), { selected: [] }).whole, false)
+})

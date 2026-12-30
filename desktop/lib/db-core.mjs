@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { installCatalog } from './sku-catalog.mjs'
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 
@@ -622,6 +623,7 @@ function runAdditiveMigrations(coreDb, telemetryDb) {
           PRIMARY KEY(project_id,kind,hash));`)
       },
     },
+    { version: 13, name: 'workspace_product_catalog', up: installCatalog },
   ]
 
   const appliedStmt = coreDb.prepare('SELECT version FROM schema_migrations WHERE version = ?')

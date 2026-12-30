@@ -2,6 +2,7 @@ import {collectFile,storeFile,loadFile,assertProjectFileAccess} from './lib/proj
 import { visionSettings } from './lib/vision-config.mjs'
 import { adviseCommerce } from './lib/commerce-director.mjs'
 import { dispatchCommerceBatch } from './lib/commerce-batch.mjs'
+import { catalogRead, catalogCommand, runCatalogChunk, assertProductCurrent } from './lib/sku-catalog.mjs'
 import { commerceOverview } from './lib/commerce-approval.mjs'
 import { productPolicy, requireFeature, checkGeneration, allowAdminRoute } from './lib/product-policy.mjs'
 import { agreementFor, changeAgreement, settleCycle } from './lib/billing.mjs'
@@ -2264,6 +2265,29 @@ async function handleRequest(request, response) {
       return
     }
 
+    const catalogCheck = requestPathname === '/api/commerce/catalog/check' && request.method === 'POST'
+    if (isSaasMode && (catalogCheck || requestPathname === '/api/commerce/catalog') && ['GET','POST'].includes(request.method)) {
+      const ws = webAuth.activeWorkspace
+      requireFeature(Boolean(ws?.id && ws.status === 'active'))
+      const manager = product().manageMembers
+      if (request.method === 'GET') {
+        if (parsedUrl.searchParams.get('workspaceId') !== ws.id) throw Object.assign(Error('请重新打开当前空间'),{status:409})
+        sendJson(response,200,catalogRead(studioDb.coreDb,ws.id,Object.fromEntries(parsedUrl.searchParams),manager))
+        return
+      }
+      if (!catalogCheck) {
+        authRbac.assertPermission(webAuth,'project:write')
+        requireFeature(product().batch)
+      }
+      const raw = await readBody(request,catalogCheck ? 32*1024 : 4*1024*1024)
+      let input
+      try { input=JSON.parse(raw) } catch { throw Object.assign(Error('商品资料格式无效'),{status:400}) }
+      if (catalogCheck && input?.action !== 'check') throw Object.assign(Error('仅支持商品核对'),{status:400})
+      const ctx={workspaceId:ws.id,userId:webAuth.user.id,manager:!catalogCheck && manager}
+      sendJson(response,200,catalogCommand(studioDb.coreDb,ctx,input))
+      return
+    }
+
     if (isSaasMode && requestPathname === '/api/commerce/batches' && request.method === 'POST') {
       authRbac.assertPermission(webAuth, 'project:write')
       authRbac.assertPermission(webAuth, 'image:generate')
@@ -2750,10 +2774,12 @@ async function handleRequest(request, response) {
         return
       }
 
-      const context = { ...genCtx, mode, jobId: jobRecord.jobId, payload: { ...body, idempotencyKey: idem }, traceId }
+      const { catalogProduct, ...jobBody } = body
+      const context = { ...genCtx, mode, jobId: jobRecord.jobId, payload: { ...jobBody, idempotencyKey: idem }, traceId }
       let plan
       try {
         // Freeze the accepted price before entering the queue, never after the wait.
+        if (catalogProduct) assertProductCurrent(studioDb.coreDb, genCtx.workspaceId, catalogProduct)
         plan = prepareGeneration(context)
       } catch (error) {
         studioDb.updatePersistentJob(jobRecord.jobId, {
@@ -3701,6 +3727,21 @@ const lifecycle = createLifecycle({
   close: done => server.close(done), checkpoint: () => studioDb.checkpointAll(),
   exit: code => { studioDb.close(); process.exit(code) },
 })
+if (isSaasMode) {
+  // A checkpoint and its inserts commit together. Resume outstanding imports after a restart.
+  let timer
+  const processImports = () => {
+    let more = false
+    try {
+      if (lifecycle.accepting && Date.now() >= drainUntil) more = runCatalogChunk(studioDb.coreDb)
+    } catch { console.warn('商品导入暂不可用，将重试') }
+    timer = setTimeout(processImports, more ? 65 : 1000)
+    timer.unref()
+  }
+  timer = setTimeout(processImports, 1000)
+  timer.unref()
+  server.once('close', () => clearTimeout(timer))
+}
 server.once('close', () => { if (lifecycle.state !== 'stopping') studioDb.close() })
 function shutdownCleanly() {
   if (lifecycle.state === 'stopping') return

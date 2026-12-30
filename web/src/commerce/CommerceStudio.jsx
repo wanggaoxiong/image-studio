@@ -7,7 +7,7 @@ import ProofActions from './ProofActions.jsx'
 import ShotReferences from './ShotReferences.jsx'
 import ShotDesigns from './ShotDesigns.jsx'
 import { effectivePurpose, hasWearDirection } from '../../shared/commerce-prompts.mjs'
-import { plans, planPatch, applicable, shotPurpose } from '../../shared/commerce-plans.mjs'
+import { plans, planPatch, shotPurpose } from '../../shared/commerce-plans.mjs'
 import React, { useState, useRef, useEffect } from 'react'
 import WorkflowModal from '../components/workflow/WorkflowModal.jsx'
 import ToolbarMenu from '../components/workflow/ToolbarMenu.jsx'
@@ -51,7 +51,7 @@ import Storyboard from './Storyboard.jsx'
 import Audit from './Audit.jsx'
 import { currentAdvice, inFlight as pending } from '../../shared/commerce-direction.mjs'
 import { reviewRows } from '../../shared/commerce-review.mjs'
-import { remaining, orderId, switchOrder } from '../../shared/commerce-orders.mjs'
+import { remaining, orderId, orderName, switchOrder } from '../../shared/commerce-orders.mjs'
 import { currentJob } from '../../shared/industry-workflows.mjs'
 import Orders from './Orders.jsx'
 import CommerceManager from './CommerceManager.jsx'
@@ -63,6 +63,9 @@ import PhotoSettings from './PhotoSettings.jsx'
 import { readJob } from '../api.js'
 import { hostBatch, modelProblem, planCost, runProduction, recompose } from './production.js'
 import { matrixView } from '../../shared/commerce-matrix.mjs'
+import ProductionMatrix from './ProductionMatrix.jsx'
+import ProductCatalog, { checkProducts } from './ProductCatalog.jsx'
+import { productFields } from '../../shared/sku-catalog.mjs'
 import './commerce.css'
 
 const labels = {
@@ -112,6 +115,7 @@ function StudioContent({
   const [originals, retainOriginals] = useState(false)
   const [exportOpen, setExportOpen] = useState(null)
   const [managerOpen, setManagerOpen] = useState(false)
+  const [catalogOpen, setCatalogOpen] = useState(false)
   const [visionOpen, setVisionOpen] = useState(false)
   const decide = useConfirm()
   const configureVision = !vision?.restricted && context.canSetVision ? () => setVisionOpen(true) : null
@@ -183,15 +187,19 @@ function StudioContent({
     current = list.filter((t) => t.id === p?.id),
     task = current.find((t) => t.k === k) || { state: 'todo', issue: '当前商品无适用图位，请调整方案' }
   const [batchFilter, setBatchFilter] = useState(previous?.batchFilter || '')
+  const [reviewSelection, setReviewSelection] = useState(previous?.reviewSelection || [])
+  // Snapshot the selected IDs on entering review. Approving the last pending image
+  // can take an SKU out of the live matrix filter, but must not widen this queue.
+  const reviewIds = mode === 'review' && reviewSelection.includes(p?.id) ? new Set(reviewSelection) : null
+  const reviewList = reviewIds ? list.filter((t) => reviewIds.has(t.id)) : list
   const scope = mode === 'review' && batchFilter === (task.batchId || 'legacy') ? batchFilter : ''
-  const scopedRows = reviewRows(list, '', scope)
+  const scopedRows = reviewRows(reviewList, '', scope)
   const skuRows = reviewRows(scopedRows, p?.id)
   const following = nextReview(skuRows, task)
   const nextSku = scopedRows.find((t) => t.id !== p?.id && t.state === 'review' && !t.issue)
   const [darkMat, setDarkMat] = useState(false)
   const [compare, setCompare] = useState('pair')
-  const result = p?.results[k],
-    approved = list.filter((t) => t.state === 'approved')
+  const result = p?.results[k]
   const [inspection, setInspection] = useState(null)
   const primary = p && photoFor(p, k)
   const refKey = JSON.stringify([p?.id, k, primary?.id, result?.attempt])
@@ -199,7 +207,6 @@ function StudioContent({
   const needsCheck = !!p && isEdit(p, k)
   const reviewId = result?.src ? JSON.stringify([result.attempt, reviewKey(c, p, k)]) : null
   const checked = reviewId !== null && verification === reviewId
-  const reusable = list.filter((t) => t.reuse && t.state === 'stale')
   const upgrade = p ? directUpgrade(p, kinds) : []
   // Many SKUs share one model and size. Resolve each capability combination once per render.
   const capabilityErrors = new Map()
@@ -209,26 +216,36 @@ function StudioContent({
     if (!capabilityErrors.has(key)) capabilityErrors.set(key, modelProblem([t], context))
     return capabilityErrors.get(key)
   }
-  const blocked = list.filter((t) => isNew(t) && !t.paused && (t.issue || unsupported(t)))
+  const allBlocked = list.filter((t) => isNew(t) && !t.paused && (t.issue || unsupported(t)))
   const shared = context.access?.shared
   const reviewer = access.reviewer
   const protectedShot = (t) => !reviewer && products.get(t.id)?.results[t.k]?.state === 'approved'
   const waiting = new Set(c.items.filter(pending).map((row) => row.id))
   const available = (t) => !waiting.has(t.id) && !protectedShot(t)
-  const planned = list.filter((t) => ready(t) && available(t) && !unsupported(t)),
-    thisSku = planned.filter((t) => t.id === p?.id),
-    estimate = planCost(planned, context)
   const specs = p ? deliverySpecs(p, k, c.platforms, c.rules) : []
   const canRun = !(readOnly || busy || c.archived)
-  const resume = remaining(c).filter((t) => available(t) && !unsupported(t))
   const cloudEnabled = context.saas && batch && !shared && context.pricing?.billingSource === 'platform'
-  const hosted = list.filter((t) => t.state === 'uncertain' && products.get(t.id).results[t.k].cloud)
-  const eligible = planned.filter((t) => t.ai).slice(0, 8)
-  const hostedSet = new Set(hosted)
-  const isHosted = (t) => hostedSet.has(t)
+  const allHosted = list.filter((t) => t.state === 'uncertain' && products.get(t.id).results[t.k].cloud)
+  const isHosted = (t) => allHosted.includes(t)
+  const allPlanned = list.filter((t) => ready(t) && available(t) && !unsupported(t))
   const [matrixFilter, setMatrixFilter] = useState(previous?.matrixFilter || {})
-  const matrix = matrixView(c.items, list, matrixFilter, hosted, blocked)
-  const position = { order: orderId(c), active: p?.id, kind: k, mode, batchFilter, matrixFilter }
+  const matrix = matrixView(c.items, list, matrixFilter, allHosted, allBlocked, allPlanned)
+  const selectedIds = mode === 'matrix' ? matrix.selection : reviewIds
+  const scoped = !!selectedIds
+  const inScope = (t) => !selectedIds || selectedIds.has(t.id)
+  const batchRows = list.filter(inScope)
+  const approved = batchRows.filter((t) => t.state === 'approved')
+  const reusable = batchRows.filter((t) => t.reuse && t.state === 'stale')
+  const blocked = allBlocked.filter(inScope)
+  const planned = allPlanned.filter(inScope)
+  const thisSku = planned.filter((t) => t.id === p?.id)
+  const estimate = planCost(planned, context)
+  const resume = remaining(c).filter((t) => inScope(t) && available(t) && !unsupported(t))
+  const hosted = allHosted.filter(inScope)
+  const eligible = planned.filter((t) => t.ai).slice(0, 8)
+  const toReview = batchRows.filter((t) => t.state === 'review' && !t.issue)
+  const needsSelection = scoped && !selectedIds.size
+  const position = { order: orderId(c), active: p?.id, kind: k, mode, batchFilter, matrixFilter, reviewSelection }
   const canReview = canRun && reviewer
   const locked = !!p && (pending(p) || (!reviewer && Object.values(p.results).some((r) => r.state === 'approved')))
   const versions = p
@@ -279,6 +296,7 @@ function StudioContent({
   }
   const focus = (id, key) => {
     if (mode !== 'review') setBatchFilter('')
+    if (mode === 'matrix') setReviewSelection(!selectedIds ? [] : selectedIds.has(id) ? [...selectedIds] : [id])
     verify(null)
     setInspection(null)
     select(id)
@@ -352,6 +370,7 @@ function StudioContent({
       const next = manageCommerce(c, action, ids, { k: shot ? k : undefined })
       await persist(next)
       setBatchFilter('')
+      setReviewSelection([])
       setMatrixFilter({})
       setInspection(null)
       verify(null)
@@ -376,6 +395,7 @@ function StudioContent({
       if (readOnly) onChange(next)
       else await persist(next)
       setBatchFilter('')
+      setReviewSelection([])
       setMatrixFilter({})
       setCategory(plans[next.scheme]?.category || 'auto')
       const rows = tasks(next)
@@ -444,12 +464,72 @@ function StudioContent({
     importMode.current = action
     upload.current.click()
   }
+  function linkedProduct(row) {
+    return {
+      ...productFields(row),
+      catalog: { workspaceId: context.workspaceId, id: row.id, revision: row.revision },
+    }
+  }
+  function useProduct(row, same) {
+    setCatalogOpen(false)
+    const item = linkedProduct(row)
+    if (!same) return pick({ product: item })
+    guard(async () => {
+      if (!canRun || pending(same) || (!reviewer && Object.values(same.results).some((r) => r.state === 'approved')))
+        throw Error('本款有在途任务或已锁定，请先处理。')
+      if (
+        !(await decide({
+          title: '同步商品资料',
+          message: `将用空间商品库第 ${row.revision} 版覆盖 ${same.sku} 在本单的品名、类目、颜色和卖点。保留历史成图，不会自动生产。`,
+          submit: '确认同步',
+        }))
+      )
+        return
+      await checkProducts(context.workspaceId, [item])
+      await persist({ ...c, items: c.items.map((entry) => (entry === same ? { ...entry, ...item } : entry)) })
+      select(same.id)
+      setMode('gallery')
+      tell(`已同步 ${row.sku}，请复核受影响的图位。`)
+    })
+  }
   async function add(files, action) {
     if (!canRun || !files.length) return
     await guard(async () => {
       const append = action === 'append',
         split = action === 'split',
-        grouped = action === 'grouped'
+        grouped = action === 'grouped' || action === 'catalog'
+      let matches
+      if (action === 'catalog') {
+        if (!batch || files.length > 400) throw Error('本单最多 50 款，每款最多 8 个视角。')
+        const groups = groupViews(
+          files.map(({ name }) => ({ name })),
+          c.items,
+        )
+        if (groups.length + c.items.length > 50) throw Error('本单将超过 50 款，请拆分任务单')
+        const { rows } = await serviceRequest('/api/commerce/catalog', {
+          workspaceId: context.workspaceId,
+          action: 'match',
+          skus: groups.map((item) => item.sku),
+        })
+        if (
+          !(await decide({
+            title: '核对批量配图',
+            subtitle: `${rows.length} 款商品 · ${files.length} 张参考图 · 仅加入本单，不调用模型`,
+            content: (
+              <div className="sd-skus">
+                {rows.map((row, i) => (
+                  <div key={row.id} className="sd-note">
+                    {row.sku} · {row.name || categories[row.category]} · {groups[i].photos.length} 张
+                  </div>
+                ))}
+              </div>
+            ),
+            submit: '确认加入本单',
+          }))
+        )
+          return
+        matches = rows.map(linkedProduct)
+      }
       if (append && (!p || locked)) throw Error('请先选择商品并核对在途任务')
       if (!split && !grouped && files.length + (append ? p.photos.length : 0) > 8)
         throw Error('同一 SKU 最多 8 张参考图')
@@ -462,7 +542,9 @@ function StudioContent({
         tell(`导入素材 ${photos.length + 1}/${files.length}`)
         const photo = await importPhoto(
           f,
-          append ? p.category : category === 'auto' ? photoLabels(f.name).category : category,
+          append
+            ? p.category
+            : action.product?.category || (category === 'auto' ? photoLabels(f.name).category : category),
         )
         bytes += photo.src.length
         if (bytes > 32 * 1024 ** 2) throw Error('本次导入超过 32 MB，请分批添加')
@@ -499,11 +581,20 @@ function StudioContent({
             used.add(code.toLowerCase())
             return newItem(code, group, category === 'auto' ? 'goods' : category)
           })
-      if (category === 'auto')
+      if (matches) {
+        await checkProducts(context.workspaceId, matches)
+        rows.forEach((row, i) => Object.assign(row, matches[i]))
+      } else if (action.product) {
+        const problem = skuProblem(c.items, action.product)
+        if (problem) throw Error(problem)
+        await checkProducts(context.workspaceId, [action.product])
+        Object.assign(rows[0], action.product)
+      } else if (category === 'auto')
         for (const row of rows) row.category = photoLabels(row.photos[0].name).category || 'goods'
       if (!batch && rows.length > 1) throw Error('当前版本每项目可处理一个商品')
       if (c.items.length + rows.length > 50) throw Error('每张任务单最多 50 个 SKU')
       await saveImports([...c.items, ...rows])
+      setMatrixFilter({})
       select(rows[0].id)
       setMode('gallery')
     })
@@ -541,6 +632,7 @@ function StudioContent({
         const warn = ai.some((t) => t.ai === 'edit')
           ? 'AI 直出及穿搭将把商品参考图发送给模型，可能改变商标与外观。请确认素材授权。'
           : '静物与场景仅向模型发送背景提示词。'
+        const skus = [...new Set(queue.map((t) => t.id))].map((id) => products.get(id).sku)
         const shotCounts = new Map()
         for (const t of queue) shotCounts.set(t.k, (shotCounts.get(t.k) || 0) + 1)
         const sizes = [...new Set(ai.map((t) => t.edge + ' px'))].join(' / ')
@@ -548,9 +640,10 @@ function StudioContent({
           !(await decide({
             title: host ? '确认云端托管' : '确认生产',
             submit: host ? '确认托管' : `开始生产 ${queue.length} 张`,
-            subtitle: `${new Set(queue.map((t) => t.id)).size} 款商品 · ${queue.length} 张母图 · ${ai.length} 次生图调用`,
+            subtitle: `${skus.length} 款商品 · ${queue.length} 张母图 · ${ai.length} 次生图调用`,
             content: (
               <>
+                <p className="sd-copy">生产商品：{skus.join('、')}</p>
                 <div className="sd-chips">
                   {[...shotCounts].map(([id, n]) => (
                     <span key={id}>
@@ -582,6 +675,7 @@ function StudioContent({
         )
           return
       }
+      if (!recover) await checkProducts(context.workspaceId, [...new Set(queue.map((t) => products.get(t.id)))])
       if (host) {
         tell('正在保存任务并等待云端确认，请勿关闭…')
         await hostBatch(c, queue, context, persist, serviceRequest)
@@ -598,7 +692,7 @@ function StudioContent({
         stage: tell,
       })
       tell(`完成 ${summary.done} 张 · 异常 ${summary.failed} 张 · 未提交 ${summary.left} 张${summary.charges}`)
-      if (queue.length === 1) {
+      if (queue.length === 1 && mode !== 'matrix') {
         select(queue[0].id)
         choose(queue[0].k)
         setMode('review')
@@ -790,7 +884,10 @@ function StudioContent({
                   )}
                   {editing && <div className="popover-divider" />}
                   <div className="popover-heading">商品 · {p.sku}</div>
-                  {item(editing ? '调整本款设置' : '查看本款设置', () => setMode('gallery'))}
+                  {item(editing ? '调整本款设置' : '查看本款设置', () => {
+                    setReviewSelection([])
+                    setMode('gallery')
+                  })}
                   {canManage && editing && item('删除商品', removeProduct, locked, true)}
                 </>
               )
@@ -835,6 +932,8 @@ function StudioContent({
         tell(`已导出 ${zip.count} 张内部母图，未预检、未登记渠道交付`)
         return
       }
+      const selectedProducts = c.items.filter((item) => ids.includes(item.id))
+      await checkProducts(context.workspaceId, selectedProducts)
       await verifyRules()
       if (book.length >= 100 && !readOnly) throw Error('已达 100 次交付记录，请归档并新建项目')
       const zip = await packageApproved(c, tell, delta, ids, strictVisual)
@@ -846,6 +945,8 @@ function StudioContent({
         })
         if (!proceed || !zip.count) return tell('未导出，未更新交付记录')
       }
+      // Encoding and manual preflight can take time. Recheck before recording a delivery.
+      await checkProducts(context.workspaceId, selectedProducts)
       await verifyRules()
       if (canRun) {
         const items = c.items.map((p) => {
@@ -931,6 +1032,20 @@ function StudioContent({
   return (
     <WorkflowModal label="电商视觉中心" busy={busy} onClose={() => (zoom ? setZoom(false) : onClose())}>
       <div className="cm-shell">
+        {catalogOpen && (
+          <ProductCatalog
+            workspaceId={context.workspaceId}
+            items={c.items}
+            canUse={canRun && batch}
+            onUse={useProduct}
+            onHistory={(row) => open({ id: 'library', tab: 'jobs', lookup: row.sku, position })}
+            onBatch={() => {
+              setCatalogOpen(false)
+              pick('catalog')
+            }}
+            close={() => setCatalogOpen(false)}
+          />
+        )}
         {managerOpen && canManage && (
           <CommerceManager
             c={c}
@@ -945,7 +1060,8 @@ function StudioContent({
         {exportOpen && (
           <ExportDialog
             order={c}
-            list={list}
+            list={batchRows}
+            selectedIds={selectedIds}
             currentId={p?.id}
             delta={exportOpen === 'delta'}
             close={() => setExportOpen(null)}
@@ -995,6 +1111,7 @@ function StudioContent({
                 disabled={busy || (!p && (id === 'matrix' || id === 'review'))}
                 aria-pressed={mode === id}
                 onClick={() => {
+                  if (id !== mode) setReviewSelection([])
                   if (id === 'review' && mode !== 'review') setBatchFilter('')
                   setMode(id)
                 }}
@@ -1050,17 +1167,33 @@ function StudioContent({
         <div className="cm-body" data-mode={mode} data-focus={mode === 'matrix' && !matrixPanels} key={orderId(c)}>
           <aside className="cm-left">
             {mode === 'review' && p ? (
-              <ReviewQueue
-                order={c}
-                switchJob={(id) => changeOrder(switchOrder(c, id), true)}
-                list={list}
-                selected={task}
-                focus={focus}
-                busy={busy}
-                labels={labels}
-                batch={scope}
-                selectBatch={setBatchFilter}
-              />
+              <>
+                {reviewIds && (
+                  <div className="cm-row">
+                    <small>仅审核所选 {reviewIds.size} 款</small>
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setReviewSelection([])
+                        setBatchFilter('')
+                      }}
+                    >
+                      查看整单
+                    </button>
+                  </div>
+                )}
+                <ReviewQueue
+                  order={c}
+                  switchJob={(id) => changeOrder(switchOrder(c, id), true)}
+                  list={reviewList}
+                  selected={task}
+                  focus={focus}
+                  busy={busy}
+                  labels={labels}
+                  batch={scope}
+                  selectBatch={setBatchFilter}
+                />
+              </>
             ) : (
               <>
                 <Orders
@@ -1074,6 +1207,11 @@ function StudioContent({
                   <h3>商品清单</h3>
                   <small>{c.items.length} SKU</small>
                 </div>
+                {context.saas && context.workspaceId && (mode !== 'matrix' || matrixPanels) && (
+                  <button disabled={busy} onClick={() => setCatalogOpen(true)}>
+                    空间商品库
+                  </button>
+                )}
                 <label>
                   新商品分类
                   <select value={category} disabled={!canRun} onChange={(e) => setCategory(e.target.value)}>
@@ -1148,7 +1286,13 @@ function StudioContent({
                     </div>
                     <label>
                       SKU
-                      <input value={p.sku} maxLength={60} onChange={(e) => change({ sku: e.target.value })} />
+                      <input
+                        readOnly={!!p.catalog}
+                        value={p.sku}
+                        maxLength={60}
+                        onChange={(e) => change({ sku: e.target.value })}
+                      />
+                      {p.catalog && <small>已关联空间商品库 · 第 {p.catalog.revision} 版 · 本单调整不回写</small>}
                     </label>
                     {skuProblem(c.items, p) && <small className="cm-danger">{skuProblem(c.items, p)}</small>}
                     <label>
@@ -1282,145 +1426,69 @@ function StudioContent({
               </div>
             ) : mode === 'matrix' ? (
               <>
-                <div className="cm-row">
-                  <h2>生产矩阵</h2>
-                  <button type="button" aria-expanded={matrixPanels} onClick={() => showPanels(!matrixPanels)}>
-                    {matrixPanels ? '收起两侧设置' : '展开两侧设置'}
-                  </button>
-                  {resume.length > 0 && (
-                    <button disabled={!canRun || !batch} onClick={() => produce(resume)}>
-                      继续上批未提交项 ({resume.length})
-                    </button>
-                  )}
-                </div>
-                <div className="cm-run-note">
-                  {list.filter((t) => t.state === 'review').length} 待审 ·{' '}
-                  {list.filter((t) => t.state === 'rejected').length} 返工 ·{' '}
-                  {hosted.length > 0 && `${hosted.length} 待同步 · `}
-                  {list.filter((t) => t.state === 'uncertain' && !isHosted(t)).length} 待找回 ·{' '}
-                  {list.filter((t) => t.state === 'failed').length} 失败。普通批次关页停止派单，云端托管批次不受影响。
-                </div>
-                {((cloudEnabled && eligible.length > 0) || hosted.length > 0) && (
-                  <section className="cm-host">
-                    <div>
-                      <strong>云端托管</strong>
-                      <small>
-                        {hosted.length
-                          ? '同步只读取原任务，不重复计费。可在系统 → 云端任务中停止。'
-                          : '仅托管 AI 图位，每批最多 8 张。接单后可关页，本地合成在同步时完成。'}
-                      </small>
-                    </div>
-                    {hosted.length ? (
-                      <button disabled={!canRun} onClick={() => produce(hosted, true)}>
-                        同步云端结果 ({hosted.length})
-                      </button>
-                    ) : (
-                      <button disabled={!canRun || !eligible.length} onClick={() => produce(eligible, false, true)}>
-                        托管 AI 图位 ({eligible.length})
+                <div className="cm-row cm-matrix-heading">
+                  <h2>
+                    生产矩阵 <small>{orderName(c)}</small>
+                  </h2>
+                  <div className="cm-actions">
+                    {!matrixPanels && context.saas && context.workspaceId && (
+                      <button disabled={busy} onClick={() => setCatalogOpen(true)}>
+                        空间商品库
                       </button>
                     )}
-                  </section>
-                )}
-                {shotDesigns}
-                <div className="cm-matrix-filter">
-                  <input
-                    type="search"
-                    aria-label="查找本单商品"
-                    placeholder="搜索 SKU、商品名或颜色"
-                    value={matrixFilter.query || ''}
-                    onChange={(e) => setMatrixFilter({ ...matrixFilter, query: e.target.value, page: 0 })}
-                  />
-                  <select
-                    aria-label="按图位状态筛选商品"
-                    value={matrixFilter.status || ''}
-                    onChange={(e) => setMatrixFilter({ ...matrixFilter, status: e.target.value, page: 0 })}
-                  >
-                    {names({
-                      '': '全部状态',
-                      blocked: '暂不可生产',
-                      failed: '有失败',
-                      uncertain: '待找回',
-                      hosted: '待同步',
-                      rejected: '需返工',
-                      stale: '素材已变更',
-                      review: '待审核',
-                      complete: '全部已定稿',
-                    })}
-                  </select>
-                  {(matrixFilter.query || matrixFilter.status) && (
-                    <button onClick={() => setMatrixFilter({})}>清除筛选</button>
-                  )}
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      open({ id: 'library', tab: 'jobs', lookup: matrixFilter.query || p?.sku || '', position })
-                    }
-                  >
-                    跨单查商品
-                  </button>
-                  <span role="status">
-                    {matrix.total} / {c.items.length} 款
-                  </span>
-                  {matrix.pages > 1 && (
-                    <>
-                      <button
-                        disabled={!matrix.index}
-                        onClick={() => setMatrixFilter({ ...matrixFilter, page: matrix.index - 1 })}
-                      >
-                        上一页
+                    {resume.length > 0 && (
+                      <button disabled={!canRun || !batch} onClick={() => produce(resume)}>
+                        继续上批未提交项 ({resume.length})
                       </button>
-                      {matrix.index + 1} / {matrix.pages}
-                      <button
-                        disabled={matrix.index + 1 === matrix.pages}
-                        onClick={() => setMatrixFilter({ ...matrixFilter, page: matrix.index + 1 })}
-                      >
-                        下一页
-                      </button>
-                    </>
+                    )}
+                    <button type="button" aria-expanded={matrixPanels} onClick={() => showPanels(!matrixPanels)}>
+                      {matrixPanels ? '收起两侧设置' : '展开两侧设置'}
+                    </button>
+                  </div>
+                </div>
+                {matrixPanels && shotDesigns}
+                <ProductionMatrix
+                  matrix={matrix}
+                  filter={matrixFilter}
+                  updateFilter={(next) => {
+                    clearMessage()
+                    setMatrixFilter(next)
+                  }}
+                  list={list}
+                  planned={allPlanned}
+                  hosted={allHosted}
+                  blocked={allBlocked}
+                  columns={columns}
+                  labels={labels}
+                  unsupported={unsupported}
+                  busy={busy}
+                  focus={focus}
+                  lookup={() =>
+                    open({ id: 'library', tab: 'jobs', lookup: matrixFilter.query || p?.sku || '', position })
+                  }
+                >
+                  {((cloudEnabled && eligible.length > 0) || hosted.length > 0) && (
+                    <section className="cm-host">
+                      <div>
+                        <strong>云端托管</strong>
+                        <small>
+                          {hosted.length
+                            ? '同步只读取原任务，不重复计费。可在系统 → 云端任务中停止。'
+                            : '仅托管 AI 图位，每批最多 8 张。接单后可关页，本地合成在同步时完成。'}
+                        </small>
+                      </div>
+                      {hosted.length ? (
+                        <button disabled={!canRun} onClick={() => produce(hosted, true)}>
+                          同步云端结果 ({hosted.length})
+                        </button>
+                      ) : (
+                        <button disabled={!canRun || !eligible.length} onClick={() => produce(eligible, false, true)}>
+                          托管 AI 图位 ({eligible.length})
+                        </button>
+                      )}
+                    </section>
                   )}
-                </div>
-                <p>
-                  {!matrix.total ? '本单没有匹配的商品。' : '点击图位对比原图与成图。'}
-                  筛选只影响表格，批量生产和导出仍按整单执行。
-                </p>
-                <div className="cm-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>SKU</th>
-                        {columns.map((key) => (
-                          <th key={key}>{shots[key].name}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {matrix.rows.map((row) => (
-                        <tr key={row.id}>
-                          <th>{row.sku}</th>
-                          {columns.map((key) => {
-                            const t = matrix.cells.get(row.id).get(key)
-                            return !t ? (
-                              <td key={key}>
-                                {!applicable(row, key) ? (key === 'wear' ? '家居类无穿搭' : '仅鞋靴适用') : '未选入'}
-                              </td>
-                            ) : (
-                              <td key={t.k}>
-                                <button
-                                  disabled={busy}
-                                  onClick={() => focus(row.id, t.k)}
-                                  data-state={isHosted(t) ? 'review' : t.state}
-                                >
-                                  {row.results[t.k]?.src && <img src={row.results[t.k].src} alt="" />}
-                                  {isHosted(t) ? '待同步' : t.issue || labels[t.state]}
-                                </button>
-                              </td>
-                            )
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                </ProductionMatrix>
               </>
             ) : mode === 'gallery' ? (
               <>
@@ -1608,7 +1676,8 @@ function StudioContent({
                 </div>
                 {reviewer && !readOnly && !c.archived && !context.service?.offline && !vision?.restricted && (
                   <Audit
-                    key={scope}
+                    key={`${reviewIds ? 'selected' : 'order'}:${scope}`}
+                    restricted={!!reviewIds}
                     order={c}
                     rows={scopedRows}
                     selected={task}
@@ -2002,16 +2071,26 @@ function StudioContent({
         </div>
         <div className="cm-bottom">
           <div>
-            {mode === 'matrix' && (matrix.total !== c.items.length || matrix.pages > 1) && <b>整单 · </b>}
-            <strong>
-              {approved.length} / {list.length} 定稿
-            </strong>{' '}
-            · {planned.length} 待生产 · {list.reduce((n, t) => n + (t.k === 'alpha' ? 1 : c.platforms.length), 0)}{' '}
-            个目标文件{reusable.length > 0 && ` · ${reusable.length} 张可免费重合成`}
-            {planned.length > 0 && ` · 待生产项：${estimate || '等待报价'}`}
+            {(mode === 'matrix' || scoped) && (
+              <b>{scoped ? `已选 ${selectedIds.size} 款` : `整单 ${c.items.length} 款`} · </b>
+            )}
+            {needsSelection ? (
+              <strong>{matrix.total ? '请勾选要处理的商品' : '没有匹配的商品'}</strong>
+            ) : (
+              <>
+                <strong>
+                  {approved.length} / {batchRows.length} 定稿
+                </strong>{' '}
+                · {planned.length} 待生产 ·{' '}
+                {batchRows.reduce((n, t) => n + (t.k === 'alpha' ? 1 : c.platforms.length), 0)} 个目标文件
+                {reusable.length > 0 && ` · ${reusable.length} 张可免费重合成`}
+                {planned.length > 0 && ` · 待生产项：${estimate || '等待报价'}`}
+              </>
+            )}
             <div className={error ? 'cm-danger' : ''} role={error ? 'alert' : 'status'}>
               {error ||
                 notice ||
+                (needsSelection && '未勾选时不会生产或导出。') ||
                 (c.archived
                   ? '任务单已归档 · 在套图工作台恢复编辑'
                   : !reviewer
@@ -2020,11 +2099,15 @@ function StudioContent({
                       ? '只读 · 可导出已定稿成果'
                       : blocked.length
                         ? `${blocked.length} 项暂不可生产，批量将跳过。${blocked[0].sku} · ${blocked[0].issue || unsupported(blocked[0])}`
-                        : mode === 'review'
-                          ? '通过或退回只影响当前图位。'
-                          : p
-                            ? `指定样张：${p.sku} · ${shots[k].name} · ${task.issue || labels[task.state]}`
-                            : '先选择方案并导入商品素材。')}
+                        : mode === 'matrix'
+                          ? planned.length
+                            ? '只处理新图位和素材已变更的图位，不自动重试失败项。'
+                            : '点击图位对照原图与成图，查看失败原因或单独重试。'
+                          : mode === 'review'
+                            ? '通过或退回只影响当前图位。'
+                            : p
+                              ? `指定样张：${p.sku} · ${shots[k].name} · ${task.issue || labels[task.state]}`
+                              : '先选择方案并导入商品素材。')}
             </div>
           </div>
           <div className="cm-actions">
@@ -2053,16 +2136,38 @@ function StudioContent({
                     仅生产本款 ({thisSku.length})
                   </button>
                 )}
-                {batch && ['gallery', 'matrix'].includes(mode) && (
-                  <button className="cm-primary" disabled={!canRun || !planned.length} onClick={() => produce(planned)}>
-                    批量生产{planned.length ? ` (${planned.length})` : ''}
+                {mode === 'matrix' &&
+                !planned.length &&
+                !hosted.length &&
+                toReview.length > 0 &&
+                reviewer &&
+                !readOnly &&
+                !c.archived ? (
+                  <button
+                    className="cm-primary"
+                    disabled={busy}
+                    onClick={() => focus(toReview[0].id, toReview[0].k)}
+                  >
+                    去审核 ({toReview.length})
                   </button>
+                ) : (
+                  batch &&
+                  ['gallery', 'matrix'].includes(mode) && (
+                    <button
+                      className="cm-primary"
+                      disabled={!canRun || !planned.length}
+                      onClick={() => produce(planned)}
+                    >
+                      {scoped ? '生产所选' : '批量生产'}
+                      {planned.length ? ` (${planned.length})` : ''}
+                    </button>
+                  )
                 )}
                 <button
                   disabled={!reviewer || busy || c.archived || !approved.length}
                   onClick={() => setExportOpen('full')}
                 >
-                  导出定稿 ZIP
+                  {scoped ? '导出所选 ZIP' : '导出定稿 ZIP'}
                 </button>
               </>
             )}

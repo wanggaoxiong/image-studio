@@ -9,6 +9,8 @@
   "scripts": {
     "generate:build-info": "node scripts/generate-build-info.mjs",
     "generate:brand": "node scripts/ensure-brand-assets.mjs",
+    "verify:scale": "node scripts/verify-asset-scale.mjs && node scripts/verify-ops-scale.mjs && node scripts/verify-catalog-scale.mjs",
+    "verify:billing": "node --test tests/generation-settlement.test.mjs tests/phase4e-founder-cockpit-credits-failover.test.mjs tests/job-recovery.test.mjs",
     "verify:commerce": "node tests/e2e/verify-commerce.mjs",
     "verify:commercial": "node tests/e2e/verify-commercial.mjs",
     "check:saas": "node deploy/check-saas.mjs",

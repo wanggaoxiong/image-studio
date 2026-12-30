@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { transaction } from './license-orders.mjs'
+import { assertProductCurrent } from './sku-catalog.mjs'
 import { requireFeature } from './product-policy.mjs'
 import { generateSortableId } from './db-core.mjs'
 const shared = existsSync(new URL('../shared/commerce.mjs', import.meta.url))
@@ -122,6 +123,12 @@ export function dispatchCommerceBatch(
       }),
     )
     if (records.some((r) => r.created !== records[0].created)) reject('部分图位已提交，请同步原任务')
+    if (records[0].created) {
+      for (const row of rows) {
+        const item = c.items.find(p => p.id === row.id)
+        if (item.catalog) assertProductCurrent(studioDb.coreDb, workspaceId, {...item.catalog, sku:item.sku})
+      }
+    }
     return records
   })
   async function run({ row, context, refs }, jobId, plan) {

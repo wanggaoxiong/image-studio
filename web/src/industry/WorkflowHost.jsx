@@ -21,7 +21,7 @@ export default function WorkflowHost({ route, open, product, readOnly, context, 
         {...props}
         open={open}
         route={route}
-        context={context}
+        context={{ ...context, workspaceId: product?.workspaceId }}
         access={access}
         readOnly={readOnly}
         batch={access.batch}

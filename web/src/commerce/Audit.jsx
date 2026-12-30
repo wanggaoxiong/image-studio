@@ -10,6 +10,7 @@ export default function Audit({
   rows,
   selected,
   scope,
+  restricted,
   status,
   configure,
   guard,
@@ -88,7 +89,7 @@ export default function Audit({
           onChange={(e) => setAll(e.target.value === 'all')}
         >
           <option value="sku">本款商品</option>
-          <option value="all">{scope ? '本批次全部商品' : '本作业全部商品'}</option>
+          <option value="all">{restricted ? (scope ? '本批次所选商品' : '所选商品') : scope ? '本批次全部商品' : '本作业全部商品'}</option>
         </select>
       )}
       <small>

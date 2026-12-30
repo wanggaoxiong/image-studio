@@ -454,3 +454,38 @@ test('1.6.0: object write failure releases reserved funds and never marks a resu
   assert.equal(readBack(db).wallet.creditBalanceMicros, 200_000)
   assert.equal(db.listPersistentJobs(account)[0].status, 'failed')
 })
+
+test('Mixed billing audit: timeout, partial delivery, replay and BYOK reconcile to one wallet charge', async t => {
+  const { db } = fixture(t)
+  let attempts = 0
+  const timeout = createGenerationService({
+    studioDb: db, isSaasMode: true,
+    async executeProvider() {
+      attempts++
+      throw Object.assign(new Error('fixture timeout'), { name: 'TimeoutError', code: 'TIMEOUT' })
+    },
+  })
+  const timedOut = request('generate', 1, { idempotencyKey: 'timeout-case' })
+  await assert.rejects(timeout.executeTrackedGeneration(timedOut))
+  await assert.rejects(timeout.executeTrackedGeneration(timedOut))
+  assert.equal(attempts, 1)
+  assert.equal(readBack(db).wallet.creditBalanceMicros, 200_000)
+  const api = await service(db, [good], { cost_usd: 0.019 })
+  const pair = request('edit', 2)
+  const paid = await api.executeTrackedGeneration(pair)
+  assert.equal(paid.cost.chargedMicros, 35_000)
+  assert.ok((await api.executeTrackedGeneration(pair)).deduped)
+  const self = await api.executeTrackedGeneration({
+    ...request('generate', 1, { idempotencyKey: 'my-key', expectedMaxTotalMicros: 0 }),
+    billingSource: 'byok', keyTrack: 'byok', deductWorkspaceWallet: false,
+  })
+  assert.equal(self.cost.chargedMicros, 0)
+  const { wallet, usageRecords } = db.getCustomerBillingLedger(account)
+  const summary = db.getFounderBusinessCockpit().ledgerSummary
+  assert.equal(usageRecords.reduce((sum, r) => sum + r.chargedMicros, 0), 35_000)
+  assert.equal(wallet.creditBalanceMicros, 165_000)
+  assert.equal(summary.totalConsumedMicros, 35_000)
+  assert.equal(summary.totalUpstreamCostMicros, 19_000)
+  assert.equal(summary.realizedGrossProfitMicros, 16_000)
+  assert.equal(db.coreDb.prepare("SELECT count(*) AS n FROM usage_ledger WHERE status='reserved'").get().n, 0)
+})

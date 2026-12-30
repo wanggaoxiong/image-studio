@@ -2,9 +2,10 @@ import React, { useState } from 'react'
 import { StudioDialog } from '../components/StudioDialog.jsx'
 import { channels, photoFor, deliverySpecs, shots } from '../../shared/commerce.mjs'
 
-export default function ExportDialog({ order, list, currentId, delta, close, submit, retention }) {
+export default function ExportDialog({ order, list, currentId, selectedIds, delta, close, submit, retention }) {
   const [retain, keep] = useState(!!retention)
-  const rows = order.items.map((item) => {
+  const products = selectedIds ? order.items.filter((item) => selectedIds.has(item.id)) : order.items
+  const rows = products.map((item) => {
     const tasks = list.filter((t) => t.id === item.id)
     return { item, total: tasks.length, approved: tasks.filter((t) => t.state === 'approved') }
   })
@@ -31,7 +32,13 @@ export default function ExportDialog({ order, list, currentId, delta, close, sub
   return (
     <StudioDialog
       title={delta ? '差异补交' : '导出定稿'}
-      subtitle={delta ? '只比较所选 SKU，跳过已交付且未变化的文件。' : '可多选商品。只打包已定稿的图片，不调用模型。'}
+      subtitle={
+        delta
+          ? '只比较所选 SKU，跳过已交付且未变化的文件。'
+          : selectedIds
+            ? `仅限生产矩阵勾选的 ${products.length} 款商品。只打包定稿，不调用模型。`
+            : '可多选商品。只打包已定稿的图片，不调用模型。'
+      }
       close={close}
       footer={
         <>
@@ -55,18 +62,26 @@ export default function ExportDialog({ order, list, currentId, delta, close, sub
       <div className="sd-line">
         <b>选择 SKU</b>
         <div className="sd-chips">
-          <button className="sd-link" onClick={() => select(all)}>
-            全部 SKU
-          </button>
-          <button className="sd-link" disabled={!all.includes(currentId)} onClick={() => select([currentId])}>
-            仅当前款
-          </button>
-          <button
-            className="sd-link"
-            onClick={() => select(rows.filter((r) => r.total && r.approved.length === r.total).map((r) => r.item.id))}
-          >
-            整套已定稿
-          </button>
+          {rows.length > 1 && (
+            <>
+              <button className="sd-link" onClick={() => select(all)}>
+                {selectedIds ? '全选' : '全部 SKU'}
+              </button>
+              {!selectedIds && (
+                <button className="sd-link" disabled={!all.includes(currentId)} onClick={() => select([currentId])}>
+                  仅当前款
+                </button>
+              )}
+              <button
+                className="sd-link"
+                onClick={() =>
+                  select(rows.filter((r) => r.total && r.approved.length === r.total).map((r) => r.item.id))
+                }
+              >
+                整套已定稿
+              </button>
+            </>
+          )}
           <button className="sd-link" onClick={() => select([])}>
             清空
           </button>

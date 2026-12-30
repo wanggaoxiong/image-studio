@@ -94,6 +94,7 @@ async function send(p, k, style, context, attempt, batch, onStage) {
   const body = {
     ...requestQuote(pricing, params),
     projectId,
+    ...(p.catalog && {catalogProduct: {...p.catalog,sku:p.sku}}),
     commerceBatch: batch,
     idempotencyKey: attempt,
     size: params.size,

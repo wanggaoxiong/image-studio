@@ -219,6 +219,9 @@ export function validateCommerce(c, nested = false) {
       !validId(p?.id) ||
       ids.has(p.id) ||
       !validText(p.sku, 60) ||
+      (p.catalog !== undefined &&
+        (!validId(p.catalog?.workspaceId) || !Number.isSafeInteger(p.catalog.id) || p.catalog.id < 1 ||
+          !Number.isSafeInteger(p.catalog.revision) || p.catalog.revision < 1)) ||
       !validText(p.name, 80) ||
       !validText(p.color, 40) ||
       !validText(p.feature, 48) ||
